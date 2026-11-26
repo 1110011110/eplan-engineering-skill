@@ -1,0 +1,46 @@
+{
+  "drawingFrame": {
+    "name": "A4_Landscape_Custom",
+    "paper": "A4",
+    "orientation": "landscape"
+  },
+  "pageBands": [
+    {"start": 1, "end": 9, "purpose": "Overview and routing"},
+    {"start": 10, "end": 49, "purpose": "Power distribution"},
+    {"start": 50, "end": 99, "purpose": "Motor starters and drives"},
+    {"start": 100, "end": 149, "purpose": "PLC, remote stations, and network"},
+    {"start": 150, "end": 199, "purpose": "Installed I/O modules"},
+    {"start": 200, "end": 599, "purpose": "Mechanisms and field sensing"},
+    {"start": 600, "end": 699, "purpose": "Safety functions and interfaces"},
+    {"start": 700, "end": 749, "purpose": "Operator controls and indication"},
+    {"start": 750, "end": 799, "purpose": "Reserved"},
+    {"start": 800, "end": 899, "purpose": "Mounting panels and enclosure drawings"},
+    {"start": 900, "end": null, "purpose": "Standalone reports"}
+  ],
+  "powerNumbering": {
+    "groupSupply": "24V{group:02d}",
+    "groupReturn": "0V{group:02d}",
+    "branch": "{groupDesignation}{branch:02d}",
+    "transferGroup": "{branchDesignation}{segment:02d}"
+  },
+  "cableDefaults": {
+    "dragChainPowerCandidate": "TRVV 5×6 mm²",
+    "fixedPowerCandidate": "RVV 5×2.5 mm²",
+    "shieldedControlCandidate": "RVVP 3×0.5 mm²"
+  },
+  "embeddedPanelReport": {
+    "form": "F18_Panel_4Column_Custom.f18",
+    "columns": ["Row", "Device tag", "Part or function description", "Type number"],
+    "descriptionProperty": "FUNC_TEXT",
+    "descriptionPropertyId": 20011
+  },
+  "pdfExport": {
+    "degreeOfColor": "Color",
+    "simplifiedJump": true,
+    "generateDevicePages": false,
+    "linkToEvaluationDescription": true,
+    "linkToFuncDescription": true,
+    "minimumNormalMarginMm": 8,
+    "minimumDenseMarginMm": 6
+  }
+}

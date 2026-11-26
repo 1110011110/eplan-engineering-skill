@@ -1,0 +1,39 @@
+# Python caches and local test output
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+*.tmp
+*.log
+*.xlsx
+*.zip
+intake-report.json
+parts-plan.json
+/output/
+/release/
+/.qa-*/
+
+# Local settings and credentials
+.env
+.env.*
+*.local.json
+*.local.txt
+eplan-skill.config.json
+project-standard-overrides.json
+state.json
+pending.json
+merge.lock
+
+# EPLAN installations, project files, databases, archives, and master data
+*.[dD][lL][lL]
+*.[eE][xX][eE]
+*.[aA][lL][kK]
+*.[aA][dD][bB]
+*.[eE][lL][kK]
+*.[eE][dD][bB]
+*.[zZ][wW][169]
+*.[fF][nN]1
+*.[eE][mM][aApP]
+*.[fF]18
+*.[sS][dD][bB]
+*.[pP][dD][bB]

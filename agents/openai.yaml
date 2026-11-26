@@ -1,0 +1,4 @@
+interface:
+  display_name: "EPLAN Engineering"
+  short_description: "EPLAN intake, part matching, and native QA"
+  default_prompt: "Use $eplan-engineering to review my EPLAN project inputs and plan the native drawing and verification workflow."

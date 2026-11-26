@@ -1,0 +1,14 @@
+{
+  "projectRoot": "../project",
+  "eplanVersion": "auto",
+  "eplanPlatformBin": null,
+  "partsDatabase": null,
+  "portalRegion": "global",
+  "bridgeRoot": null,
+  "managedDir": null,
+  "brandAliases": {
+    "Siemens": "SIE",
+    "Schneider Electric": "SE",
+    "Phoenix Contact": "PXC"
+  }
+}

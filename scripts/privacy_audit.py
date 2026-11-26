@@ -1,0 +1,308 @@
+"""Check a shareable EPLAN skill for private data, blocked files, and broken local links."""
+
+from __future__ import annotations
+
+import argparse
+from html import unescape
+import json
+import os
+from pathlib import Path
+import re
+import sys
+import unicodedata
+from urllib.parse import unquote, urlsplit
+
+
+SENSITIVE = {
+    "personal-path": re.compile(
+        r"(?i)(?:\b[A-Z]:[/\\](?:Users|Documents and Settings|Work|Workspaces?)[/\\]"
+        r"|(?<![\w/])/(?:Users|home)/[^/\s'\"<>]+)"
+    ),
+    "local-agent-path": re.compile(r"(?i)(?:[.](?:codex|gemini)\b|\b[c]odex-runtimes\b)"),
+    "github-token": re.compile(r"\b(?:gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,})\b"),
+    "api-key": re.compile(r"\b(?:sk-[A-Za-z0-9_-]{16,}|AIza[A-Za-z0-9_-]{30,}|AKIA[A-Z0-9]{16})\b"),
+    "bearer-token": re.compile(r"(?i)\bBearer\s+[A-Za-z0-9._~+/-]{8,}={0,2}\b"),
+    "private-key": re.compile(r"-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----"),
+    "internal-id": re.compile(r"(?i)\b[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\b"),
+}
+BLOCKED = {
+    ".dll", ".exe", ".alk", ".adb", ".elk", ".edb", ".zw1", ".zw6", ".zw9", ".fn1", ".ema",
+    ".f18", ".emp", ".sdb", ".pdb",
+}
+TEXT_SUFFIXES = {".md", ".py", ".txt", ".json", ".yaml", ".yml", ".xml", ".toml", ".ini", ".csv", ".ps1"}
+FENCE = re.compile(r"^ {0,3}(~{3,}|" + chr(96) + r"{3,})(.*)$")
+HEADING = re.compile(r"^ {0,3}#{1,6}\s+(.+?)\s*#*\s*$")
+SETEXT = re.compile(r"^ {0,3}(?:=+|-+)\s*$")
+LABEL_CONTENT = r"(?:\\.|[^\[\]\\]|\[(?:\\.|[^\[\]\\]|\[[^\[\]]*\])*\])*"
+DESTINATION = r"(<[^>\n]+>|(?:\\.|[^()\s\\]|\([^()\n]*\))*)"
+DIRECT_LINK = re.compile(
+    rf"(?<!\\)!?\[{LABEL_CONTENT}\]\(\s*{DESTINATION}"
+    r'''(?:[ \t]+(?:"[^"\n]*"|'[^'\n]*'|\([^)\n]*\)))?[ \t]*\)'''
+)
+LINK_DEFINITION = re.compile(r"^ {0,3}\[[^][]+\]:[ \t]*(.*)$")
+DEFINITION_TARGET = re.compile(r"^\s*(<[^>\n]+>|\S+)")
+HTML_LINK = re.compile(r"""<(?:a|img)\b[^>]*\s(?:href|src)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))""", re.IGNORECASE)
+HTML_ANCHOR = re.compile(r"""<\w+\b[^>]*\b(?:id|name)=["']([^"']+)["']""", re.IGNORECASE)
+
+
+def scan_text(path: Path) -> str | None:
+    data = path.read_bytes()
+    if data.startswith((b"\xff\xfe", b"\xfe\xff")):
+        return data.decode("utf-16")
+    try:
+        decoded = data.decode("utf-8-sig")
+    except UnicodeError:
+        if path.suffix.lower() in TEXT_SUFFIXES or b"\0" not in data:
+            raise ValueError("Text file is not valid UTF-8 or BOM-marked UTF-16")
+        return None
+    if "\0" in decoded:
+        if path.suffix.lower() in TEXT_SUFFIXES:
+            raise ValueError("NUL byte in a text file")
+        return None
+    return decoded
+
+
+def markdown_lines(text: str):
+    fence = None
+    for number, line in enumerate(text.splitlines(), start=1):
+        match = FENCE.match(line)
+        if match:
+            marker, tail = match.groups()
+            if fence is None:
+                fence = marker
+                continue
+            if marker[0] == fence[0] and len(marker) >= len(fence) and not tail.strip():
+                fence = None
+                continue
+        if fence is None:
+            yield number, line
+
+
+def heading_anchor(value: str) -> str:
+    value = re.sub(r"!?\[([^]]+)\]\([^)]*\)", r"\1", value)
+    value = unescape(re.sub(r"<[^>]*>", "", value)).strip().lower()
+    value = re.sub(r"(?<!\w)(_{1,3})(?=\S)(.+?)(?<=\S)\1(?!\w)", r"\2", value)
+    return "".join(
+        "-" if char.isspace() else char
+        for char in value
+        if char.isspace() or char in "_-" or unicodedata.category(char)[0] in "LMN"
+    )
+
+
+def anchors(text: str) -> set[str]:
+    slugs: set[str] = set()
+    previous_number, previous_line = 0, ""
+    frontmatter = text.startswith("---\n") or text.startswith("---\r\n")
+    for number, line in markdown_lines(text):
+        if frontmatter:
+            if number > 1 and line.strip() == "---":
+                frontmatter = False
+            continue
+        heading = HEADING.match(line)
+        slug = ""
+        if heading:
+            slug = heading_anchor(heading[1])
+        elif SETEXT.match(line) and previous_number == number - 1 and previous_line.strip():
+            slug = heading_anchor(previous_line)
+        if slug:
+            base, suffix = slug, 1
+            while slug in slugs:
+                slug = f"{base}-{suffix}"
+                suffix += 1
+            slugs.add(slug)
+        slugs.update(HTML_ANCHOR.findall(line))
+        previous_number, previous_line = number, line
+    return slugs
+
+
+def markdown_targets(text: str):
+    backtick = chr(96)
+    pending_definition = None
+    for number, line in markdown_lines(text):
+        line = re.sub(r"(" + backtick + r"+).*?\1", "", line)
+        if pending_definition == number - 1 and line.strip():
+            match = DEFINITION_TARGET.match(line)
+            if match:
+                yield pending_definition, match[1].removeprefix("<").removesuffix(">")
+        pending_definition = None
+        definition = LINK_DEFINITION.match(line)
+        if definition:
+            match = DEFINITION_TARGET.match(definition[1])
+            if match:
+                yield number, match[1].removeprefix("<").removesuffix(">")
+            else:
+                pending_definition = number
+        for match in DIRECT_LINK.finditer(line):
+            yield number, match[1].removeprefix("<").removesuffix(">")
+        for match in HTML_LINK.finditer(line):
+            yield number, next(value for value in match.groups() if value is not None)
+
+
+def verify_links(
+    root: Path, path: Path, text: str, entries: set[str], anchor_map: dict[Path, set[str]], errors: list[dict]
+) -> int:
+    checked = 0
+    for number, value in markdown_targets(text):
+        try:
+            value = unescape(re.sub(r"\\([()<>])", r"\1", value))
+            local_drive = re.match(r"^[A-Za-z]:[/\\]", value)
+            url = urlsplit(value)
+            if not local_drive and ((url.scheme and url.scheme.lower() != "file") or (url.netloc and not url.scheme)):
+                continue
+            checked += 1
+            relative = unquote(url.path)
+            if url.scheme or relative.startswith(("/", "\\")) or re.match(r"^[A-Za-z]:", relative):
+                raise ValueError("use a repository-relative link")
+            lexical_target = Path(os.path.abspath(path.parent / relative)) if relative else path
+            target = lexical_target.resolve()
+            if (not lexical_target.is_relative_to(root) or not target.is_relative_to(root)
+                    or lexical_target.relative_to(root).as_posix() not in entries):
+                raise ValueError("target does not exist inside the repository")
+            fragment = unquote(url.fragment)
+            if fragment:
+                if target.is_dir():
+                    target = target / "README.md"
+                if fragment not in anchor_map.get(target, set()):
+                    raise ValueError("heading anchor is missing")
+        except (OSError, ValueError, RuntimeError) as error:
+            key = "anchor" if str(error) == "heading anchor is missing" else "link"
+            errors.append({"path": path.relative_to(root).as_posix(), "line": number,
+                           "kind": key, "reason": str(error)})
+    return checked
+
+
+def skill_metadata(text: str) -> None:
+    """Validate the repository's two-field YAML frontmatter without a third-party parser."""
+    lines = text.splitlines()
+    if not lines or lines[0] != "---" or "---" not in lines[1:]:
+        raise ValueError("SKILL.md must begin with a closed YAML frontmatter block")
+    fields = {}
+    for line in lines[1:lines.index("---", 1)]:
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        field = re.fullmatch(r"(name|description):[ \t]+(.+)", line)
+        if not field or field[1] in fields:
+            raise ValueError("Expected distinct top-level name and description string fields")
+        key, value = field[1], field[2].strip()
+        if not value:
+            raise ValueError(f"Empty skill field: {key}")
+        if value.startswith('"'):
+            value = json.loads(value)
+        elif value.startswith("'"):
+            if not re.fullmatch(r"'(?:[^']|'')*'", value):
+                raise ValueError(f"Invalid quoted YAML value: {key}")
+            value = value[1:-1].replace("''", "'")
+        elif (re.search(r":(?:\s|$)|\s#", value) or value[0] in "-?:,[]{}#&*!|>'\"%@"
+              or re.fullmatch(r"(?i)(?:true|false|yes|no|on|off|null|~|\d+)", value)):
+            raise ValueError(f"Quote the YAML string value: {key}")
+        if not isinstance(value, str) or not value.strip():
+            raise ValueError(f"Empty skill field: {key}")
+        fields[key] = value
+    if (set(fields) != {"name", "description"} or len(fields["name"]) > 64
+            or not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", fields["name"])):
+        raise ValueError("SKILL.md requires a kebab-case name and a description")
+    if len(fields["description"]) > 1024 or any(char in fields["description"] for char in "<>"):
+        raise ValueError("Skill description must be at most 1024 characters without angle brackets")
+
+
+def audit(root: Path, extra_terms=()) -> dict:
+    findings: list[dict] = []
+    markdown: dict[Path, str] = {}
+    entries = {"."}
+    files_checked = 0
+    text_checked = 0
+    patterns = SENSITIVE.copy()
+    terms = {value.strip() for value in extra_terms if value.strip()}
+    if terms:
+        patterns["local-blocklist"] = re.compile("|".join(map(re.escape, sorted(terms))), re.IGNORECASE)
+    for current, folders, files in os.walk(root):
+        folders[:] = sorted(name for name in folders if name.lower() != ".git")
+        for name in sorted(set(folders) | set(files)):
+            if name.lower() == ".git":
+                continue
+            path = Path(current) / name
+            shown = path.relative_to(root).as_posix()
+            for kind, pattern in patterns.items():
+                if pattern.search(name):
+                    findings.append({"path": Path(current).relative_to(root).as_posix(), "kind": kind,
+                                     "reason": "sensitive file or directory name"})
+            try:
+                unsafe_path = path.is_symlink() or not path.resolve().is_relative_to(root)
+            except (OSError, RuntimeError):
+                unsafe_path = True
+            if unsafe_path:
+                findings.append({"path": shown, "kind": "symbolic-link"})
+                if name in folders:
+                    folders.remove(name)
+                continue
+            if path.suffix.lower() in BLOCKED:
+                findings.append({"path": shown, "kind": "blocked-file"})
+                if name in folders:
+                    folders.remove(name)
+                continue
+            entries.add(shown)
+            if name in folders or not path.is_file():
+                continue
+            files_checked += 1
+            try:
+                content = scan_text(path)
+            except (OSError, ValueError) as error:
+                findings.append({"path": shown, "kind": "unreadable", "reason": str(error)})
+                continue
+            if content is None:
+                continue
+            text_checked += 1
+            if path.suffix.lower() == ".md":
+                markdown[path] = content
+            for number, line in enumerate(content.splitlines(), start=1):
+                normalized_line = re.sub(r"\\{2,}", lambda _match: "\\", line)
+                for kind, pattern in patterns.items():
+                    if pattern.search(line) or (normalized_line != line and pattern.search(normalized_line)):
+                        findings.append({"path": shown, "line": number, "kind": kind})
+
+    anchor_map = {path: anchors(content) for path, content in markdown.items()}
+    links = sum(verify_links(root, path, content, entries, anchor_map, findings) for path, content in markdown.items())
+    try:
+        skill_metadata(markdown.get(root / "SKILL.md", ""))
+    except ValueError as error:
+        findings.append({"path": "SKILL.md", "kind": "frontmatter", "reason": str(error)})
+    return {
+        "passed": not findings,
+        "filesChecked": files_checked,
+        "textFilesChecked": text_checked,
+        "localLinksChecked": links,
+        "privacyViolations": sum(item["kind"] not in {"link", "anchor", "frontmatter"} for item in findings),
+        "brokenLinks": sum(item["kind"] == "link" for item in findings),
+        "brokenAnchors": sum(item["kind"] == "anchor" for item in findings),
+        "skillFrontmatterValid": not any(item["kind"] == "frontmatter" for item in findings),
+        "findings": findings,
+    }
+
+
+def main() -> int:
+    sys.stdout.reconfigure(encoding="utf-8")
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--root", type=Path, default=Path("."), help="Repository or skill root (default: .)")
+    parser.add_argument("--blocklist-file", type=Path, action="append", default=[],
+                        help="Read additional literal terms, one per line, from a local file outside the repository")
+    parser.add_argument("--extra-term", action="append", default=[], help="Add one literal term for this scan")
+    args = parser.parse_args()
+    root = args.root.resolve()
+    if not root.is_dir():
+        parser.error("--root must be an existing directory")
+    terms = list(args.extra_term)
+    try:
+        for path in args.blocklist_file:
+            source = path.resolve(strict=True)
+            if source.is_relative_to(root):
+                raise ValueError("Keep the local blocklist file outside the audited repository")
+            terms.extend(source.read_text(encoding="utf-8-sig").splitlines())
+    except (OSError, ValueError, RuntimeError) as error:
+        parser.error(str(error))
+    report = audit(root, terms)
+    print(json.dumps(report, ensure_ascii=False, indent=2))
+    return 0 if report["passed"] else 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
