@@ -2,6 +2,8 @@
 
 本手册记录 EPLAN Electric P8 2027.0.3.27481 原生连接回读与 PDF 渲染复核中观察到的行为。EPLAN 2025.0.3 的原生报表与归档恢复有独立验证基线。移植到 2025 或其他构建时，请用目标版本的 API 文档、符号库和代表回路复核本文参数。文中的辅助函数名用于解释实现步骤，可映射到自己的生成器。
 
+先用项目覆盖模板确定环境相关值。`symbolLibraries` 和 `layers` 记录项目实用的库和图层，`drawingFrame.innerBoxMm` 记录实测图框内框，`masterData` 记录宏子目录、表格和母版页，`pdfExport.schemeName` 控制 PDF 方案选择。下文的设备型号、位置代号、符号库、图层和毫米数是对应样例的验证证据。移植时保留原生对象、连通和报表机制，按目标安装及样页重新确认这些值。[制图覆盖模板](../templates/project-standard-overrides.example.json)
+
 
 ---
 
@@ -39,7 +41,7 @@
 
 ### 1.3 隐形单芯定义点 `CDPNG` 放置位置避坑
 
-- 在束线上分束单芯短段（**务必放在柜内侧 `yTop + 6`，绝不能落在现场 `LocationBox` `+MC01` 框内**，否则 `EvaluateAndSetAllVisibleNames` 会把 `CDPNG` 改名为 `+MC01-...` 导致脱离柜侧主电缆名！）放置隐形 `SPECIAL:CDPNG` 并写入 `CDP_CON_WIRENUMBER` 与 `CONNECTION_WIRENUMBER`。
+- 在束线上分束单芯短段的柜内侧放置隐形 `SPECIAL:CDPNG` 并写入 `CDP_CON_WIRENUMBER` 与 `CONNECTION_WIRENUMBER`。例如样页使用 `yTop + 6` 躲开现场 `LocationBox`。定义点落到现场框内时，`EvaluateAndSetAllVisibleNames` 会加入现场位置前缀（样例为 `+MC01`），导致名称脱离柜侧主电缆。
 - 后处理 `ApplyWireColorsPost()` 判定电缆连接时，**必须同时检查 `c.Properties.CONNECTION_IS_CABLE.ToBool() || !string.IsNullOrEmpty(Safe(() => c.CableDefinitionLine.Name))`**，防止跨页引入的电缆芯（如 `0V02`、`N` 或 `PE`）被误按柜内单线复写。
 
 ---
@@ -80,7 +82,7 @@
 
 1. **现场位置框内左侧辅功能吞掉主电机位号**：当 `YB` 抱闸（辅功能 `x=40`）位于主电机（主功能 `x=72`）左侧时，`NameService.EvaluateAndSetAllVisibleNames()` 按从左到右规则会清空主电机 `VisibleName`。**解决**：在 `EvaluateAndSetAllVisibleNames` 之后，按所用标识规则筛选主电机，比如旧构造器使用 `f.IsMainFunction && fn.EndsWith("M1")`，再用 `f.VisibleName = fn.Substring(fn.IndexOf('-'))` 恢复短名。按本参考规范出版时，从完整标识同时恢复实际 `+位置` 前缀，并回读主辅功能身份。
 2. **官方多线宏嵌套命名（`-20PS1-20PS1`）**：插入 `.ema` 窗口宏后，先 `DeepUnGroup()`，先命名主功能并 `AdjustVisibleName`，对其余子功能务必**先清空 `f.VisibleName = ""` 再赋主设备完整 DT**，并回写原针脚名。
-3. **EPLAN 2027 白底色表 `ColorId` 与隐身白线坑**：在 `Export.DegreeOfColor.Color` 白底 PDF 导出下，实测 `G.Pen` 色号对应以下 RGB。**`0` = 纯黑 `(0,0,0)`**、`4` = 亮青 `(0,1,1)`、`5` = 纯蓝 `(0,0,1)`、`7` = 深灰/黑、**`8` = 纯白 `(1,1,1)`（白底不可见）**、`14` = 暗红 `(0.5,0,0)`、`134` = 深青 `(0,0.5,0.5)`。在白底上，`8` 会使建筑柱、分区框和走廊折断线隐去。建筑辅助线和框线可用 `7` 或 `0`，电控柜和弱电用 `134`，主动力可用 `14`。同时注意 `G.Text` 默认继承图层 `EPLAN108` 蓝色，仅改 `t.Pen` 色号通常不改变文字颜色。
+3. **EPLAN 2027 白底色表 `ColorId` 与隐身白线坑**：在 `Export.DegreeOfColor.Color` 白底 PDF 导出下，实测 `G.Pen` 色号对应以下 RGB。**`0` = 纯黑 `(0,0,0)`**、`4` = 亮青 `(0,1,1)`、`5` = 纯蓝 `(0,0,1)`、`7` = 深灰/黑、**`8` = 纯白 `(1,1,1)`（白底不可见）**、`14` = 暗红 `(0.5,0,0)`、`134` = 深青 `(0,0.5,0.5)`。在白底上，`8` 会使建筑柱、分区框和走廊折断线隐去。建筑辅助线和框线可用 `7` 或 `0`，电控柜和弱电用 `134`，主动力可用 `14`。`G.Text` 可能继承图层颜色，仅改 `t.Pen` 色号通常不改变文字颜色。默认 IEC 模板验证使用蓝色 `EPLAN108`，按实际模板核 `layers.textExample`。
 4. **裸导线自动生成杂乱 `"BU"` 浮字**：向无 `CDP` 的连接直接写 `CONNECTION_WIRENUMBER` 会触发 EPLAN 自动生成可见 `CDP` 并在图面散落大量 `"BU"` 浮字；后处理中检测到原先 `!hadCdp` 时，将其 `SymbolVariant` 切换为 `SPECIAL:CDPNG` 并 `ClearProps(cdp)`，报表数据 100% 保留而图面零杂字。
 5. **水平左入口中断点左框裁切**：`SPECIAL:BPIN:v2`（左入口向右延伸）的默认标签会向左越过图框 `x < 10.5`；必须重置属性位置至箭头右侧（`x + 2.5, TopLeft`），彻底做到 `leftClip = 0`。
 6. **继电器触点镜像（`ContactImage`）防压框/防重叠**：对 `KA1` 线圈显式设置 `ci.AutoAlign = false; ci.Location = new PointD(x, y)` 落入指定空白带；对 `QT16` 等 15 路密排继电器采用奇偶双层交错（如 `y=86` 与 `y=64`，同层间距 `48 mm`）实现 `overlaps = 0`。
@@ -96,7 +98,7 @@
    - **严禁孤立未配对中断点与误设 `labelOnly`**：审核脚本强制断言 `unpairedIP == 0`；凡真实跨页连线（如 `/20`→`/30` 馈线）禁止设 `labelOnly=true`，确保显示实时页格交叉引用；
    - **插座引脚序与电磁阀/按钮文字避让**：`IEC_symbol:XU` 导轨五孔插座的物理引脚自左向右实测为 **`Pin 1 (x) = L`、`Pin 3 (x+8) = N`、`Pin 2 (x+16, 带接地栏) = PE`**（不是 `L/PE/N`！），顶部 220V 母线必须严格按 `L / N / PE` 对应 `x / x+8 / x+16` 才能真正实现零交叉，同时显式显示引脚号；电磁阀位号放线圈左侧避开三角形阀体；按钮/钥匙开关标签左移 `-9.0 mm` 避开 `E--` 操作机构。
    - **PE 端子原型（`ProtoTermPe`）多属性重叠清理**：克隆原生 `ProtoTerm` / `ProtoTermPe` 时默认 `UseLocalPropertyPlacements == false`，且 `ProtoTermPe` 自带 `20024/20025/20027`（`ST 2,5-PE / 2.5 mm²`）与端子号 `20030` 叠字；务必先调用 `SwitchLocalPropertyPlacements(true)`，再只保留端子号 `20030`（向左偏 `2 mm` 避开竖线）并移除其余多余属性。
-   - **`G.Pen` 参数序陷阱与自绘 `RT=6` 2D `.ema` 细线规范**：`Eplan.EplApi.DataModel.Graphics.Pen(Int16 nColorId, Int16 nStyleId, Double dStyleFactor, Double crdWidth, SByte nEndType)` 中**第 3 参是 `dStyleFactor`（线型比例）、第 4 参才是 `crdWidth`（线宽）**！写反会导致 `3.0 mm` 粗黑杠或 `A414="L"` 继承 `EPLAN100` 默认 `0.35 mm`（在 PDF 中渲染成 `1.002 pt` 粗黑块）。自绘 `Custom2D\*.ema` 必须与原厂 2D 宏保持一致：**`A414="0" A415="L" A416="0"`**（PDF 实测 `0.003 pt` 清晰细线），并在 PyMuPDF 验收脚本增加 **`paths_width_gt_0.8pt == 0`** 硬门禁检查！
+   - **`G.Pen` 参数序陷阱与自绘 `RT=6` 2D `.ema` 细线规范**：`Eplan.EplApi.DataModel.Graphics.Pen(Int16 nColorId, Int16 nStyleId, Double dStyleFactor, Double crdWidth, SByte nEndType)` 中**第 3 参是 `dStyleFactor`（线型比例）、第 4 参才是 `crdWidth`（线宽）**。写反会导致 `3.0 mm` 粗黑杠。`A414="L"` 会继承线宽，默认 IEC 模板示例 `EPLAN100` 为 `0.35 mm`（PDF 实测 `1.002 pt`），项目按 `layers.geometryExample` 核对。自绘 `RT=6` 宏存入 `masterData.custom2dMacroSubdir` 指定的子目录。与原厂 2D 宏对齐使用 **`A414="0" A415="L" A416="0"`**（PDF 实测 `0.003 pt`），并执行 PyMuPDF 视觉门禁 `paths_width_gt_0.8pt == 0`。
    - **中断点 `IsStarSource` 与奇数端断路/死跳根因**：① **2 点（1 对 1）跨页连线**（单相辅电 `4L1/4L2/7L1/7L2`、跨柜主干网线及双电源独立 24V 支路 `24V0101..`/`24V0201..`）严禁设 `IsStarSource = true`，必须用点对点中断点确保 100% 双向直跳；② **≥3 点（1 对多）集中主电源母线与安全广播**（`/10` 的 `1L1/1L2/1L3/N/PE`、`+b02/10` 3 点 `PE` 及 `/600` 双路 `STO01/STO02`）**源头必须设 `IsStarSource = true`**（`SHOWALLCROSSREFERENCES = false`）——实测若对 ≥3 点母线误用 `star: false`，EPLAN 会把多点中断点强行两两配对（`(1↔2)`、`(3↔4)`），导致前后段失去贯通且奇数端（第 3/第 5 路如 `c03-60QF1:1`、`+b02/105` `PE`）直接断路悬空！设为星形源头后所有支路均真实导通并可一键跳回 `/10` 主开关。
    - **`IEC_symbol/FA2` 16mm 极距 vs `FA3` 8mm 极距**：`IEC_symbol/FA3`（3P 断路器）引脚间距为 **`8 mm`**（`x0, x0+8, x0+16`），而 **`IEC_symbol/FA2`（2P 断路器）引脚间距实测为 `16 mm`**（`x0, x0+16`，不是 `8 mm`！）。若按 `8 mm` 把第 2 极线布在 `x0+8`，导线会从 `FA2` 两极中间空隙直穿而完全不碰 `3/4` 脚，导致双极断路器右侧悬空断路！放 `FA2` 时两端线列必须按 `16 mm` 对齐直穿 `1/2` 与 `3/4` 脚。
    - **3P 断路器（8mm 极距）接 16mm 端子排同列叠拐截断引脚**：3P 断路器下端脚位于 `x0 / x0+8 / x0+16`，若下方端子排间距为 `16 mm`（`x0 / x0+16 / x0+32`），6 脚与 2 号端子会落于同一竖列 `x0+16`。此时**必须先让外侧相（L3：`x0+16 → x0+32`）在上方 `yTop` 右拐，再让内侧相（L2：`x0+8 → x0+16`）在下方 `yBot` 右拐**；若顺序写反把内侧放上面，两枚拐角叠在同一 `x0+16` 会直接截断 6 脚并把 4 脚错拐进 3 号端子！
@@ -109,7 +111,7 @@
      - 当电缆导线同时挂有 `WN` 线号点（如出柜回线 `0V020101`、模拟量 `51-07` 或交流 `N/PE`）时，二次 `Generate().Connections()` 会把 `WN` 的颜色 `"BU"`/`"LBU"`/`"GNYE"` 覆盖到电缆芯上！必须在建电缆芯 `CDP/CDPNG` 时同步登记 `CableCoreMap.Add((cp, core))`，在 `ApplyWireColorsPost()` 最前端先恢复每枚登记 `CDP` 的 `CDP_CON_WIRENUMBER` 与 `CONNECTION_WIRENUMBER`，再优先挑选无 `CDP_CON_DESIGNATION` 的纯电缆芯 `CDP` 并回写到 `c.Properties.CONNECTION_WIRENUMBER` 及该连接全部 `CDP` 上，确保阀缆稳显 `['1','2']`、模拟量稳显 `['1','2']`、风机稳显 `['L','N','PE']` 而图面零残留 `"BU"`！
    - **伺服菊花链跳线按 `/800` 安装板实尺区分长度**：同排紧邻驱动器之间用 `0.3 m` 超六类双屏蔽成品跳线（T568B）；跨排/跨导轨级联（如 `c01` 上下排 `AX05→AX06` `-70W3`）须识别为跨排链路并标注手工超柔 CAT6（`~1.0 m`），不可一刀切按 `0.3 m` 统计。
 10. **整页居中、90° 竖排防挤压与可读性全检门禁**：
-    - **整页视觉居中与四周边距自动校验**：在 PyMuPDF 验收脚本中统计每页 A4 内图框（`288.5×187.4 mm`）内全部绘制路径与文字的真实联合包围盒，计算 `L/R/T/B` 边距与中心偏移 `dX/dY`；原则上全图目标 `|dX| ≤ 8 mm`、`|dY| ≤ 10 mm`，常规页四周边距 `≥ 8 mm`、满页密集伺服/I/O 页 `≥ 6 mm`（重点盯防单页 24V 电源、少支路阀页、`/120` 远程站、`/600` 急停、`/700` HMI 及横式 `/800` 安装板整体偏左/偏上或顶死上框）。
+    - **整页视觉居中与四周边距自动校验**：在 PyMuPDF 验收脚本中按实际内框位置和 `drawingFrame.innerBoxMm` 统计全部路径与文字的联合包围盒，计算 `L/R/T/B` 边距和 `dX/dY`。原则上全图目标 `|dX| ≤ 8 mm`、`|dY| ≤ 10 mm`，常规页四周边距 `≥ 8 mm`、满页密集伺服/I/O 页 `≥ 6 mm`。重点核对电源、阀、远程站、急停、HMI 和横式安装板的偏移和顶边。
     - **长中断点/功能文本/部件号横向受限时优先 90° 竖排**：跨页控制/I/O/模拟量信号中断点采用 **`原页码代号_工程信号名`**（如 `150IO1P9_ES600_RUN`、`155DO1P16_ES600_RST`、`160AI1P6_AO_PRESS`）；在密集引脚列（如 16 路 `QT16`、模拟量双通道、密集继电器/断路器列）横向放不下时，对中断点名、功能文本或部件号显式设 `90°` 竖排沿竖直导线侧展示，保持正常清晰字号，不缩成微缩字也不挤压邻列。
     - **端子排编号防骑压竖线**：端子 `:1`~`:16` 的 `PropertyPlacement` 须向左偏移约 `2 mm`（右对齐贴端子圆圈左侧），彻底避免竖直导线从两位数端子号中间穿过。
     - **2D 交换机出线防穿内部铭牌**：`SCALANCE XCB005 / XCB016` 等 2D 实物宏的网口连接须从交换机外壳左右外边缘引出，严禁水平网线横穿内部竖排铭牌文字（如 `SCALANCE XCB005 SMART`）。
@@ -124,7 +126,7 @@
 安装板和柜门布局均以原生 `PAN`、`PANP` 和嵌入式设备清单的实际回读为准。先对项目样板中的同类页验证比例、部件引用和报表来源。
 
 ### 4.1 保留母版安装板原型与部件 2D 宏绑定
-1. **保留原生安装板原型。** 对于用 `NewProject()` 和 `LoadProtos()` 构建工程的流程，保留配置指定的母版安装板页（例如 `=COMMON+c01/800`）直至提取原生 `PAN`。缺少 `PAN` 时，EPLAN 无法识别相应安装板，独立 `F18_001` 和定制四列嵌入式清单也无相应对象可读取。
+1. **保留原生安装板原型。** 用 `NewProject()` 和 `LoadProtos()` 构建时，根据母版实际页指定 `masterData.masterPanelTemplatePage`，保留该页直至提取原生 `PAN`。缺少 `PAN` 时，EPLAN 无法识别相应安装板，独立和嵌入式清单也无相应对象可读取。
 2. **在 `EnsurePart()` 与本机部件库持久化更新中写入真实目录毫米尺寸与 `RT=6` 2D 宏**：
    - 写入经原厂手册核实的 `ARTICLE_WIDTH`、`ARTICLE_HEIGHT`、`ARTICLE_DEPTH`（严禁凭估算写错尺寸，如施耐德 `C11B3TM100BZ` 属 ComPacT NSXm 为 `81×137×80 mm` 而非旧 NSX100 `105×161`，`EA9XN5210` 宽 `35.5×82×65.5 mm` 而非 `45×81`，汇川 `ES600-4T032-U1` 宽 `217×305(335)×190 mm`），并对已核验含 **`MacroFuncType="6"`（`WindowMacro.Enums.RepresentationType.ArticlePlacement`）** 变体的 `.ema` 写入 `ARTICLE_MACRO` 与 `ARTICLE_GROUPSYMBOLMACRO`；
    - **关键区分**：西门子、施耐德（RXG/XB2/OSMC/NSC100/OSMPC/XVGK）、德力西、威图、皮尔兹、菲尼克斯的 `RT=6` 2D 图形通常位于主 `.ema`（或同名 `_2D.ema`）内；明纬（`NDR-120/480_3D.ema`）与汇川（`SV660F*_3D.ema`）的 `RT=6` 2D 前视图嵌在 `*_3D.ema` 内；纯 `RT=10`（如 `SE_ACTI9_IC60_3POLE_3D.ema`）仅为 3D 宏，不可赋作 2D 宏。通过 Data Portal 中国区 API `filter[data_types]=2d_graphical_data` 可缩小 2D 候选范围，再读宏内容确认真正含 `RT=6`；
@@ -146,15 +148,15 @@
 
 ### 4.3 EPLAN 原生嵌入式报表（`Reports.CreateEmbeddedReport`）与可点击跳转 PDF
 1. **原生 4 列嵌入式箱柜设备清单**：
-   - 系统默认 `F18_005` 仅含 3 列（`行数 | 设备标识符 | 类型号`）。在 EPLAN 表格编辑器中将 `F18_005.f18` 另存为项目专用表格，再增加 `部件/功能说明` 列，保留原有行数、设备标识符和类型号的动态占位符。将列头、内容区和动态文本占位符分别对齐，形成原生 **4 列 `.f18` 报表模板（`行数 | 设备标识符 | 部件/功能说明 | 类型号`）**，通过动态属性读取每个 `PANP` 的 `FUNC_TEXT`（ID `20011`，放图时务必把原理图主器件功能文本同步写入 `PANP`，如“主控制器”“安全继电器”），并按 A4 实际可用宽度调整各列。
-   - 构建开始时通过 `new Masterdata().AddToProjectEx(P, ...)` 导入定制 4 列 `.f18` 与 `F18_001.f18`；
+   - 选用现场可用的清单原型，实测示例 `F18_005.f18` 含 `行数 | 设备标识符 | 类型号`。在 EPLAN 表格编辑器中另存为项目表格，保留动态占位符并加 `部件/功能说明`，形成 **4 列 `.f18`（`行数 | 设备标识符 | 部件/功能说明 | 类型号`）**。将原理图主器件功能文字写入 `PANP.FUNC_TEXT`（ID `20011`），按纸面实际可用宽度对齐表头、占位符和列宽。
+   - 构建时通过 `new Masterdata().AddToProjectEx(P, ...)` 导入 `masterData.embeddedPanelForm` 指定的四列表格和 `masterData.standalonePanelForm` 指定的独立表格。旧配置可继续用 `embeddedPanelReport.form` 指定嵌入表。
    - 调用 `rb.Type = DocumentType.PanelLayoutCaption; rb.FormName = "<项目四列表格名>"; reps.CreateEmbeddedReport(rb, pg.Page, new PointD(embSheetX * sc, embSheetY * sc), new StorableObject[] { pan });`，并在 `RemoveProtos()` 与 `EvaluateAndSetAllVisibleNames()` 后对全部 `PanelLayout` 页执行 `reps.Update(lp)` 刷新；
    - 彻底禁止用 `Rect`/`Line`/`Text` 手绘任何右侧清单表冒充嵌入式报表。
 2. **EPLAN 2027 全彩可点击跳转 PDF 导出参数与审图注意**：
-   - 导出 PDF 须启用 **`Export.DegreeOfColor.Color`**（保留彩色拓扑走线、柜盒和标注的区分）；同时在当前 PDF 导出方案（如 `USER.PDFExportGUI.SCHEMAS.EPLAN_default_value.Data.*`）中临时开启 `SimplifiedJump = true`、`GenerateDevicePages = false`、`LinkToEvaluationDescription = true`、`LinkToFuncDescription = true`（`finally` 恢复原设置），导出后所有原理图、安装板 `PANP` 与嵌入式清单行均自动生成原生 `/Widget` `GoTo` 可点击跳转（校验 `PagesWithJumps == totalPages`）；
+   - 导出启用 **`Export.DegreeOfColor.Color`**。先读当前活动方案并枚举宿主可用方案。匹配 `pdfExport.schemeName`，`auto` 优先当前方案，必要时使用宿主可用的默认方案。按实际方案名定位 `USER.PDFExportGUI.SCHEMAS.<实际方案名>.Data.*`，临时设置 `SimplifiedJump = true`、`GenerateDevicePages = false`、`LinkToEvaluationDescription = true`、`LinkToFuncDescription = true`，在 `finally` 恢复原设置。校验原理图、安装板 `PANP` 与清单行的原生 `/Widget` `GoTo` 跳转和 `PagesWithJumps == totalPages`。
    - 注意：当安装板 `PANP` 与同页嵌入式清单共处一页时，`SimplifiedJump` 默认跳转序为 `左侧 2D 图 → 同页右侧清单行 → 原理图`，在 Edge 等不支持 PDF JS 高亮的阅读器中点击清单行可 100% 直跳原理图；后续构建时须重点校验是否可通过导出设置让左侧 2D 图直跳原理图。
 3. **纯设计审图模式 vs 全套自动报表发布**：
-   - 在程序入口保留 `build_design`（仅生成设计页 + 同页 4 列嵌入式箱柜清单，跳过大批量独立报表页供快速逐页审图）与 `build`（一键生成全套原生自动报表，含独立成页的 `F18_001`《箱柜器件布局清单》），另可保留 `verify_legend` 在隔离临时副本上单独验证 `F18_001` 自动产出而不污染主审阅工程。
+   - 在程序入口保留 `build_design`（设计页与同页四列嵌入式清单）和 `build`（全套原生自动报表，包含独立的箱柜器件布局清单）。可用 `verify_legend` 在隔离副本上验证项目独立清单能自动生成，原实测表格为 `F18_001`。
 4. **品牌选型与外接设备核验。**
    - 8 口非网管工业交换机选型参考西门子 **`SCALANCE XB008`（`6GK5008-0BA10-1AB2`，24V AC/DC，45×100×87 mm，历史选型由 `0BA00` 切换至 `0BA10`）**；
    - 施耐德 2P 辅助或现场盒微断示例为 Acti9 `iC65N` 2P（`A9F18206` C6A、`A9F18210` C10A，36×85×78.5 mm，6 kA），三相电机类外接设备核对相制、额定与启动电流及保护配合后选型，3P D 曲线为可校核的示例（如 `A9F19310` D10A，54×85×78.5 mm）。

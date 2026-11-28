@@ -38,6 +38,8 @@ python scripts/inspect_intake.py --workbook intake.xlsx --output intake-report.j
 
 运行脚本需要 Python 3.10+。模板默认带示例，使用 `--no-examples` 生成空白表。填入已核实的正式记录后，使用 `--strict` 检查表结构、正式资料和引用问题。`资料检查` 的公式由电子表格软件计算。
 
+这些示例从技能根目录调用脚本。平时也可在任意工程目录，使用脚本的完整路径运行。环境预检和门户查号会从工作目录向上定位项目配置。[配置与多代理同步](references/06-config-and-sync.md)
+
 ## 脚本示例
 
 ~~~sh
@@ -52,8 +54,8 @@ python scripts/privacy_audit.py --root .
 
 ## 自定义
 
-- 将环境示例另存为 `config/eplan-skill.config.local.json`，用它指定 EPLAN 构建、安装目录、部件库、Data Portal 区域、品牌别名和本机桥接组件。相对 `projectRoot` 从配置文件所在目录解析，其余配置路径从项目根解析。脚本参数可覆盖对应配置。[环境配置](config/eplan-skill.config.example.json)
-- 将制图模板复制到项目并确认页段、默认线缆选型、图框、四列嵌入式 `.f18` 清单和 PDF 参数。执行者按项目覆盖规范开展原生工程，模板提供可审阅设置。[制图标准覆盖](templates/project-standard-overrides.example.json)
+- 将环境示例另存为项目根的 `.eplan-skill.local.json`。配置可指定 EPLAN 安装、产品变体、主数据语言目录、部件库、门户区域、品牌别名和企业 CA。相对 `projectRoot` 从配置文件所在目录解析。自动找到的用户配置和旧版技能配置若未指定 `projectRoot`，则使用当前工作目录。默认门户区域为中国区 `cn`，国际区用 `--region global`。[环境配置](config/eplan-skill.config.example.json)
+- 将制图模板复制到项目，按实测图框、原生符号库、图层、安装板模板页、四列嵌入式 `.f18` 清单和当前 PDF 方案覆盖示例值。[制图标准覆盖](templates/project-standard-overrides.example.json)
 
 ## 能力和安全边界
 

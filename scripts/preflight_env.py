@@ -1,23 +1,52 @@
-"""Inventory a local EPLAN installation, parts database, and optional bridge without opening them."""
+"""Inventory local EPLAN installations, master data and bridge prerequisites without starting EPLAN."""
 
 from __future__ import annotations
 
 import argparse
+from dataclasses import dataclass, field
 import importlib.metadata
 import json
 import os
-from pathlib import Path
-import sys
+from pathlib import Path, PureWindowsPath
+import re
+import shutil
+
+if __package__:
+    from ._common import configure_stdio, load_config, resolve_setting
+else:
+    from _common import configure_stdio, load_config, resolve_setting
 
 
-VERSIONS = ("2027", "2026", "2025")
+TESTED_VERSIONS = ("2025", "2026", "2027")
+VERSION_PATTERN = re.compile(r"[0-9]{4}(?:\.[0-9]+)*")
 PLATFORM_FILES = (
     "Eplan.exe",
     "Eplan.EplApi.Baseu.dll",
     "Eplan.EplApi.Systemu.dll",
     "Eplan.EplApi.DataModelu.dll",
     "Eplan.EplApi.MasterDatau.dll",
+    "Eplan.EplApi.HEServicesu.dll",
+    "Eplan.EplApi.AFu.dll",
+    "Eplan.EplApi.Starteru.dll",
 )
+VARIANT_PRODUCTS = ("Electric P8", "CPM")
+MASTER_DATA_NAMES = {
+    "parts": ("部件", "Parts", "Artikel"),
+    "macros": ("宏", "Macros", "Makros"),
+    "forms": ("表格", "Forms", "Formulare"),
+    "frames": ("图框", "PlotFrames", "Normblätter"),
+    "projects": ("项目", "Projects", "Projekte"),
+    "symbols": ("符号", "Symbols", "Symbole"),
+}
+SYMBOL_LIBRARIES = ("IEC_symbol", "SPECIAL")
+
+
+@dataclass
+class RegistryPaths:
+    platforms: list[tuple[str, Path]] = field(default_factory=list)
+    variants: list[tuple[str, str, Path]] = field(default_factory=list)
+    data_roots: list[tuple[str, Path]] = field(default_factory=list)
+    install_roots: list[Path] = field(default_factory=list)
 
 
 def read_object(path: Path) -> dict:
@@ -31,6 +60,13 @@ def file_present(path: Path) -> bool:
     return path.is_file() and path.stat().st_size > 0
 
 
+def children(path: Path) -> list[Path]:
+    try:
+        return sorted(path.iterdir())
+    except OSError:
+        return []
+
+
 def package_version(name: str) -> str | None:
     try:
         return importlib.metadata.version(name)
@@ -38,35 +74,290 @@ def package_version(name: str) -> str | None:
         return None
 
 
-def resolve_setting(value: object, base: Path, key: str) -> Path | None:
-    if value is None:
+def version_order(version: str) -> tuple[int, ...]:
+    return tuple(int(component) for component in version.split("."))
+
+
+def selected_version(value: object) -> str:
+    if isinstance(value, str) and (value == "auto" or VERSION_PATTERN.fullmatch(value)):
+        return value
+    raise ValueError("eplanVersion must be auto, a four-digit year, or a version prefix such as 2027.0.3")
+
+
+def version_matches(version: str, requested: str) -> bool:
+    return bool(VERSION_PATTERN.fullmatch(version)) and (
+        requested == "auto" or version == requested or version.startswith(requested + ".")
+    )
+
+
+def fixed_drive_roots() -> list[Path]:
+    if os.name != "nt":
+        return []
+    import ctypes
+
+    kernel = ctypes.windll.kernel32
+    flags = kernel.GetLogicalDrives()
+    roots = []
+    for index, letter in enumerate("ABCDEFGHIJKLMNOPQRSTUVWXYZ"):
+        name = f"{letter}:/"
+        if flags & (1 << index) and kernel.GetDriveTypeW(ctypes.c_wchar_p(name)) == 3:
+            roots.append(Path(name))
+    return roots
+
+
+def _registry_children(winreg, key):
+    index = 0
+    while True:
+        try:
+            yield winreg.EnumKey(key, index)
+        except OSError:
+            return
+        index += 1
+
+
+def _registry_value(winreg, key, name: str) -> str | None:
+    try:
+        value, _ = winreg.QueryValueEx(key, name)
+    except OSError:
         return None
-    if not isinstance(value, str) or not value.strip():
-        raise ValueError(f"{key} must be a path string or null")
-    return (base / Path(value).expanduser()).resolve()
+    return value if isinstance(value, str) and value.strip() else None
 
 
-def find_platforms(requested: str) -> list[tuple[str, Path]]:
-    roots = {
-        (Path(os.environ[key]) / "EPLAN" / "Platform").resolve()
-        for key in ("ProgramW6432", "ProgramFiles")
-        if os.environ.get(key)
-    }
-    if os.name == "nt" and not roots:
-        roots.add(Path(os.environ.get("SystemDrive", "C:") + "/Program Files/EPLAN/Platform"))
-    found = []
-    for root in sorted(roots):
-        if not root.is_dir():
-            continue
-        for version_dir in root.iterdir():
-            components = version_dir.name.split(".")
-            if not all(part.isdecimal() for part in components):
+def _registry_path(raw: str | None) -> Path | None:
+    if raw is None:
+        return None
+    # EPLAN Directories values have forms like BIN=<path>\?-r.
+    text = re.sub(r"^[A-Z][A-Z0-9_]*=", "", raw.strip(), flags=re.I).removesuffix("?-r")
+    return resolve_setting(text.strip().strip('"'), Path.cwd(), "EPLAN registry directory") if text.strip() else None
+
+
+def add_uninstall_location(found: RegistryPaths, display: str, location: Path) -> None:
+    found.install_roots.append(location)
+    if re.search(r"\bData\b", display, re.I):
+        return
+    binary = location if location.name.casefold() == "bin" else location / "Bin"
+    if not binary.is_dir():
+        return
+    version = binary.parent.name
+    if not VERSION_PATTERN.fullmatch(version):
+        match = VERSION_PATTERN.search(display)
+        if not match:
+            return
+        version = match.group(0)
+    if re.search(r"\bPlatform\b", display, re.I) and file_present(binary / "Eplan.exe"):
+        found.platforms.append((version, binary))
+    for product in VARIANT_PRODUCTS:
+        if product.casefold() in display.casefold() and file_present(binary / "W3u.exe"):
+            found.variants.append((version, product, binary))
+
+
+def registry_paths() -> RegistryPaths:
+    found = RegistryPaths()
+    if os.name != "nt":
+        return found
+    import winreg
+
+    products = (*VARIANT_PRODUCTS, "Platform", "Electric P8 Data", "Platform Data", "CPM Data")
+    for view in (winreg.KEY_WOW64_64KEY, winreg.KEY_WOW64_32KEY):
+        access = winreg.KEY_READ | view
+        for product in products:
+            base = rf"SOFTWARE\EPLAN\EPLAN W3\{product}"
+            try:
+                with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, base, 0, access) as product_key:
+                    for version in _registry_children(winreg, product_key):
+                        if not VERSION_PATTERN.fullmatch(version):
+                            continue
+                        for leaf in (r"InstallInfo\Directories", "Directories"):
+                            try:
+                                with winreg.OpenKey(product_key, rf"{version}\{leaf}", 0, access) as key:
+                                    binary = _registry_path(_registry_value(winreg, key, "Binaries"))
+                                    data = _registry_path(_registry_value(winreg, key, "DataRootWork"))
+                            except OSError:
+                                continue
+                            if binary is not None and product == "Platform":
+                                found.platforms.append((version, binary))
+                            elif binary is not None and product in VARIANT_PRODUCTS:
+                                found.variants.append((version, product, binary))
+                            if data is not None:
+                                found.data_roots.append((version, data))
+                            break
+            except OSError:
                 continue
-            year = components[0]
-            bin_dir = version_dir / "Bin"
-            if year in VERSIONS and requested in (year, "auto") and bin_dir.is_dir():
-                found.append((version_dir.name, bin_dir))
-    return sorted(found, key=lambda item: tuple(map(int, item[0].split("."))), reverse=True)
+
+        try:
+            base = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall"
+            with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, base, 0, access) as uninstall:
+                for name in _registry_children(winreg, uninstall):
+                    try:
+                        with winreg.OpenKey(uninstall, name, 0, access) as key:
+                            display = _registry_value(winreg, key, "DisplayName")
+                            if not display or not re.search(r"\bEPLAN\b", display, re.I):
+                                continue
+                            location = _registry_path(_registry_value(winreg, key, "InstallLocation"))
+                    except OSError:
+                        continue
+                    if location is not None:
+                        add_uninstall_location(found, display, location)
+        except OSError:
+            pass
+    return found
+
+
+def installation_roots(hints: RegistryPaths) -> list[Path]:
+    roots = []
+    for key in ("ProgramW6432", "ProgramFiles"):
+        if path := os.environ.get(key):
+            roots.append(Path(path) / "EPLAN")
+    for drive in fixed_drive_roots():
+        roots.extend((drive / "Program Files" / "EPLAN", drive / "EPLAN"))
+    for path in hints.install_roots:
+        if VERSION_PATTERN.fullmatch(path.name):
+            path = path.parent
+        if path.name.casefold() in {"platform", "electric p8", "cpm"}:
+            path = path.parent
+        roots.extend((path, path / "EPLAN"))
+    return list(dict.fromkeys(roots))
+
+
+def filesystem_bins(roots: list[Path], product: str, requested: str):
+    for root in roots:
+        for version_dir in children(root / product):
+            if version_matches(version_dir.name, requested) and (version_dir / "Bin").is_dir():
+                yield version_dir.name, version_dir / "Bin"
+
+
+def find_platforms(requested: str, hints: RegistryPaths, roots: list[Path]) -> list[tuple[str, Path]]:
+    candidates = [
+        (version, binary) for version, binary in hints.platforms
+        if version_matches(version, requested) and binary.is_dir()
+    ]
+    candidates.extend(filesystem_bins(roots, "Platform", requested))
+    return sorted(dict.fromkeys(candidates), key=lambda item: version_order(item[0]), reverse=True)
+
+
+def find_variants(detected: str, hints: RegistryPaths, roots: list[Path]) -> list[tuple[str, str, Path]]:
+    found = []
+    for product in VARIANT_PRODUCTS:
+        found.extend(
+            (version, product, binary) for version, label, binary in hints.variants
+            if product == label and version == detected and binary.is_dir()
+        )
+        found.extend(
+            (version, product, binary) for version, binary in filesystem_bins(roots, product, detected)
+            if version == detected
+        )
+    return list(dict.fromkeys(found))
+
+
+def data_root_candidates(detected: str | None, hints: RegistryPaths, roots: list[Path]) -> list[Path]:
+    candidates = [path for version, path in hints.data_roots if version == detected]
+    other_registered = sorted(
+        ((version, path) for version, path in hints.data_roots if version != detected),
+        key=lambda item: version_order(item[0]),
+        reverse=True,
+    )
+    candidates.extend(path for _, path in other_registered)
+    for name in ("PUBLIC", "ProgramData"):
+        if root := os.environ.get(name):
+            candidates.append(Path(root) / "EPLAN" / "Data")
+    candidates.extend(drive / "Users" / "Public" / "EPLAN" / "Data" for drive in fixed_drive_roots())
+    candidates.extend(root / "Data" for root in roots)
+    return list(dict.fromkeys(candidates))
+
+
+def inspect_master_data(root: Path | None, overrides: dict, company: Path | None, project: Path) -> dict:
+    contents = {entry.name.casefold(): entry for entry in children(root) if entry.is_dir()} if root else {}
+    directories = {}
+    paths = {}
+    for key, aliases in MASTER_DATA_NAMES.items():
+        explicit = resolve_setting(overrides.get(key), root or project, f"masterDataDirs.{key}")
+        path = explicit or next(
+            (contents[name.casefold()] for name in aliases if name.casefold() in contents), None
+        )
+        paths[key] = path
+        selected_company = path / company if path is not None and company is not None else None
+        directories[key] = {
+            "path": str(path) if path else None,
+            "present": path is not None and path.is_dir(),
+            "source": "override" if explicit else "localized-directory" if path else None,
+            "companyPath": str(selected_company) if selected_company else None,
+            "companyPresent": selected_company is not None and selected_company.is_dir(),
+        }
+
+    symbol_root = paths["symbols"]
+    symbol_dirs = []
+    if symbol_root is not None:
+        if company is not None:
+            symbol_dirs.append(symbol_root / company)
+        symbol_dirs.append(symbol_root)
+        symbol_dirs.extend(entry for entry in children(symbol_root) if entry.is_dir() and entry.suffix.casefold() != ".sdb")
+    libraries = {}
+    for name in SYMBOL_LIBRARIES:
+        candidates = {
+            path for folder in symbol_dirs for path in children(folder)
+            if path.name.casefold() == (name + ".sdb").casefold() and (path.is_file() or path.is_dir())
+        }
+        libraries[name] = [str(path) for path in sorted(candidates)]
+    return {
+        "root": str(root) if root else None,
+        "rootPresent": root is not None and root.is_dir(),
+        "companySubdir": str(company) if company else None,
+        "directories": directories,
+        "symbolLibraries": libraries,
+    }
+
+
+def inspect_compiler(explicit: Path | None) -> dict:
+    if explicit is not None:
+        candidates = [explicit]
+    else:
+        candidates = [Path(path) for name in ("dotnet", "csc") if (path := shutil.which(name))]
+        for name in ("ProgramW6432", "ProgramFiles"):
+            if root := os.environ.get(name):
+                candidates.append(Path(root) / "dotnet" / "dotnet.exe")
+        if root := os.environ.get("SystemRoot") or os.environ.get("WINDIR"):
+            framework = Path(root) / "Microsoft.NET" / "Framework64"
+            versions = sorted(
+                (entry for entry in children(framework) if re.fullmatch(r"v[0-9]+(?:\.[0-9]+)*", entry.name, re.I)),
+                key=lambda entry: version_order(entry.name[1:]),
+                reverse=True,
+            )
+            candidates.extend(entry / "csc.exe" for entry in versions)
+    found = [path for path in dict.fromkeys(candidates) if path.stem.lower() in {"csc", "dotnet"} and file_present(path)]
+    return {
+        "path": str(found[0]) if found else None,
+        "candidates": [str(path) for path in found],
+        "dotnetSdkDirectories": [
+            str(entry) for path in found if path.stem.lower() == "dotnet"
+            for entry in children(path.parent / "sdk") if entry.is_dir()
+        ],
+        "runtimeVerified": False,
+    }
+
+
+def state_path(value: object, managed: Path, key: str) -> tuple[Path | None, PureWindowsPath | Path]:
+    resolved = resolve_setting(value, managed, key)
+    if resolved is None:
+        raise ValueError(f"Managed state requires a path for {key}")
+    windows = PureWindowsPath(str(value))
+    if windows.is_absolute():
+        # Preserve foreign Windows paths when examining state on a non-Windows audit host.
+        return (resolved if os.name == "nt" else None), windows
+    return resolved, Path(str(value)) if Path(str(value)).is_absolute() else resolved
+
+
+def relocation_candidates(recorded, previous_database, managed: Path, database: Path | None) -> list[Path]:
+    try:
+        below_previous = recorded.relative_to(previous_database.parent)
+    except (TypeError, ValueError):
+        below_previous = None
+    roots = [managed, managed.parent]
+    if database:
+        roots.extend((database.parent, database.with_suffix(".adb")))
+    candidates = {root / recorded.name for root in roots}
+    if database and below_previous is not None:
+        candidates.add(database.parent.joinpath(*below_previous.parts))
+    return sorted(path for path in candidates if path.is_file())
 
 
 def inspect_managed(managed: Path, database: Path | None, blockers: list[str]) -> dict:
@@ -78,6 +369,8 @@ def inspect_managed(managed: Path, database: Path | None, blockers: list[str]) -
         "pendingPresent": (managed / "pending.json").exists(),
         "mergeLockPresent": (managed / "merge.lock").exists(),
         "lockOwnershipChecked": False,
+        "staleMachinePathSuspected": False,
+        "relocationCandidates": [],
     }
     if not result["exists"]:
         blockers.append("Managed state directory is missing")
@@ -94,28 +387,67 @@ def inspect_managed(managed: Path, database: Path | None, blockers: list[str]) -
         state = read_object(state_file)
         if type(state.get("schemaVersion")) is not int or state["schemaVersion"] != 1:
             raise ValueError("Unsupported managed state schemaVersion")
-        state_database = resolve_setting(state.get("database"), managed, "state.database")
+        state_database, recorded_database = state_path(state.get("database"), managed, "state.database")
         entities = state.get("entities")
-        if state_database is None or not isinstance(entities, dict):
-            raise ValueError("Managed state requires a database and an entities object")
+        if not isinstance(entities, dict):
+            raise ValueError("Managed state requires an entities object")
         if database is not None and state_database != database:
-            blockers.append("Managed state belongs to a different database")
-        resources = []
+            if recorded_database.name.casefold() == database.name.casefold() and database.is_file() and (
+                state_database is None or not state_database.is_file()
+            ):
+                result["relocationCandidates"].append({
+                    "field": "database", "recordedPath": str(recorded_database), "candidates": [str(database)]
+                })
+            else:
+                blockers.append("Managed state belongs to a different database")
+        elif database is None and (state_database is None or not state_database.is_file()):
+            candidates = relocation_candidates(recorded_database, recorded_database, managed, None)
+            if candidates:
+                result["relocationCandidates"].append({
+                    "field": "database", "recordedPath": str(recorded_database),
+                    "candidates": [str(item) for item in candidates],
+                })
+            else:
+                blockers.append("The database path recorded in managed state does not exist")
+
+        missing = set()
+        unresolved = set()
+        count = 0
+        checked = set()
         for entity in entities.values():
             if not isinstance(entity, dict) or not isinstance(entity.get("resources", []), list):
                 raise ValueError("Invalid entity or resource list in managed state")
             for resource in entity.get("resources", []):
-                path_value = resource.get("path") if isinstance(resource, dict) else None
-                path = resolve_setting(path_value, managed, "resource.path")
-                if path is None:
-                    raise ValueError("Managed resource is missing its file path")
-                resources.append(path)
-        missing = sorted({str(path) for path in resources if not path.is_file()})
-        result.update(schemaVersion=state["schemaVersion"], database=str(state_database),
-                      entityCount=len(entities), resourceReferences=len(resources),
-                      missingReferencedFiles=missing)
-        if missing:
+                value = resource.get("path") if isinstance(resource, dict) else None
+                resolved, recorded = state_path(value, managed, "resource.path")
+                count += 1
+                name = str(recorded)
+                if name in checked:
+                    continue
+                checked.add(name)
+                if resolved is not None and resolved.is_file():
+                    continue
+                missing.add(name)
+                absolute = Path(str(value)).is_absolute() or PureWindowsPath(str(value)).is_absolute()
+                candidates = relocation_candidates(recorded, recorded_database, managed, database) if absolute else []
+                if candidates:
+                    result["relocationCandidates"].append({
+                        "field": "resource", "recordedPath": name, "candidates": [str(item) for item in candidates]
+                    })
+                else:
+                    unresolved.add(name)
+        result.update(schemaVersion=state["schemaVersion"], database=str(state_database or recorded_database),
+                      entityCount=len(entities), resourceReferences=count, missingReferencedFiles=sorted(missing),
+                      staleMachinePathSuspected=bool(result["relocationCandidates"]))
+        if unresolved:
             blockers.append("Managed resource files are missing")
+        if result["staleMachinePathSuspected"]:
+            recommendation = (
+                "Verify the actual database and resource hashes on an isolated copy before rebasing managed state. "
+                "Filename matches are relocation candidates only. No paths or records were changed."
+            )
+            result["migrationAdvice"] = recommendation
+            blockers.append("Managed state contains possible previous-machine paths that require migration review")
     except (OSError, ValueError, RuntimeError) as error:
         blockers.append(f"Managed state could not be validated: {error}")
     return result
@@ -145,81 +477,175 @@ def inspect_bridge(root: Path, blockers: list[str]) -> dict:
             "deploymentCandidates": sorted(deployed)}
 
 
+
 def inspect(args: argparse.Namespace) -> dict:
-    config = read_object(args.config) if args.config else {}
-    config_dir = args.config.resolve().parent if args.config else Path.cwd()
-    project = resolve_setting(config.get("projectRoot"), config_dir, "projectRoot") or config_dir
-    version = args.eplan_version or config.get("eplanVersion", "auto")
-    if version not in (*VERSIONS, "auto"):
-        raise ValueError("eplanVersion must be 2025, 2026, 2027, or auto")
-    explicit_bin = args.platform_bin or resolve_setting(config.get("eplanPlatformBin"), project, "eplanPlatformBin")
-    candidates = find_platforms(version) if explicit_bin is None else []
+    config = load_config(args.config)
+    project = config.project_root
+    version = selected_version(args.eplan_version or os.environ.get("EPLAN_VERSION")
+                               or config.values.get("eplanVersion", "auto"))
+    explicit_platform = config.path_for("eplanPlatformBin", args.platform_bin, "EPLAN_PLATFORM_BIN")
+    hints = registry_paths()
+    roots = installation_roots(hints)
+    candidates = find_platforms(version, hints, roots) if explicit_platform is None else []
     installation_rows = []
     for label, path in candidates:
         complete = all(file_present(path / name) for name in PLATFORM_FILES)
         installation_rows.append({"version": label, "bin": str(path), "requiredFilesPresent": complete})
     selected = next((row for row in installation_rows if row["requiredFilesPresent"]),
                     installation_rows[0] if installation_rows else None)
-    platform = explicit_bin.resolve() if explicit_bin else (Path(selected["bin"]) if selected else None)
+    platform = explicit_platform or (Path(selected["bin"]) if selected else None)
     blockers: list[str] = []
+    advisories: list[str] = []
     checks = {name: file_present(platform / name) for name in PLATFORM_FILES} if platform else {}
     if platform is None:
         blockers.append(f"No matching EPLAN Platform installation found ({version})")
     elif not all(checks.values()):
-        blockers.append("Missing or empty EPLAN Platform files: " + ", ".join(k for k, ok in checks.items() if not ok))
-    detected_version = platform.parent.name if platform and platform.name.lower() == "bin" else None
-    if detected_version and detected_version.split(".")[0] in VERSIONS and version not in ("auto", detected_version.split(".")[0]):
+        missing = ", ".join(name for name, present in checks.items() if not present)
+        blockers.append("Missing or empty EPLAN Platform files: " + missing)
+    detected = selected["version"] if selected else None
+    if detected is None and platform is not None and platform.name.lower() == "bin":
+        detected = platform.parent.name
+    if detected and VERSION_PATTERN.fullmatch(detected) and not version_matches(detected, version):
         blockers.append("Requested EPLAN version differs from the selected version directory")
+    version_family = detected.split(".")[0] if detected and VERSION_PATTERN.fullmatch(detected) else None
+    support = "verified" if version_family in TESTED_VERSIONS else "untested_advisory"
+    if support == "untested_advisory":
+        advisories.append("The identified version family is outside the reference baseline or was not identifiable. "
+                          "Validate the actual EPLAN build in an authorized native host.")
+
+    explicit_variant = config.path_for("eplanVariantBin", args.variant_bin, "EPLAN_VARIANT_BIN")
+    if platform and platform.parent.parent.name.casefold() == "platform":
+        roots = list(dict.fromkeys([platform.parent.parent.parent, *roots]))
+    variants = find_variants(detected, hints, roots) if detected and not explicit_variant else []
+    variant = explicit_variant or next(
+        (path for _, _, path in variants if any(file_present(path / exe) for exe in ("W3u.exe", "Eplan.exe"))),
+        variants[0][2] if variants else None,
+    )
+    variant_files = {name: file_present(variant / name) for name in ("W3u.exe", "Eplan.exe")} if variant else {}
+    if not any(variant_files.values()):
+        message = "No product variant launcher file found; specify the Electric P8 or CPM Bin if needed."
+        (blockers if explicit_variant else advisories).append(message)
+    if explicit_variant and explicit_variant.name.casefold() == "bin":
+        variant_version = explicit_variant.parent.name
+        if detected and VERSION_PATTERN.fullmatch(detected) and VERSION_PATTERN.fullmatch(variant_version):
+            if detected != variant_version:
+                blockers.append("Product variant version differs from the selected EPLAN Platform version")
+
+    explicit_data = config.path_for("eplanDataRoot", args.data_root, "EPLAN_DATA_ROOT")
+    data_candidates = data_root_candidates(detected, hints, roots)
+    data_root = explicit_data or next((path for path in data_candidates if path.is_dir()), None)
+    overrides = config.values.get("masterDataDirs")
+    if overrides is None:
+        overrides = {}
+    if not isinstance(overrides, dict):
+        raise ValueError("masterDataDirs must be an object or null")
+    company = args.company_subdir or config.values.get("companySubdir")
+    if company is not None:
+        if not isinstance(company, str) or not company.strip():
+            raise ValueError("companySubdir must be a relative directory name or null")
+        local_name = PureWindowsPath(company)
+        if local_name.anchor or ".." in local_name.parts or not local_name.parts:
+            raise ValueError("companySubdir must stay within the relevant master data directory")
+        company = Path(*local_name.parts)
+    data = inspect_master_data(data_root, overrides, company, project)
+    if not data["rootPresent"]:
+        (blockers if explicit_data else advisories).append(
+            "EPLAN working master data root not found; set eplanDataRoot if the project needs it."
+        )
+    for name, info in data["directories"].items():
+        if not info["present"]:
+            (blockers if info["source"] == "override" else advisories).append(
+                f"Master data directory not found: {name}"
+            )
+        elif company is not None and not info["companyPresent"]:
+            advisories.append(f"Configured company subdirectory not found under {name}")
+    for name, paths in data["symbolLibraries"].items():
+        if not paths:
+            advisories.append(f"Master data symbol library not found: {name}")
+
+    compiler_setting = args.dotnet_compiler or os.environ.get("EPLAN_DOTNET_COMPILER") or config.values.get("dotnetCompiler")
+    explicit_compiler = (
+        config.path_for("dotnetCompiler", args.dotnet_compiler, "EPLAN_DOTNET_COMPILER")
+        if compiler_setting not in (None, "auto") else None
+    )
+    compiler = inspect_compiler(explicit_compiler)
+    if compiler["path"] is None:
+        (blockers if explicit_compiler else advisories).append("No local compiler file found; needed only for building a native host.")
+    elif all(Path(path).stem.lower() == "dotnet" for path in compiler["candidates"]) and not compiler["dotnetSdkDirectories"]:
+        advisories.append("dotnet was found, but no SDK directory was found beside it.")
 
     result = {
         "inspection": "static_read_only_preflight",
         "requestedVersion": version,
-        "detectedVersionDirectory": detected_version,
+        "detectedVersionDirectory": detected,
         "platformBin": str(platform) if platform else None,
         "detectedInstallations": installation_rows,
         "platformFiles": checks,
         "optionalPythonPackages": {name: package_version(name) for name in ("openpyxl", "PyMuPDF")},
         "runtimeVerified": False,
         "blockers": blockers,
+        "advisories": advisories,
+        "versionSupportLevel": support,
+        "versionSupportBasis": "reference_version_family_only",
+        "configSource": str(config.path) if config.path else None,
+        "configSourceKind": config.source,
+        "variantBin": str(variant) if variant else None,
+        "detectedVariants": [{"version": label, "product": product, "bin": str(path)}
+                             for label, product, path in variants],
+        "variantLauncherFiles": variant_files,
+        "optionalPlatformFiles": {
+            name: file_present(platform / name) if platform else False
+            for name in ("Eplan.EplApi.DataModelu.xml", "Eplan.EplApi.HEServicesu.xml")
+        },
+        "masterData": data,
+        "compiler": compiler,
     }
-    database = args.database or resolve_setting(config.get("partsDatabase"), project, "partsDatabase")
+    database = config.path_for("partsDatabase", args.database, "EPLAN_PARTS_DB")
     if database:
-        database = database.resolve()
         companion = database.with_suffix(".adb")
-        result["partsDatabase"] = {"path": str(database), "filePresent": file_present(database),
+        present = file_present(database)
+        result["partsDatabase"] = {"path": str(database), "filePresent": present,
                                    "companionPath": str(companion), "companionPresent": companion.is_dir()}
-        if database.suffix.lower() != ".alk" or not file_present(database):
+        if database.suffix.lower() != ".alk" or not present:
             blockers.append("The parts database must be a nonempty .alk file")
         if not companion.is_dir():
             blockers.append("The parts database is missing its .adb companion directory")
 
-    managed = args.managed_dir or resolve_setting(config.get("managedDir"), project, "managedDir")
+    managed = config.path_for("managedDir", args.managed_dir)
     if managed is None and database:
         if any((database.parent / name).exists() for name in ("state.json", "pending.json", "merge.lock")):
             managed = database.parent
     if managed:
-        result["managedState"] = inspect_managed(managed.resolve(), database, blockers)
+        result["managedState"] = inspect_managed(managed, database, blockers)
     elif database:
         result["managedState"] = {"checked": False, "reason": "Set managedDir or --managed-dir for a managed library."}
 
-    bridge = args.bridge_root or resolve_setting(config.get("bridgeRoot"), project, "bridgeRoot")
+    bridge = config.path_for("bridgeRoot", args.bridge_root)
     if bridge:
-        result["bridge"] = inspect_bridge(bridge.resolve(), blockers)
+        result["bridge"] = inspect_bridge(bridge, blockers)
     result["staticPrerequisitesPassed"] = not blockers
     return result
 
 
-def main() -> int:
-    sys.stdout.reconfigure(encoding="utf-8")
+def parse_args(argv=None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", type=Path, help="Local JSON settings file")
-    parser.add_argument("--eplan-version", choices=(*VERSIONS, "auto"), help="Filter installations (default: auto)")
+    parser.add_argument("--eplan-version", help="Auto, four-digit year or version prefix (default: auto)")
     parser.add_argument("--platform-bin", type=Path, help="Explicit EPLAN Platform version's Bin directory")
+    parser.add_argument("--variant-bin", type=Path, help="Explicit Electric P8 or CPM Bin directory")
+    parser.add_argument("--data-root", "--eplan-data-root", type=Path, help="EPLAN working master data directory")
+    parser.add_argument("--company-subdir", help="Optional company directory under each master data category")
+    parser.add_argument("--dotnet-compiler", help="Path to csc or dotnet, or auto")
     parser.add_argument("--database", type=Path, help="Parts database .alk file")
     parser.add_argument("--bridge-root", type=Path, help="Local add-in or native host directory to inspect")
     parser.add_argument("--managed-dir", type=Path, help="Managed state and transaction directory")
+    return parser.parse_args(argv)
+
+
+def main(argv=None) -> int:
+    configure_stdio()
     try:
-        result = inspect(parser.parse_args())
+        result = inspect(parse_args(argv))
     except (OSError, ValueError, RuntimeError) as error:
         result = {"inspection": "static_read_only_preflight", "blockers": [str(error)],
                   "runtimeVerified": False, "staticPrerequisitesPassed": False}

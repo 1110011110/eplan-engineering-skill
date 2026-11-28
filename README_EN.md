@@ -39,6 +39,8 @@ python scripts/inspect_intake.py --workbook intake.xlsx --output intake-report.j
 
 The scripts support Python 3.10 and later. Excel commands require `openpyxl`. Use `--no-examples` to create a blank intake workbook. After entering verified formal records, add `--strict` to check the required sheets and their records. The inspector reads the workbook without saving or recalculating it.
 
+The examples use paths relative to the skill checkout. You can also run the scripts by their absolute paths from any project directory. The environment and catalog commands look for project settings from that working directory. [Configuration and installed copies](references/06-config-and-sync.md)
+
 ## Run a script
 
 ~~~sh
@@ -53,9 +55,11 @@ The release inspector expects a UTF-8 JSON object with a `files` array. Each ent
 
 ## Customize for your project
 
-Copy the environment example to `config/eplan-skill.config.local.json`. Set the relevant installation, database, portal region, brand aliases, and bridge paths. Relative values in `projectRoot` resolve from the configuration file. Other relative environment paths resolve from that project root. CLI arguments take precedence over matching values. [Environment example](config/eplan-skill.config.example.json)
+Copy the environment example to `.eplan-skill.local.json` in your project root. Set any installation, product variant, master-data directories, database, portal region, brand aliases, or corporate CA file needed by your project. A relative `projectRoot` resolves from the configuration file. Automatically discovered user and legacy skill settings use the working directory when `projectRoot` is unset. CLI arguments take precedence over environment variables and file settings. The default portal region is China (`cn`). Use `--region global` for the international catalog. [Environment example](config/eplan-skill.config.example.json)
 
-Use the drawing override example to record approved page bands, power group numbering, cable defaults, panel form, and PDF settings. Follow the project's approved standard and preserve an existing numbering system for localized revisions. [Drawing override example](templates/project-standard-overrides.example.json)
+Use `--config` or `EPLAN_SKILL_CONFIG` to select a particular file. Otherwise the tools check the nearest project settings, the user settings, and then the legacy skill-local file in that order. Reports include the selected `configSource`. Absolute script paths let you keep your working directory in the project while using one shared skill installation.
+
+Use the drawing override example to record approved page bands, power group numbering, cable defaults, actual frame geometry, symbol libraries, layers, panel forms, and the active PDF export scheme. Follow the project's approved standard and preserve an existing numbering system for localized revisions. [Drawing override example](templates/project-standard-overrides.example.json)
 
 ## Operating boundaries
 

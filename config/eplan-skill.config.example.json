@@ -1,9 +1,22 @@
 {
-  "projectRoot": "../project",
+  "projectRoot": null,
   "eplanVersion": "auto",
   "eplanPlatformBin": null,
+  "eplanVariantBin": null,
+  "eplanDataRoot": null,
+  "companySubdir": null,
+  "masterDataDirs": {
+    "parts": null,
+    "macros": null,
+    "forms": null,
+    "frames": null,
+    "projects": null,
+    "symbols": null
+  },
+  "dotnetCompiler": "auto",
   "partsDatabase": null,
-  "portalRegion": "global",
+  "portalRegion": "cn",
+  "caBundle": null,
   "bridgeRoot": null,
   "managedDir": null,
   "brandAliases": {

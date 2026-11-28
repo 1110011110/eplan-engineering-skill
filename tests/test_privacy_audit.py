@@ -1,0 +1,122 @@
+"""Offline privacy checks for private path patterns and Git ignore scope."""
+
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+
+from scripts.privacy_audit import audit
+
+
+SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "privacy_audit.py"
+
+
+def software_path():
+    return "\\".join(("C:", "Program Files", "EPLAN"))
+
+
+class PrivacyAuditTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.workdir = Path(temporary.name)
+        self.root = self.workdir / "skill"
+        self.root.mkdir()
+        (self.root / "SKILL.md").write_text(
+            "---\nname: demo-skill\ndescription: Sample skill for offline checks\n---\n\n# Examples\n",
+            encoding="utf-8",
+        )
+
+    def test_install_and_unc_and_agent_paths(self):
+        backslash = chr(92)
+        share = backslash * 2 + backslash.join(("fileserver", "team", "resources"))
+        local_tools = [f"tools/{chr(46)}{agent}/config.json" for agent in ("claude", "cursor", "agents")]
+        content = [
+            software_path(),
+            "/".join(("X:", "Program Files (x86)", "GenericApp")),
+            backslash.join(("Q:", "Windows", "Microsoft.NET", "Framework64")),
+            share,
+            json.dumps(share),
+            *local_tools,
+            "https://example.org/docs/reference",
+            "//example.org/docs/reference",
+            "paths/Program Files/EPLAN",
+        ]
+        (self.root / "paths.txt").write_text("\n".join(content), encoding="utf-8")
+        report = audit(self.root)
+        self.assertFalse(report["passed"])
+        self.assertEqual(
+            {(finding["line"], finding["kind"]) for finding in report["findings"]},
+            {
+                (1, "software-install-path"), (2, "software-install-path"), (3, "software-install-path"),
+                (4, "unc-path"), (5, "unc-path"), (6, "local-agent-path"), (7, "local-agent-path"),
+                (8, "local-agent-path"),
+            },
+        )
+
+    def test_unc_requires_start_or_separator_before_backslashes(self):
+        backslash = chr(92)
+        relative = backslash.join(("sub", "dir", "file.txt"))
+        share = backslash * 2 + backslash.join(("server", "share"))
+        unc_uri = "file:" + "/" * 2 + "server/share"
+        content = [
+            json.dumps(relative),
+            (backslash * 2).join(("a", "b", "c")),
+            json.dumps(backslash.join((".", "sub", "dir", "file.txt"))),
+            json.dumps(backslash.join(("C:", "Windows", "System32"))),
+            json.dumps(backslash.join(("Q:", "Users", "sample", "report.txt"))),
+            share,
+            json.dumps(share),
+            f"value={share}",
+            f"first,({share})",
+            unc_uri,
+        ]
+        (self.root / "paths.txt").write_text("\n".join(content), encoding="utf-8")
+        report = audit(self.root)
+        self.assertEqual(
+            {(finding["line"], finding["kind"]) for finding in report["findings"]},
+            {(5, "personal-path"), *((line, "unc-path") for line in range(6, 11))},
+        )
+
+    @unittest.skipUnless(shutil.which("git"), "The optional Git ignore mode uses Git")
+    def test_ignore_only_untracked_files_when_explicitly_requested(self):
+        init = subprocess.run(["git", "init", "-q", str(self.root)], capture_output=True, check=False)
+        self.assertEqual(init.returncode, 0, init.stderr.decode("utf-8", errors="replace"))
+        (self.root / ".gitignore").write_text("*.local.json\n", encoding="utf-8")
+        local = self.root / "本地设置.local.json"
+        local.write_text(json.dumps({"eplanPlatformBin": software_path()}), encoding="utf-8")
+
+        full = audit(self.root)
+        self.assertFalse(full["passed"])
+        self.assertEqual(full["ignoredPathsSkipped"], 0)
+        self.assertTrue(any(finding["path"] == local.name for finding in full["findings"]))
+
+        filtered = audit(self.root, respect_gitignore=True)
+        self.assertTrue(filtered["passed"])
+        self.assertEqual(filtered["ignoredPathsSkipped"], 1)
+
+        subprocess.run(["git", "-C", str(self.root), "add", "-f", "--", local.name], capture_output=True, check=True)
+        filtered = audit(self.root, respect_gitignore=True)
+        self.assertFalse(filtered["passed"])
+        self.assertEqual(filtered["ignoredPathsSkipped"], 0)
+        self.assertTrue(any(finding["path"] == local.name for finding in filtered["findings"]))
+
+    def test_cli_from_other_directory_with_legacy_console_encoding(self):
+        private = self.root / "含非公开路径🧰.txt"
+        private.write_text(software_path(), encoding="utf-8")
+        result = subprocess.run(
+            [sys.executable, "-B", str(SCRIPT), "--root", str(self.root)],
+            cwd=self.workdir, env={**os.environ, "PYTHONIOENCODING": "cp936"},
+            capture_output=True, check=False,
+        )
+        self.assertEqual(result.returncode, 2)
+        self.assertEqual(json.loads(result.stdout)["findings"][0]["path"], private.name)
+        self.assertEqual(result.stderr, b"")
+
+
+if __name__ == "__main__":
+    unittest.main()

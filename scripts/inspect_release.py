@@ -7,13 +7,18 @@ from collections import Counter
 import hashlib
 import json
 import lzma
+import os
 from pathlib import Path, PurePosixPath
 import re
 import stat
-import sys
 import xml.etree.ElementTree as ET
 import zipfile
 import zlib
+
+if __package__:
+    from ._common import configure_stdio
+else:
+    from _common import configure_stdio
 
 
 def digest(stream) -> str:
@@ -90,6 +95,40 @@ def check_disk(root: Path, records: list[dict], errors: list[str]) -> list[dict]
     return files
 
 
+def temporary_file(name: str) -> bool:
+    leaf = PurePosixPath(name).name.casefold()
+    return leaf.startswith("~$") or leaf.endswith((".tmp", ".temp"))
+
+
+def check_release_tree(root: Path, errors: list[str]) -> dict:
+    locks: list[str] = []
+    temporary: list[str] = []
+
+    def scan_error(error: OSError) -> None:
+        errors.append(f"Could not inspect release directory: {error}")
+
+    for current, directories, files in os.walk(root, onerror=scan_error):
+        folder = Path(current)
+        for name in directories[:]:
+            candidate = folder / name
+            try:
+                # Keep directory aliases and junctions out of the traversal.
+                if candidate.is_symlink() or candidate.resolve(strict=True) != candidate:
+                    directories.remove(name)
+            except (OSError, RuntimeError) as error:
+                directories.remove(name)
+                errors.append(f"Could not inspect release directory: {error}")
+        for name in files:
+            relative = (folder / name).relative_to(root).as_posix()
+            if name.casefold().endswith(".lck"):
+                locks.append(relative)
+            if temporary_file(name):
+                temporary.append(relative)
+    if locks:
+        errors.append("Release directory contains EPLAN activity locks (*.lck)")
+    return {"activityLocks": sorted(locks), "temporaryFiles": sorted(temporary)}
+
+
 def check_archive(path: Path, manifest_path: Path, document: dict, records: list[dict], errors: list[str]) -> dict:
     result = {"path": str(path), "bytes": path.stat().st_size, "sha256": file_digest(path)}
     with zipfile.ZipFile(path) as archive:
@@ -97,11 +136,18 @@ def check_archive(path: Path, manifest_path: Path, document: dict, records: list
         seen: set[str] = set()
         unsafe_count = 0
         official = []
+        locks: set[str] = set()
+        temporary: set[str] = set()
         for entry in archive.infolist():
             name = entry.filename.rstrip("/") if entry.is_dir() else entry.filename
             try:
                 name = safe_name(name)
                 folded = name.casefold()
+                if not entry.is_dir():
+                    if folded.endswith(".lck"):
+                        locks.add(name)
+                    if temporary_file(name):
+                        temporary.add(name)
                 if folded in seen or stat.S_ISLNK(entry.external_attr >> 16):
                     raise ValueError(f"Duplicate or symbolic-link ZIP entry: {name}")
                 seen.add(folded)
@@ -113,7 +159,12 @@ def check_archive(path: Path, manifest_path: Path, document: dict, records: list
                 errors.append(str(error))
                 unsafe_count += 1
 
-        result.update(members=len(archive.infolist()), unsafeMembers=unsafe_count, officialDlls=sorted(official))
+        result.update(
+            members=len(archive.infolist()), unsafeMembers=unsafe_count, officialDlls=sorted(official),
+            activityLocks=sorted(locks), temporaryFiles=sorted(temporary),
+        )
+        if locks:
+            errors.append("Archive contains EPLAN activity locks (*.lck)")
         if official:
             errors.append("Archive contains EPLAN official DLLs")
         if unsafe_count:
@@ -225,6 +276,7 @@ def inspect(args: argparse.Namespace) -> dict:
     result = {"inspection": "static_release_only", "releaseDir": str(root), "manifest": str(manifest_path),
               "files": files, "fileCount": len(files), "matchingFiles": sum(item["matches"] for item in files),
               "runtimeVerified": False, "errors": errors}
+    result.update(check_release_tree(root, errors))
     if args.archive:
         try:
             result["archive"] = check_archive(args.archive, manifest_path, document, records, errors)
@@ -242,7 +294,7 @@ def inspect(args: argparse.Namespace) -> dict:
 
 
 def main() -> int:
-    sys.stdout.reconfigure(encoding="utf-8")
+    configure_stdio()
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--release-dir", required=True, type=Path, help="Directory containing the files named by the manifest")
     parser.add_argument("--manifest", type=Path, help="Release manifest JSON with files/path/bytes/sha256")

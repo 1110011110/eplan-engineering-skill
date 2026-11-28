@@ -12,20 +12,24 @@ from datetime import datetime, timezone
 from http.client import HTTPException
 import json
 import math
+import os
 from pathlib import Path
 import re
+import ssl
 import sys
 from tempfile import NamedTemporaryFile
 import time
-from urllib.error import HTTPError
+from urllib.error import HTTPError, URLError
 from urllib.parse import quote, urlencode, urlsplit
-from urllib.request import HTTPRedirectHandler, Request, build_opener
+from urllib.request import HTTPSHandler, HTTPRedirectHandler, Request, build_opener
 from zipfile import BadZipFile
 
 if __package__:
-    from .inspect_intake import cell_text, read_aliases, require_openpyxl, sha256
+    from ._common import DEFAULT_PORTAL_REGION, configure_stdio, load_config
+    from .inspect_intake import GENERIC_CABLE, cell_text, read_aliases, require_openpyxl, sha256
 else:
-    from inspect_intake import cell_text, read_aliases, require_openpyxl, sha256
+    from _common import DEFAULT_PORTAL_REGION, configure_stdio, load_config
+    from inspect_intake import GENERIC_CABLE, cell_text, read_aliases, require_openpyxl, sha256
 
 
 PORTALS = {
@@ -50,9 +54,10 @@ SHEETS = {
 PARTSCHECK_QUERY = "?exact=1&allow_multiple_results=true"
 BATCH_SIZE = 50
 REQUEST_HEADERS = {"Accept": "application/json", "User-Agent": "EPLAN-Engineering-Skill/1.0"}
-GENERIC_MODELS = {"RV", "ZR-RV", "RVV", "ZR-RVV", "RVVP", "ZR-RVVP", "PROFINET", "M12"}
 PLACEHOLDERS = ("待定", "待选", "定制", "系列", "按附件", "见附件", "专用线", "TBD")
 TWO_D_MARKER = "2d_graphical_data"
+RETRY_HTTP_CODES = {429, 502, 503, 504}
+RETRY_DELAYS = (1, 2)
 
 
 def parse_args(argv=None):
@@ -66,7 +71,8 @@ def parse_args(argv=None):
     parser.add_argument("--sheet", choices=SHEETS, action="append", help="Limit workbook input to these sheets.")
     parser.add_argument("--batch-partscheck", action="store_true", help="Query in groups of 50 with GET fallback.")
     parser.add_argument("--check-2d", action="store_true", help="Check catalog 2D applicability for exact candidates.")
-    parser.add_argument("--config", type=Path, help="Read portalRegion and brandAliases from this JSON file.")
+    parser.add_argument("--config", type=Path, help="Use this JSON file instead of discovering a local configuration.")
+    parser.add_argument("--ca-bundle", type=Path, help="Add trusted PEM certificates for HTTPS without replacing system roots.")
     parser.add_argument("--timeout", type=float, default=25.0, help="HTTP request timeout, in seconds.")
     args = parser.parse_args(argv)
     if args.sheet and not args.workbook:
@@ -78,13 +84,10 @@ def parse_args(argv=None):
     return args
 
 
-def settings(config_path, region_arg):
-    config = json.loads(config_path.read_text(encoding="utf-8-sig")) if config_path else {}
-    if not isinstance(config, dict):
-        raise ValueError("Configuration must be a JSON object.")
-    region = region_arg or config.get("portalRegion", "cn")
+def settings(config, region_arg):
+    region = region_arg or os.environ.get("EPLAN_PORTAL_REGION", "").strip() or config.get("portalRegion", DEFAULT_PORTAL_REGION)
     if not isinstance(region, str) or region not in PORTALS:
-        raise ValueError("portalRegion must be cn or global.")
+        raise ValueError("Portal region must be cn or global (check --region, EPLAN_PORTAL_REGION, and portalRegion).")
     overrides = config.get("brandAliases", {})
     if not isinstance(overrides, dict):
         raise ValueError("brandAliases must map manufacturer names to supplier codes.")
@@ -196,7 +199,7 @@ def validate_model(item):
         return "missing_model"
     if formula(model) or any(character in model for character in "\n\r\t;；|、"):
         return "multiple_or_invalid_models"
-    if model.upper() in GENERIC_MODELS or any(word in model.upper() for word in PLACEHOLDERS):
+    if GENERIC_CABLE.match(model) or any(word in model.upper() for word in PLACEHOLDERS):
         return "incomplete_model"
     if not any(character.isdigit() for character in model):
         return "model_requires_review"
@@ -255,43 +258,88 @@ class CatalogRedirects(HTTPRedirectHandler):
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
+def error_kind(error):
+    if isinstance(error, HTTPError):
+        return "proxy" if error.code == 407 else "http"
+    reason = error.reason if isinstance(error, URLError) else error
+    if isinstance(reason, ssl.SSLError):
+        return "ssl"
+    text = str(reason).casefold()
+    if any(hint in text for hint in ("tunnel connection failed", "proxy authentication required", "proxy connection failed")):
+        return "proxy"
+    if isinstance(reason, TimeoutError) or text in {"timed out", "timeout"}:
+        return "timeout"
+    if isinstance(reason, ConnectionResetError):
+        return "connection_reset"
+    if isinstance(error, OSError):
+        return "network"
+    return "response"
+
+
+def can_retry(error):
+    if isinstance(error, HTTPError):
+        return error.code in RETRY_HTTP_CODES
+    kind = error_kind(error)
+    return kind in {"timeout", "connection_reset"} or (isinstance(error, URLError) and kind == "network")
+
+
+def catalog_opener(ca_bundle):
+    if ca_bundle is None:
+        return build_opener(CatalogRedirects())
+    context = ssl.create_default_context()
+    try:
+        context.load_verify_locations(cafile=os.fspath(ca_bundle))
+    except (OSError, ValueError) as error:
+        raise ValueError(f"Unable to load the CA bundle at {ca_bundle}. Provide a readable PEM file.") from error
+    return build_opener(HTTPSHandler(context=context), CatalogRedirects())
+
+
 class Catalog:
     """Client for the public partscheck and part metadata endpoints."""
 
-    def __init__(self, region, timeout, opener=None):
+    def __init__(self, region, timeout, opener=None, *, ca_bundle=None):
         self.portal = PORTALS[region]
         self.timeout = timeout
-        self.opener = opener or build_opener(CatalogRedirects())
+        self.opener = opener if opener is not None else catalog_opener(ca_bundle)
 
     def fetch(self, path, *, body=None):
         headers = REQUEST_HEADERS.copy()
         if body is not None:
             headers["Content-Type"] = "text/plain; charset=UTF-8"
         request = Request(self.portal + path, data=body, headers=headers)
-        with self.opener.open(request, timeout=self.timeout) as response:
-            return response.status, json.load(response)
+        try:
+            with self.opener.open(request, timeout=self.timeout) as response:
+                return response.status, json.load(response)
+        except HTTPError as error:
+            error.close()
+            raise
+
+    def _get_with_retry(self, path):
+        for delay in RETRY_DELAYS:
+            try:
+                return self.fetch(path)
+            except (OSError, HTTPException) as error:
+                if not can_retry(error):
+                    raise
+                time.sleep(delay)
+        return self.fetch(path)
 
     def match_single(self, model):
         path = "/partscheck/" + quote(model, safe="") + PARTSCHECK_QUERY
-        for attempt in range(3):
-            try:
-                status, payload = self.fetch(path)
-                return normalize_matches(model, result_rows(payload), "GET", status)
-            except HTTPError as error:
-                if error.code == 404:
-                    return normalize_matches(model, [], "GET", 404)
-                if error.code in (429, 502, 503, 504) and attempt < 2:
-                    time.sleep(attempt + 1)
-                    continue
-                return self.query_error(error, "GET")
-            except (OSError, ValueError, HTTPException) as error:
-                return self.query_error(error, "GET")
+        try:
+            status, payload = self._get_with_retry(path)
+            return normalize_matches(model, result_rows(payload), "GET", status)
+        except (OSError, ValueError, HTTPException) as error:
+            if isinstance(error, HTTPError) and error.code == 404:
+                return normalize_matches(model, [], "GET", 404)
+            return self.query_error(error, "GET")
 
     @staticmethod
     def query_error(error, method):
         status = error.code if isinstance(error, HTTPError) else None
         detail = f"http_{status}" if status is not None else type(error).__name__
-        return {"queryMethod": method, "httpStatus": status, "error": detail, "candidates": []}
+        return {"queryMethod": method, "httpStatus": status, "error": detail,
+                "errorKind": error_kind(error), "candidates": []}
 
     def match_batch(self, models):
         results = {}
@@ -322,11 +370,12 @@ class Catalog:
     def inspect_2d(self, part_id):
         query = urlencode({"include": "data_types,graphic_macro,group_symbol_macro"}, safe=",")
         try:
-            status, payload = self.fetch(f"/parts/{part_id}?{query}")
+            status, payload = self._get_with_retry(f"/parts/{part_id}?{query}")
             data_types = parse_data_types(payload)
         except (OSError, ValueError, HTTPException) as error:
-            status = error.code if isinstance(error, HTTPError) else None
-            return {"status": "query_failed", "httpStatus": status, "has2d": None}
+            query = self.query_error(error, "GET")
+            return {"status": "query_failed", "httpStatus": query["httpStatus"], "has2d": None,
+                    "error": query["error"], "errorKind": query["errorKind"]}
         has_2d = None if data_types is None else TWO_D_MARKER in data_types
         return {"status": "available" if has_2d else "not_listed" if has_2d is False else "unknown",
                 "httpStatus": status, "has2d": has_2d, "dataTypes": sorted(data_types or ())}
@@ -455,8 +504,11 @@ def write_report(path, serialized):
 
 def main(argv=None):
     args = parse_args(argv)
-    region, brands = settings(args.config, args.region)
-    if args.output and any(args.output.resolve() == path.resolve() for path in (args.workbook, args.config) if path):
+    config = load_config(args.config)
+    region, brands = settings(config.values, args.region)
+    ca_bundle = config.path_for("caBundle", cli=args.ca_bundle)
+    inputs = (args.workbook, config.path, ca_bundle)
+    if args.output and any(args.output.resolve() == path.resolve() for path in inputs if path):
         raise ValueError("Output must differ from all input file paths.")
     excluded, warnings, source_details = [], [], {}
     if args.workbook:
@@ -468,7 +520,7 @@ def main(argv=None):
     else:
         items = [{"requestedModel": model.strip(), "rawModel": model, "manufacturer": (args.brand or "").strip(),
                   "sourceKind": "direct_query"} for model in args.model]
-    catalog = Catalog(region, args.timeout)
+    catalog = Catalog(region, args.timeout, ca_bundle=ca_bundle)
     queried_models, metadata = match_items(items, catalog, brands,
                                            use_batch=args.batch_partscheck, check_2d=args.check_2d)
     if args.workbook and before != sha256(args.workbook):
@@ -477,6 +529,8 @@ def main(argv=None):
     report = {
         "schemaVersion": 1, "createdAtUtc": datetime.now(timezone.utc).isoformat(),
         "operation": "catalog_match_only", "region": region, "portalBase": catalog.portal,
+        "configSource": str(config.path) if config.path is not None else None,
+        "configSourceKind": config.source,
         "authenticationUsed": False, **source_details,
         "summary": {"rows": len(items), "excludedRows": len(excluded), "queriedModels": queried_models,
                     "byStatus": dict(statuses), "by2dStatus": dict(Counter(value["status"] for value in metadata.values())),
@@ -493,8 +547,7 @@ def main(argv=None):
 
 
 if __name__ == "__main__":
-    sys.stdout.reconfigure(encoding="utf-8")
-    sys.stderr.reconfigure(encoding="utf-8")
+    configure_stdio()
     try:
         raise SystemExit(main())
     except (BadZipFile, OSError, RuntimeError, ValueError) as error:

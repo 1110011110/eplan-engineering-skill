@@ -2,7 +2,19 @@
   "drawingFrame": {
     "name": "A4_Landscape_Custom",
     "paper": "A4",
-    "orientation": "landscape"
+    "orientation": "landscape",
+    "innerBoxMm": {"width": 288.5, "height": 187.4}
+  },
+  "symbolLibraries": ["IEC_symbol", "SPECIAL"],
+  "masterData": {
+    "custom2dMacroSubdir": "Custom2D",
+    "embeddedPanelForm": "F18_Panel_4Column_Custom.f18",
+    "standalonePanelForm": "F18_001.f18",
+    "masterPanelTemplatePage": null
+  },
+  "layers": {
+    "geometryExample": "EPLAN100",
+    "textExample": "EPLAN108"
   },
   "pageBands": [
     {"start": 1, "end": 9, "purpose": "Overview and routing"},
@@ -35,6 +47,7 @@
     "descriptionPropertyId": 20011
   },
   "pdfExport": {
+    "schemeName": "auto",
     "degreeOfColor": "Color",
     "simplifiedJump": true,
     "generateDevicePages": false,

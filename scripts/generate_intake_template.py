@@ -7,6 +7,7 @@ import sys
 from pathlib import Path
 
 if __package__:
+    from ._common import configure_stdio
     from .inspect_intake import (
         BUSINESS_HEADERS,
         FIRST_ROW,
@@ -18,6 +19,7 @@ if __package__:
         require_openpyxl,
     )
 else:
+    from _common import configure_stdio
     from inspect_intake import (
         BUSINESS_HEADERS,
         FIRST_ROW,
@@ -537,6 +539,7 @@ def generate(output: Path, *, include_examples: bool = True) -> None:
 
 
 def main() -> int:
+    configure_stdio()
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, required=True, help="new .xlsx path for the intake workbook")
     parser.add_argument("--no-examples", action="store_true", help="leave all 12 business sheets empty")

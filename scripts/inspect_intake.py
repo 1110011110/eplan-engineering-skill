@@ -12,6 +12,11 @@ from pathlib import Path
 from xml.etree.ElementTree import ParseError
 from zipfile import BadZipFile
 
+if __package__:
+    from ._common import configure_stdio
+else:
+    from _common import configure_stdio
+
 
 HEADER_ROW = 6
 FIRST_ROW = HEADER_ROW + 1
@@ -133,8 +138,11 @@ UNCONFIRMED_MODEL = re.compile(
     re.IGNORECASE,
 )
 GENERIC_CABLE = re.compile(
-    r"^(?:Z[RABC][-－]?)?(?:TRVV(?:P)?|RVV(?:P)?|RV(?:VP|S)?|PROFINET|CAT\s*6A?|M12)"
-    r"(?:$|[\s-]|\d+\s*[×xX*])",
+    r"^(?:(?:ZR[ABC]?|Z[ABC])[-－]?)?(?:TRVVP?|RVVP?|RVS?|PROFINET|CAT[\s-]*6A?|M12)"
+    r"(?:\s*$|[\s\-－_/]*(?:"
+    r"\d+(?:[.,]\d+)?\s*(?:[×x*]|芯|针|[-\s]?pin\b|P\b|AWG\b|mm[²2]?\b)"
+    r"|(?:U/UTP|F/UTP|S/FTP|SF/UTP|U/FTP|FTP|UTP|STP)\b"
+    r"|TYPE\s+[ABC]\b|[ABCDX](?:[-\s]*cod(?:e|ed)|编码)?\b))",
     re.IGNORECASE,
 )
 
@@ -366,6 +374,7 @@ def inspect(path: Path, *, strict: bool = False) -> dict:
 
 
 def main() -> int:
+    configure_stdio()
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--workbook", type=Path, required=True, help="R01 .xlsx workbook to inspect")
     parser.add_argument("--output", type=Path, help="write the JSON report to this file instead of stdout")
@@ -382,7 +391,7 @@ def main() -> int:
         if args.output:
             args.output.write_text(payload, encoding="utf-8")
         else:
-            sys.stdout.buffer.write(payload.encode("utf-8"))
+            sys.stdout.write(payload)
     except (OSError, RuntimeError, ValueError, KeyError, ParseError, BadZipFile) as exc:
         print(f"Intake inspection failed: {exc}", file=sys.stderr)
         return 1

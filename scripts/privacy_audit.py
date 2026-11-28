@@ -8,9 +8,14 @@ import json
 import os
 from pathlib import Path
 import re
-import sys
+import subprocess
 import unicodedata
 from urllib.parse import unquote, urlsplit
+
+if __package__:
+    from ._common import configure_stdio
+else:
+    from _common import configure_stdio
 
 
 SENSITIVE = {
@@ -18,7 +23,17 @@ SENSITIVE = {
         r"(?i)(?:\b[A-Z]:[/\\](?:Users|Documents and Settings|Work|Workspaces?)[/\\]"
         r"|(?<![\w/])/(?:Users|home)/[^/\s'\"<>]+)"
     ),
-    "local-agent-path": re.compile(r"(?i)(?:[.](?:codex|gemini)\b|\b[c]odex-runtimes\b)"),
+    "software-install-path": re.compile(
+        r"(?i)\b[A-Z]:[/\\]+(?:Program Files(?: \(x86\))?|Windows[/\\]+Microsoft[.]NET"
+        r"|ProgramData[/\\]+EPLAN|EPLAN)(?:[/\\]|(?=$|[\s'\"<>),;`]))"
+    ),
+    "unc-path": re.compile(
+        r"(?i)(?:\bfile:[/\\]{2,}|"
+        r"""(?:^|(?<=[\s"'`()\[\]{},=;:<>，；：、（）【】]))(?<!\b[A-Z]:)"""
+        r"\\{2,}(?:[?.]\\+UNC\\+)?)"
+        r"[A-Z0-9._-]+[/\\]+[^/\\\s'\"<>]+"
+    ),
+    "local-agent-path": re.compile(r"(?i)(?:[.](?:codex|gemini|claude|cursor|agents)\b|\b[c]odex-runtimes\b)"),
     "github-token": re.compile(r"\b(?:gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,})\b"),
     "api-key": re.compile(r"\b(?:sk-[A-Za-z0-9_-]{16,}|AIza[A-Za-z0-9_-]{30,}|AKIA[A-Z0-9]{16})\b"),
     "bearer-token": re.compile(r"(?i)\bBearer\s+[A-Za-z0-9._~+/-]{8,}={0,2}\b"),
@@ -205,7 +220,23 @@ def skill_metadata(text: str) -> None:
         raise ValueError("Skill description must be at most 1024 characters without angle brackets")
 
 
-def audit(root: Path, extra_terms=()) -> dict:
+def git_ignored_files(root: Path) -> set[str]:
+    """List ignored untracked files, keeping index or commit content in scope."""
+    try:
+        result = subprocess.run(
+            ["git", "-C", str(root), "ls-files", "--others", "--ignored", "--exclude-standard", "-z", "--", "."],
+            capture_output=True,
+            check=True,
+        )
+    except (OSError, subprocess.CalledProcessError) as error:
+        raise ValueError("--respect-gitignore requires Git and a readable Git worktree") from error
+    return {os.fsdecode(path) for path in result.stdout.split(b"\0") if path}
+
+
+def audit(root: Path, extra_terms=(), *, respect_gitignore: bool = False) -> dict:
+    root = root.resolve()
+    ignored_files = git_ignored_files(root) if respect_gitignore else set()
+    ignored_count = 0
     findings: list[dict] = []
     markdown: dict[Path, str] = {}
     entries = {"."}
@@ -222,6 +253,9 @@ def audit(root: Path, extra_terms=()) -> dict:
                 continue
             path = Path(current) / name
             shown = path.relative_to(root).as_posix()
+            if name in files and shown in ignored_files:
+                ignored_count += 1
+                continue
             for kind, pattern in patterns.items():
                 if pattern.search(name):
                     findings.append({"path": Path(current).relative_to(root).as_posix(), "kind": kind,
@@ -270,6 +304,8 @@ def audit(root: Path, extra_terms=()) -> dict:
         "passed": not findings,
         "filesChecked": files_checked,
         "textFilesChecked": text_checked,
+        "respectGitignore": respect_gitignore,
+        "ignoredPathsSkipped": ignored_count,
         "localLinksChecked": links,
         "privacyViolations": sum(item["kind"] not in {"link", "anchor", "frontmatter"} for item in findings),
         "brokenLinks": sum(item["kind"] == "link" for item in findings),
@@ -280,12 +316,14 @@ def audit(root: Path, extra_terms=()) -> dict:
 
 
 def main() -> int:
-    sys.stdout.reconfigure(encoding="utf-8")
+    configure_stdio()
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, default=Path("."), help="Repository or skill root (default: .)")
     parser.add_argument("--blocklist-file", type=Path, action="append", default=[],
                         help="Read additional literal terms, one per line, from a local file outside the repository")
     parser.add_argument("--extra-term", action="append", default=[], help="Add one literal term for this scan")
+    parser.add_argument("--respect-gitignore", action="store_true",
+                        help="Skip ignored untracked files for a local audit. Omit for publication checks.")
     args = parser.parse_args()
     root = args.root.resolve()
     if not root.is_dir():
@@ -297,9 +335,9 @@ def main() -> int:
             if source.is_relative_to(root):
                 raise ValueError("Keep the local blocklist file outside the audited repository")
             terms.extend(source.read_text(encoding="utf-8-sig").splitlines())
+        report = audit(root, terms, respect_gitignore=args.respect_gitignore)
     except (OSError, ValueError, RuntimeError) as error:
         parser.error(str(error))
-    report = audit(root, terms)
     print(json.dumps(report, ensure_ascii=False, indent=2))
     return 0 if report["passed"] else 2
 

@@ -1,0 +1,191 @@
+"""Offline coverage of catalog policy, transport failures, and local settings."""
+
+from contextlib import redirect_stdout
+from io import BytesIO, StringIO
+import json
+import os
+from pathlib import Path
+import ssl
+from tempfile import TemporaryDirectory
+import unittest
+from unittest.mock import Mock, call, patch
+from urllib.error import HTTPError, URLError
+
+from scripts import inspect_intake, partscheck_match as matcher
+
+
+class Reply(BytesIO):
+    status = 200
+
+    def __init__(self, data):
+        super().__init__(json.dumps({"data": data}).encode("utf-8"))
+
+
+class ModelPolicyTests(unittest.TestCase):
+    def test_generic_cable_filter_is_shared_with_intake(self):
+        sheet = "电缆网络"
+        id_header, model_header = inspect_intake.SOURCE_FIELDS[sheet]
+        self.assertIs(matcher.GENERIC_CABLE, inspect_intake.GENERIC_CABLE)
+        models = ("RVVP 3×0.5", "TRVV 5×6", "TRVVP3x0.75", "CAT6", "CAT6A", "PROFINET", "M12")
+        items = []
+        for model in models:
+            with self.subTest(model=model):
+                report = {"issues": []}
+                fields = {id_header: "W01", model_header: model}
+                inspect_intake._inspect_source_row(sheet, 7, fields, {}, report)
+                self.assertEqual([issue["reason"] for issue in report["issues"]],
+                                 ["model_requires_exact_order_number_review"])
+                items.append({"requestedModel": model, "manufacturer": "", "sourceKind": "formal"})
+        catalog = Mock(spec=matcher.Catalog)
+        self.assertEqual(matcher.match_items(items, catalog, matcher.BRAND_CODES), (0, {}))
+        self.assertEqual([item["matchStatus"] for item in items], ["incomplete_model"] * len(models))
+        catalog.match_single.assert_not_called()
+        self.assertIsNone(matcher.validate_model({"requestedModel": "6XV1870-3QH10"}))
+
+
+class CatalogTransportTests(unittest.TestCase):
+    def test_transient_failures_back_off_then_match(self):
+        failures = (
+            TimeoutError("read timed out"),
+            URLError(TimeoutError("read timed out")),
+            ConnectionResetError("connection reset"),
+            URLError(ConnectionResetError("connection reset")),
+            URLError(OSError("temporary network failure")),
+            HTTPError("https://example.invalid", 503, "unavailable", {}, None),
+        )
+        for failure in failures:
+            with self.subTest(reason=type(failure).__name__):
+                reply = Reply([{"partid": 82, "partnr": "SIE.ABC123", "ordernr": "ABC123", "data_supplier": "SIE"}])
+                opener = Mock()
+                opener.open.side_effect = [failure, failure, reply]
+                catalog = matcher.Catalog("cn", 4, opener=opener)
+                with patch.object(matcher.time, "sleep") as sleep:
+                    result = catalog.match_single("ABC123")
+                self.assertEqual(result["candidates"][0]["portalId"], 82)
+                self.assertEqual(opener.open.call_count, 3)
+                self.assertEqual([entry.kwargs["timeout"] for entry in opener.open.call_args_list], [4, 4, 4])
+                self.assertEqual(sleep.call_args_list, [call(1), call(2)])
+
+    def test_timeout_stops_after_bounded_attempts(self):
+        opener = Mock()
+        opener.open.side_effect = URLError(TimeoutError("read timed out"))
+        catalog = matcher.Catalog("cn", 1, opener=opener)
+        with patch.object(matcher.time, "sleep"):
+            result = catalog.match_single("ABC123")
+        self.assertEqual(opener.open.call_count, 3)
+        self.assertEqual(result["error"], "URLError")
+        self.assertEqual(result["errorKind"], "timeout")
+
+    def test_2d_metadata_retries_transient_failures(self):
+        opener = Mock()
+        opener.open.side_effect = [
+            URLError(TimeoutError("read timed out")),
+            HTTPError("https://example.invalid", 503, "unavailable", {}, None),
+            Reply({"attributes": {"data_types": ["2d_graphical_data"]}}),
+        ]
+        catalog = matcher.Catalog("cn", 4, opener=opener)
+        with patch.object(matcher.time, "sleep") as sleep:
+            result = catalog.inspect_2d(82)
+        self.assertEqual(result, {"status": "available", "httpStatus": 200, "has2d": True,
+                                  "dataTypes": ["2d_graphical_data"]})
+        self.assertEqual(sleep.call_args_list, [call(1), call(2)])
+        self.assertEqual(opener.open.call_count, 3)
+        for attempt in opener.open.call_args_list:
+            self.assertTrue(attempt.args[0].full_url.endswith(
+                "/parts/82?include=data_types,graphic_macro,group_symbol_macro"))
+            self.assertEqual(attempt.kwargs["timeout"], 4)
+
+    def test_2d_metadata_retry_limit_and_failure_status(self):
+        opener = Mock()
+        opener.open.side_effect = URLError(TimeoutError("read timed out"))
+        catalog = matcher.Catalog("cn", 1, opener=opener)
+        with patch.object(matcher.time, "sleep") as sleep:
+            result = catalog.inspect_2d(82)
+        self.assertEqual(result, {"status": "query_failed", "httpStatus": None, "has2d": None,
+                                  "error": "URLError", "errorKind": "timeout"})
+        self.assertEqual(opener.open.call_count, 3)
+        self.assertEqual(sleep.call_args_list, [call(1), call(2)])
+
+    def test_2d_metadata_404_is_not_retried(self):
+        opener = Mock()
+        opener.open.side_effect = HTTPError("https://example.invalid", 404, "not found", {}, None)
+        catalog = matcher.Catalog("cn", 1, opener=opener)
+        with patch.object(matcher.time, "sleep") as sleep:
+            result = catalog.inspect_2d(82)
+        self.assertEqual(result, {"status": "query_failed", "httpStatus": 404, "has2d": None,
+                                  "error": "http_404", "errorKind": "http"})
+        opener.open.assert_called_once()
+        sleep.assert_not_called()
+
+    def test_certificate_and_proxy_failures_are_distinct(self):
+        failures = (
+            (URLError(ssl.SSLCertVerificationError("certificate verify failed")), "ssl"),
+            (URLError(OSError("Tunnel connection failed: 407 Proxy Authentication Required")), "proxy"),
+            (HTTPError("https://example.invalid", 407, "Proxy Authentication Required", {}, None), "proxy"),
+        )
+        for failure, kind in failures:
+            with self.subTest(kind=kind), patch.object(matcher.time, "sleep") as sleep:
+                opener = Mock()
+                opener.open.side_effect = failure
+                catalog = matcher.Catalog("cn", 1, opener=opener)
+                self.assertEqual(catalog.match_single("ABC123")["errorKind"], kind)
+                opener.open.assert_called_once()
+                self.assertEqual(catalog.inspect_2d(82)["errorKind"], kind)
+                sleep.assert_not_called()
+
+    def test_ca_bundle_keeps_context_validation_and_system_roots(self):
+        system_context = ssl.create_default_context()
+        ca_certs = system_context.get_ca_certs(binary_form=True)
+        if not ca_certs:
+            self.skipTest("No preloaded system roots available for the offline certificate fixture")
+        with TemporaryDirectory() as temp:
+            bundle = Path(temp) / "additional.pem"
+            bundle.write_text(ssl.DER_cert_to_PEM_cert(ca_certs[0]), encoding="ascii")
+            with patch.object(matcher, "HTTPSHandler", wraps=matcher.HTTPSHandler) as handler:
+                matcher.catalog_opener(bundle)
+            context = handler.call_args.kwargs["context"]
+            self.assertTrue(context.check_hostname)
+            self.assertEqual(context.verify_mode, ssl.CERT_REQUIRED)
+            self.assertLessEqual(set(ca_certs), set(context.get_ca_certs(binary_form=True)))
+            with self.assertRaisesRegex(ValueError, "readable PEM"):
+                matcher.catalog_opener(Path(temp) / "missing.pem")
+
+
+class LocalSettingsTests(unittest.TestCase):
+    def test_default_region_matches_example_and_can_be_overridden(self):
+        root = Path(__file__).resolve().parent.parent
+        example = json.loads((root / "config" / "eplan-skill.config.example.json").read_text(encoding="utf-8"))
+        with patch.object(os, "environ", {}):
+            self.assertEqual(matcher.settings({}, None)[0], "cn")
+            self.assertEqual(matcher.settings(example, None)[0], "cn")
+            self.assertEqual(matcher.settings({"portalRegion": "global"}, None)[0], "global")
+        with patch.object(os, "environ", {**os.environ, "EPLAN_PORTAL_REGION": "global"}):
+            self.assertEqual(matcher.settings({"portalRegion": "cn"}, None)[0], "global")
+            self.assertEqual(matcher.settings({"portalRegion": "global"}, "cn")[0], "cn")
+
+    def test_reports_selected_config_and_keeps_ca_cli_precedence(self):
+        with TemporaryDirectory() as temp:
+            root = Path(temp).resolve()
+            config = root / "settings.json"
+            config.write_text(json.dumps({"portalRegion": "cn", "caBundle": "certs/config.pem"}), encoding="utf-8")
+            cli_bundle = root / "override.pem"
+            for options, expected_bundle in (([], root / "certs" / "config.pem"),
+                                             (["--ca-bundle", str(cli_bundle)], cli_bundle)):
+                with self.subTest(options=options):
+                    opener = Mock()
+                    opener.open.return_value = Reply([])
+                    stdout = StringIO()
+                    env = {"EPLAN_SKILL_CONFIG": str(config), "EPLAN_PORTAL_REGION": "global"}
+                    with (patch.object(os, "environ", env.copy()),
+                          patch.object(matcher, "catalog_opener", return_value=opener) as build,
+                          redirect_stdout(stdout)):
+                        self.assertEqual(matcher.main(["--model", "ABC123", *options]), 0)
+                    build.assert_called_once_with(expected_bundle)
+                    report = json.loads(stdout.getvalue())
+                    self.assertEqual(report["configSource"], str(config))
+                    self.assertEqual(report["configSourceKind"], "environment")
+                    self.assertEqual(report["region"], "global")
+
+
+if __name__ == "__main__":
+    unittest.main()

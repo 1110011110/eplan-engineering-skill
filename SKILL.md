@@ -25,16 +25,16 @@ description: "规划和验收 EPLAN 电气工程。适用于工业自动化 A4 �
 3. 在已获授权的库或工程副本中，按功能样页先完成代表回路。核查连接、真 2D、动态部件属性和 PDF，再扩展批次。按具体项目的负载和环境核定选型。
 4. 独立回读原生对象、尺寸、连接与报表，再按交付范围检查 PDF 和存档。记录版本、输入、文件哈希、检查结果与待办。历史证据注明对应版本。
 
-## 在技能根目录运行
+## 运行脚本与项目配置
 
-使用 Python 3.10+。Excel 相关命令依赖 `openpyxl`，可用 `python -m pip install openpyxl` 安装。PDF 自动分析可使用 PyMuPDF。把 [本地配置模板](config/eplan-skill.config.example.json) 另存并填写实际路径。预检命令以 CLI 参数优先，配置路径相对于配置指定的 `projectRoot` 解析。
+使用 Python 3.10+。Excel 相关命令依赖 `openpyxl`，可用 `python -m pip install openpyxl` 安装。PDF 自动分析可使用 PyMuPDF。下表使用从技能根目录出发的脚本路径。在项目目录运行时，使用已安装脚本的完整路径，工作目录保持在本项目。按需把 [本地配置模板](config/eplan-skill.config.example.json) 另存为项目的 `.eplan-skill.local.json`。环境变量可覆盖配置字段，CLI 参数优先。未指定 Data Portal 区域时使用中国区 `cn`。查看 [配置优先级与本机同步](references/06-config-and-sync.md)。
 
 | 脚本 | 示例 |
 | --- | --- |
 | [生成工程输入表](scripts/generate_intake_template.py) | `python scripts/generate_intake_template.py --output intake.xlsx` |
 | [只读预检工程输入表](scripts/inspect_intake.py) | `python scripts/inspect_intake.py --workbook intake.xlsx --strict --output intake-report.json` |
 | [公开精确查号](scripts/partscheck_match.py) | `python scripts/partscheck_match.py --model 6GK5008-0BA10-1AB2 --brand SIE --region global --check-2d` |
-| [本机环境预检](scripts/preflight_env.py) | `python scripts/preflight_env.py --config config/eplan-skill.config.local.json` |
+| [本机环境预检](scripts/preflight_env.py) | `python scripts/preflight_env.py --eplan-version auto` |
 | [静态发布核验](scripts/inspect_release.py) | `python scripts/inspect_release.py --release-dir release --archive release.zip` |
 | [开源分享前检查](scripts/privacy_audit.py) | `python scripts/privacy_audit.py --root .` |
 
