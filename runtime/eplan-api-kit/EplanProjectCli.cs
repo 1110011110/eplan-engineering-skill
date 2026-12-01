@@ -1,0 +1,391 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Text;
+using System.Web.Script.Serialization;
+using Eplan.EplApi.Base;
+using Eplan.EplApi.DataModel;
+using Eplan.EplApi.DataModel.EObjects;
+using Eplan.EplApi.DataModel.MasterData;
+using Eplan.EplApi.System;
+
+namespace EplanEngineering.Runtime
+{
+    public static class EplanProjectCli
+    {
+        public static int Run(string platformBin, string variantBin, string[] arguments)
+        {
+            if (arguments.Length < 3 || arguments.Length > 5)
+                throw new ArgumentException("Supply a command, a project .elk, and an output path. Run the launcher with --help.");
+            string command = arguments[0];
+            if (command != "inspect" && command != "audit" && command != "probe-panel" && command != "export-pdf")
+                throw new ArgumentException("Unknown command: " + command);
+            if (arguments.Length != 3 && (command != "export-pdf" || arguments.Length != 5 ||
+                arguments[3] != "--scheme" || String.IsNullOrWhiteSpace(arguments[4])))
+                throw new ArgumentException("Only export-pdf accepts --scheme NAME after the output path.");
+
+            string input = Path.GetFullPath(arguments[1]);
+            string output = Path.GetFullPath(arguments[2]);
+            if (!String.Equals(Path.GetExtension(input), ".elk", StringComparison.OrdinalIgnoreCase) || !File.Exists(input))
+                throw new FileNotFoundException("A readable EPLAN .elk project is required.", input);
+            string database = Path.ChangeExtension(input, ".edb");
+            if (!Directory.Exists(database))
+                throw new DirectoryNotFoundException("The companion EPLAN .edb project directory is missing.");
+            string suffix = command == "export-pdf" ? ".pdf" : ".json";
+            if (!String.Equals(Path.GetExtension(output), suffix, StringComparison.OrdinalIgnoreCase) ||
+                output.StartsWith(database + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
+                throw new ArgumentException("Supply an output " + suffix + " path outside the project database.");
+            EnsureOutputOutsideDatabase(output);
+
+            var application = new EplApplication { EplanBinFolder = variantBin, QuietMode = EplApplication.QuietModes.ShowNoDialogs };
+            application.Init("Basic", false, false);
+            try
+            {
+                using (var locking = new LockingStep())
+                {
+                    var project = new ProjectManager().OpenProject(input, ProjectManager.OpenMode.ReadOnly, false);
+                    if (project == null || !project.IsValid)
+                        throw new InvalidOperationException("EPLAN did not open the project read-only.");
+                    try
+                    {
+                        var pages = project.Pages.Where(page => page.IsValid).ToArray();
+                        if (command == "export-pdf")
+                        {
+                            WritePdf(pages, output, arguments.Length == 5 ? arguments[4] : null);
+                            Console.WriteLine(output);
+                            return 0;
+                        }
+
+                        int result = 0;
+                        object data;
+                        if (command == "probe-panel")
+                            data = ProbePanel(project, pages);
+                        else
+                        {
+                            var connections = new DMObjectsFinder(project).GetConnections(null).Where(connection => connection.IsValid).ToArray();
+                            if (command == "audit")
+                                data = Audit(project, pages, connections, out result);
+                            else
+                                data = Inspect(project, pages, connections);
+                        }
+                        WriteJson(output, new { schemaVersion = 1, command = command, eplanVersion = application.Version.ToString(),
+                            project = project.ProjectName, readOnly = true, result = data });
+                        return result;
+                    }
+                    finally { project.Close(); }
+                }
+            }
+            finally { application.Exit(); }
+        }
+
+        private static void EnsureOutputOutsideDatabase(string path)
+        {
+            // Do not follow junctions or symlinks when output could resolve back into project storage.
+            if (File.Exists(path) && (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0)
+                throw new ArgumentException("Choose a regular output path instead of a symbolic link.");
+            for (DirectoryInfo directory = new DirectoryInfo(Path.GetDirectoryName(path)); directory != null; directory = directory.Parent)
+            {
+                if (directory.Name.EndsWith(".edb", StringComparison.OrdinalIgnoreCase))
+                    throw new ArgumentException("Choose an output path outside the project database.");
+                if (directory.Exists && (directory.Attributes & FileAttributes.ReparsePoint) != 0)
+                    throw new ArgumentException("Use a direct output path outside directory junctions and symbolic links.");
+            }
+        }
+
+        private static void WritePdf(Page[] pages, string destination, string scheme)
+        {
+            string directory = Path.Combine(Path.GetDirectoryName(destination), ".eplan-export-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(directory);
+            try
+            {
+                string requested = Path.Combine(directory, Path.GetFileName(destination));
+                EplanApiToolkit.ExportClickablePdf(pages, requested, scheme);
+                string[] completed = Directory.GetFiles(directory, "*.pdf", SearchOption.AllDirectories);
+                if (completed.Length != 1 || new FileInfo(completed[0]).Length == 0)
+                    throw new InvalidOperationException("EPLAN did not produce exactly one complete PDF. Review the export scheme.");
+                PublishFile(completed[0], destination);
+            }
+            finally { Directory.Delete(directory, true); }
+        }
+
+        private static void WriteJson(string output, object data)
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(output));
+            string temporary = output + "." + Guid.NewGuid().ToString("N") + ".tmp";
+            try
+            {
+                var serializer = new JavaScriptSerializer { MaxJsonLength = Int32.MaxValue, RecursionLimit = 192 };
+                File.WriteAllText(temporary, serializer.Serialize(data) + Environment.NewLine, new UTF8Encoding(false));
+                PublishFile(temporary, output);
+            }
+            finally { if (File.Exists(temporary)) File.Delete(temporary); }
+        }
+
+        private static void PublishFile(string staged, string target)
+        {
+            if (File.Exists(target))
+                File.Replace(staged, target, null);
+            else
+                File.Move(staged, target);
+        }
+
+        private static object Inspect(Project project, Page[] pages, Connection[] connections)
+        {
+            return new
+            {
+                pages = pages.Select(page => new
+                {
+                    page = page.Name,
+                    type = page.PageType.ToString(),
+                    title = Read(() => page.Properties.PAGE_NOMINATIOMN),
+                    frame = Read(() => page.PlotFrame.Name),
+                    scale = Read(() => page.Properties.PAGE_SCALE),
+                    size = Coordinates(page.Size),
+                    reportForm = page.ReportBlock == null ? null : Read(() => page.ReportBlock.FormName),
+                    devices = page.Functions.Where(function => function.IsValid).Select(Device).ToArray(),
+                    interruptionPoints = page.AllPlacements.OfType<InterruptionPoint>().Where(item => item.IsValid).Select(item => new
+                    {
+                        objectId = Id(item), name = item.Name, starSource = item.IsStarSource, location = Coordinates(item.Location)
+                    }).ToArray()
+                }).ToArray(),
+                articles = project.Articles.Select(Article).ToArray(),
+                connections = connections.Select(connection => new
+                {
+                    objectId = Id(connection),
+                    kind = connection.KindOfWire.ToString(),
+                    representation = Read(() => connection.RepresentationType),
+                    cable = Read(() => connection.CableDefinitionLine.Name),
+                    designation = Read(() => connection.Properties.CONNECTION_DESIGNATION),
+                    core = Read(() => connection.Properties.CONNECTION_WIRENUMBER),
+                    potential = Read(() => connection.Properties.POTENTIAL_NAME),
+                    source = ReportEndpoint(connection.StartSymbolReference, connection.StartIndex, Read(() => connection.StartPin.Name)),
+                    target = ReportEndpoint(connection.EndSymbolReference, connection.EndIndex, Read(() => connection.EndPin.Name))
+                }).ToArray()
+            };
+        }
+
+        private static object ProbePanel(Project project, Page[] pages)
+        {
+            var panelPages = pages.Where(page => page.PageType == DocumentTypeManager.DocumentType.PanelLayout ||
+                page.Functions.Any(function => Symbol(function) == "PAN" || Symbol(function) == "PANP")).ToArray();
+            var panelPartNumbers = new HashSet<string>(panelPages.SelectMany(page => page.Functions)
+                .Where(function => Symbol(function) == "PANP").SelectMany(function => function.ArticleReferences)
+                .Select(reference => reference.PartNr), StringComparer.OrdinalIgnoreCase);
+            var panelParts = project.Articles.Where(article => panelPartNumbers.Contains(article.PartNr)).ToArray();
+            return new
+            {
+                pages = panelPages.Select(page => new
+                {
+                    page = page.Name, frame = Read(() => page.PlotFrame.Name),
+                    scale = Read(() => page.Properties.PAGE_SCALE),
+                    panels = page.Functions.Where(item => Symbol(item) == "PAN").Select(PanelObject).ToArray(),
+                    articlePlacements = page.Functions.Where(item => Symbol(item) == "PANP").Select(PanelObject).ToArray(),
+                    macroBoxes = page.AllPlacements.OfType<MacroBox>().Where(item => item.IsValid).Select(
+                        item => new { objectId = Id(item), location = Coordinates(item.Location) }).ToArray()
+                }).ToArray(),
+                articles = panelParts.Select(Article).ToArray(),
+                macros = panelParts.SelectMany(item => new[] { Read(() => item.Properties.ARTICLE_MACRO),
+                    Read(() => item.Properties.ARTICLE_GROUPSYMBOLMACRO) })
+                    .Where(path => !String.IsNullOrWhiteSpace(path)).Distinct(StringComparer.OrdinalIgnoreCase)
+                    .Select(path => ReadPanelMacro(project, path)).ToArray()
+            };
+        }
+
+        private static object ReadPanelMacro(Project project, string reference)
+        {
+            try
+            {
+                string path = PathMap.SubstitutePath(reference);
+                if (!Path.IsPathRooted(path))
+                    path = Path.Combine(PathMap.SubstitutePath("$(MD_MACROS)"), path);
+                if (!Path.IsPathRooted(path) || path.StartsWith("\\\\", StringComparison.Ordinal) ||
+                    !String.Equals(Path.GetExtension(path), ".ema", StringComparison.OrdinalIgnoreCase))
+                    return new { reference, status = "unsupportedLocalPath" };
+                path = Path.GetFullPath(path);
+                if (new DriveInfo(Path.GetPathRoot(path)).DriveType == DriveType.Network)
+                    return new { reference, status = "networkMacroNotRead" };
+                if (!File.Exists(path))
+                    return new { reference, status = "missing" };
+                // Native read without placement works for a locally available macro under a read-only project.
+                using (var macro = new WindowMacro())
+                {
+                    macro.Open(path, project, false);
+                    var types = macro.RepresentationTypes;
+                    var type2d = WindowMacro.Enums.RepresentationType.ArticlePlacement;
+                    return new { reference, status = "read", representationTypes = types.Select(type => (int)type).ToArray(),
+                        articlePlacementVariants = types.Contains(type2d) ? macro.GetVariants(type2d) : new int[0] };
+                }
+            }
+            catch (ArgumentException ex) { return new { reference, status = "unreadable", detail = ex.Message }; }
+            catch (IOException ex) { return new { reference, status = "unreadable", detail = ex.Message }; }
+            catch (BaseException ex) { return new { reference, status = "unreadable", detail = ex.Message }; }
+        }
+
+        private static object Audit(Project project, Page[] pages, Connection[] connections, out int exit)
+        {
+            var functions = pages.SelectMany(page => page.Functions).Where(item => item.IsValid).ToArray();
+            var wireConnections = connections.Where(connection => Read(() => connection.RepresentationType) == "Circuit" &&
+                !connection.IsTemplate).ToArray();
+            var cableSet = new HashSet<string>(wireConnections.Select(connection => Read(() => connection.CableDefinitionLine.Name))
+                .Where(value => !String.IsNullOrEmpty(value)), StringComparer.Ordinal);
+            var pinSet = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var connection in wireConnections)
+            {
+                if (connection.StartSymbolReference != null)
+                    pinSet.Add(PinKey(connection.StartSymbolReference, connection.StartIndex));
+                if (connection.EndSymbolReference != null)
+                    pinSet.Add(PinKey(connection.EndSymbolReference, connection.EndIndex));
+            }
+
+            var mainCables = functions.OfType<Cable>().Where(item => item.IsMainFunction).ToArray();
+            var zeroCables = mainCables.Where(item => !cableSet.Contains(item.Name)).Select(Device).ToArray();
+            var duplicateCables = mainCables.GroupBy(item => item.Name, StringComparer.Ordinal).Where(group => group.Count() > 1)
+                .Select(group => new { name = group.Key, placements = group.Select(Device).ToArray() }).ToArray();
+            var missingCableTypes = mainCables.Where(item => String.IsNullOrWhiteSpace(Read(() => item.Properties.FUNC_CABLETYPE)))
+                .Select(Device).ToArray();
+            var breakers = functions.Where(item => IsBreaker(item) && item.Page.PageType == DocumentTypeManager.DocumentType.Circuit);
+            var openBreakers = breakers.SelectMany(item => item.Pins.Select((pin, index) =>
+                new { item, index, pin = Read(() => pin.Name) }).Where(pin => !pinSet.Contains(PinKey(pin.item, pin.index)))
+                .Select(pin => new { device = Device(pin.item), index = pin.index, pin = pin.pin })).ToArray();
+
+            var terminals = functions.OfType<Terminal>().Where(item => item.IsPlaced &&
+                item.Page.PageType == DocumentTypeManager.DocumentType.Circuit && !IsSpare(item));
+            var incompleteTerminals = terminals.Select(item =>
+                new { item, internalCount = item.InternalConnections.Length, externalCount = item.ExternalConnections.Length,
+                    nativeBridges = CountTerminalJumpers(item) })
+                .Where(item => item.internalCount == 0 || item.externalCount == 0)
+                .Select(item => new { device = Device(item.item), item.internalCount, item.externalCount, item.nativeBridges }).ToArray();
+            var ips = pages.SelectMany(page => page.AllPlacements.OfType<InterruptionPoint>()).Where(item => item.IsValid)
+                .GroupBy(item => item.Name, StringComparer.Ordinal)
+                .Select(group => new { name = group.Key, points = group.Count(), starSources = group.Count(item => item.IsStarSource),
+                    pages = group.Select(item => item.Page.Name).Distinct().ToArray() }).ToArray();
+            var unpaired = ips.Where(group => group.points < 2).ToArray();
+            var wrongStar = ips.Where(group => (group.points == 2 && group.starSources != 0) ||
+                                               (group.points >= 3 && group.starSources != 1)).ToArray();
+            var macros = pages.Where(page => page.PageType == DocumentTypeManager.DocumentType.Circuit ||
+                page.PageType == DocumentTypeManager.DocumentType.PanelLayout)
+                .SelectMany(page => page.AllPlacements.OfType<MacroBox>()).Where(item => item.IsValid)
+                .Select(item => new { objectId = Id(item), page = item.Page.Name, location = Coordinates(item.Location) }).ToArray();
+            var missingParts = functions.Where(IsPhysicalMainFunction).Where(item =>
+                String.IsNullOrWhiteSpace(Read(() => item.Properties.FUNC_ARTICLE_PARTNR[1])))
+                .Select(Device).ToArray();
+            var panels = functions.Where(item => Symbol(item) == "PAN").Select(PanelObject).ToArray();
+            var articlePlacements = functions.Where(item => Symbol(item) == "PANP").Select(PanelObject).ToArray();
+
+            bool emptySchematicGraph = pages.Any(page => page.PageType == DocumentTypeManager.DocumentType.Circuit) &&
+                wireConnections.Length == 0;
+            int findings = zeroCables.Length + duplicateCables.Length + missingCableTypes.Length + openBreakers.Length +
+                incompleteTerminals.Length + unpaired.Length + wrongStar.Length + macros.Length + missingParts.Length +
+                (emptySchematicGraph ? 1 : 0);
+            exit = findings == 0 ? 0 : 2;
+            return new
+            {
+                counts = new { pages = pages.Length, connections = connections.Length, circuitConnections = wireConnections.Length,
+                    mainCables = mainCables.Length, findings },
+                passed = findings == 0, zeroSchematicConnections = emptySchematicGraph,
+                zeroConn = zeroCables, dupMainCables = duplicateCables, openBrkPins = openBreakers,
+                singleSideTerms = incompleteTerminals, unpairedIP = unpaired, interruptionStarMismatch = wrongStar,
+                MacroBox = macros, missingPartNr = missingParts, FUNC_CABLETYPE = missingCableTypes,
+                PAN = panels, PANP = articlePlacements,
+                scope = "Saved circuit connections; findings require review of intended spare/unused engineering points and approved topology."
+            };
+        }
+
+        private static bool IsBreaker(Function function)
+        {
+            string symbol = Symbol(function);
+            return new[] { "FA1", "FA2", "FA3", "Q3", "Q_3LI" }.Contains(symbol) ||
+                Read(() => function.FunctionCategory).IndexOf("CircuitBreaker", StringComparison.OrdinalIgnoreCase) >= 0;
+        }
+
+        private static int? CountTerminalJumpers(Terminal terminal)
+        {
+            // Versions before the typed GetJumpers API cannot provide this optional evidence.
+            var getJumpers = typeof(Terminal).GetMethod("GetJumpers", new[] { typeof(bool) });
+            if (getJumpers == null)
+                return null;
+            return ((Array)getJumpers.Invoke(terminal, new object[] { true })).Length;
+        }
+
+        private static bool IsSpare(Function function)
+        {
+            string text = Read(() => function.Properties.FUNC_TEXT);
+            return text.IndexOf("spare", StringComparison.OrdinalIgnoreCase) >= 0 || text.Contains("备用") || text.Contains("预留");
+        }
+
+        private static bool IsPhysicalMainFunction(Function function)
+        {
+            if (!function.IsMainFunction || !function.IsPlaced || String.IsNullOrWhiteSpace(function.Name))
+                return false;
+            if (function.Page.PageType != DocumentTypeManager.DocumentType.Circuit)
+                return false;
+            return !(function is ConnectionDefinitionPoint) && !(function is TerminalStrip) &&
+                   !(function is PlugStrip) && !(function is Shield) && !IsSpare(function);
+        }
+
+        private static string Read(Func<object> get)
+        {
+            try { return Convert.ToString(get(), CultureInfo.InvariantCulture) ?? ""; }
+            catch (EmptyPropertyException) { return ""; }
+            catch (PropertyNotFoundException) { return ""; }
+            catch (NullReferenceException) { return ""; }
+        }
+
+        private static string Id(StorableObject item) { return item.ObjectIdentifier.ToString(); }
+        private static string Symbol(Function item) { return Read(() => item.SymbolVariant.SymbolName); }
+
+        private static object Coordinates(Eplan.EplApi.Base.PointD value) { return new { x = value.X, y = value.Y }; }
+
+        private static object Device(Function item)
+        {
+            return new
+            {
+                objectId = Id(item), name = item.Name, visibleName = Read(() => item.VisibleName),
+                page = item.Page.Name, symbol = Symbol(item), category = Read(() => item.FunctionCategory),
+                main = item.IsMainFunction, location = Coordinates(item.Location),
+                articlePartNr = Read(() => item.Properties.FUNC_ARTICLE_PARTNR[1]),
+                articleReferences = item.ArticleReferences.Select(article => article.PartNr).ToArray(),
+                functionText = Read(() => item.Properties.FUNC_TEXT), plcAddress = Read(() => item.Properties.FUNC_PLCADDRESS),
+                busAddress = Read(() => item.Properties.FUNC_PLC_BUS_ADDRESS),
+                pins = item.Pins.Select((pin, index) => new { index, name = Read(() => pin.Name) }).ToArray()
+            };
+        }
+
+        private static object Article(Article item)
+        {
+            return new
+            {
+                partNr = item.PartNr,
+                macro = Read(() => item.Properties.ARTICLE_MACRO),
+                groupSymbolMacro = Read(() => item.Properties.ARTICLE_GROUPSYMBOLMACRO),
+                width = Read(() => item.Properties.ARTICLE_WIDTH),
+                height = Read(() => item.Properties.ARTICLE_HEIGHT),
+                depth = Read(() => item.Properties.ARTICLE_DEPTH)
+            };
+        }
+
+        private static object PanelObject(Function item)
+        {
+            var points = item.GetBoundingBox();
+            var bounds = points == null ? new object[0] : points.Select(Coordinates).ToArray();
+            return new { device = Device(item), bounds, legend = Read(() => item.Properties.FUNC_ARTICLEPLACEMENT_CAPTIONID) };
+        }
+
+        private static string PinKey(SymbolReference endpoint, int index)
+        {
+            return Id(endpoint) + ":" + index.ToString(CultureInfo.InvariantCulture);
+        }
+
+        private static object ReportEndpoint(SymbolReference endpoint, int index, string pin)
+        {
+            if (endpoint == null)
+                return null;
+            var function = endpoint as Function;
+            var interruption = endpoint as InterruptionPoint;
+            return new { objectId = Id(endpoint), index, pin, page = endpoint.Page.Name, kind = endpoint.GetType().Name,
+                name = function != null ? function.Name : interruption != null ? interruption.Name : null };
+        }
+    }
+}

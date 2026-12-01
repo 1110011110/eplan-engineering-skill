@@ -1,11 +1,21 @@
 ---
 name: eplan-engineering
-description: "规划和验收 EPLAN 电气工程。适用于工业自动化 A4 制图与配线、R01 Excel 工程资料预检、Data Portal 精确查号和安全部件库合并，以及 EPLAN Electric P8 2025/2027 原生工程生成、API 回读、PDF 审图与发布。"
+description: "规划和验收 EPLAN 电气工程。适用于工业自动化 A4 制图与配线、R01 Excel 工程资料预检、Data Portal 精确查号和安全部件库合并，以及 EPLAN Electric P8 原生工程生成、API 回读、PDF 审图与发布。"
 ---
 
 # EPLAN 工程工作流
 
-先确定本次交付范围、目标 EPLAN 构建、现有图纸体系及可写副本。项目或企业已确认的覆盖规则优先于本技能的参考规范。局部修订沿用现有项目的结构代号、页段、编号、图框和已批准部件。可从 [制图覆盖模板](templates/project-standard-overrides.example.json) 提取适用项。
+## 默认制图规则告知协议
+
+开始规划、出图、审图或生成工程前，先查用户提供的企业规范、母版（`.zw1`、`.zw9`、`.fn1`）及项目的 `project-standard-overrides.json`。按以下口径告知用户后开始执行。
+
+- 用户未指定企业模板或规范时，必须主动告知，随后直接按默认规则执行。
+
+  > 由于你未指定公司模板或制图规范，我将直接采用本 Skill 内置的《工业自动化 EPLAN A4 默认制图与配线标准》（`rules/default-drawing-rules.json` 和 `references/01-drawing-standards.md`）。它涵盖页号段、页码式器件号和位置前缀、显式部件号、24V 一页一电源零交叉及三级编号、中断点星形与点对点、PLC 模块集中、2D 网络拓扑、原生束线、线缆冗余参考规格、`/800` 2D 安装板的 I/O 扩展预留区和四列嵌入式清单，以及 API 与 PDF 双层门禁。你提供自有模板或调整要求后，我会优先采用。
+
+- 用户已指定企业模板、规范或项目覆盖项时，优先采用其明确的规则。开工时说明哪些规则由项目覆盖，哪些未明确项沿用默认标准。局部修订沿用既有结构、编号、图框和已批准部件，按用户指示处理差异。
+
+从[默认规则 JSON](rules/default-drawing-rules.json)、[制图与配线参考](references/01-drawing-standards.md)和[项目覆盖模板](templates/project-standard-overrides.example.json)取用本次条款。先确认交付范围、EPLAN 构建和实际操作的授权工程副本。
 
 | 任务 | 入口 | 判定依据 |
 | --- | --- | --- |
@@ -27,7 +37,9 @@ description: "规划和验收 EPLAN 电气工程。适用于工业自动化 A4 �
 
 ## 运行脚本与项目配置
 
-使用 Python 3.10+。Excel 相关命令依赖 `openpyxl`，可用 `python -m pip install openpyxl` 安装。PDF 自动分析可使用 PyMuPDF。下表使用从技能根目录出发的脚本路径。在项目目录运行时，使用已安装脚本的完整路径，工作目录保持在本项目。按需把 [本地配置模板](config/eplan-skill.config.example.json) 另存为项目的 `.eplan-skill.local.json`。环境变量可覆盖配置字段，CLI 参数优先。未指定 Data Portal 区域时使用中国区 `cn`。查看 [配置优先级与本机同步](references/06-config-and-sync.md)。
+克隆技能后在 PowerShell 运行 `.\setup.ps1`，即可准备本机原生 CLI。缺少 Python 依赖时可运行 `.\setup.ps1 -InstallPythonDeps`。Python 入口为 `python scripts/bootstrap_runtime.py`，支持 `--dry-run` 与 `--rebuild`。EPLAN 2027 默认部署经 SHA256 校验的同仓自研程序，2025/2026 用本机编译器针对实际安装构建通用 API 工具。原生命令使用匹配的 EPLAN、本机启动程序集和相应许可证。
+
+脚本需要 Python 3.10+，Excel 依赖 `openpyxl`，视觉验证依赖 PyMuPDF。下表以技能根为起点。在实际项目目录可用完整脚本路径，项目配置保存在该项目或用户配置位置。CLI 参数、环境变量和已发现配置按优先级覆盖。默认门户区域为中国区 `cn`。[本地配置模板](config/eplan-skill.config.example.json) · [配置、初始化及同步](references/06-config-and-sync.md)
 
 | 脚本 | 示例 |
 | --- | --- |
@@ -35,7 +47,10 @@ description: "规划和验收 EPLAN 电气工程。适用于工业自动化 A4 �
 | [只读预检工程输入表](scripts/inspect_intake.py) | `python scripts/inspect_intake.py --workbook intake.xlsx --strict --output intake-report.json` |
 | [公开精确查号](scripts/partscheck_match.py) | `python scripts/partscheck_match.py --model 6GK5008-0BA10-1AB2 --brand SIE --region global --check-2d` |
 | [本机环境预检](scripts/preflight_env.py) | `python scripts/preflight_env.py --eplan-version auto` |
+| [一键初始化](setup.ps1) | `.\setup.ps1 -DryRun` 或 `python scripts/bootstrap_runtime.py --dry-run` |
+| 原生工程命令 | `.\runtime\local-bin\EplanApiLauncher.exe inspect project.elk inspect.json`。另有 `audit`、`export-pdf`、`probe-panel` |
+| [PDF 视觉门禁](scripts/qa_pdf_visual.py) | `python scripts/qa_pdf_visual.py export.pdf --output visual.json` |
 | [静态发布核验](scripts/inspect_release.py) | `python scripts/inspect_release.py --release-dir release --archive release.zip` |
 | [开源分享前检查](scripts/privacy_audit.py) | `python scripts/privacy_audit.py --root .` |
 
-公开查号脚本将查询所需的订货号和品牌发往所选区域的 Data Portal 公开接口。认证下载、写库、工程编辑、备份恢复和原生 API 操作依赖使用方已授权的宿主、正版许可和独立备份或目标副本。随附的环境与发布检查脚本提供静态证据。
+公开查号会把订货号和品牌发往所选门户。认证下载、写库、工程编辑、备份恢复和原生 API 操作用已授权的本机 EPLAN。用原生回读、PDF 门禁和现场适用的项目检查联合验收，核对独立备份与授权副本。

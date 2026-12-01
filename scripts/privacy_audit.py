@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import argparse
 from html import unescape
+from hashlib import sha256
+from hmac import compare_digest
 import json
 import os
 from pathlib import Path
@@ -42,9 +44,23 @@ SENSITIVE = {
 }
 BLOCKED = {
     ".dll", ".exe", ".alk", ".adb", ".elk", ".edb", ".zw1", ".zw6", ".zw9", ".fn1", ".ema",
-    ".f18", ".emp", ".sdb", ".pdb",
+    ".f18", ".emp", ".sdb", ".pdb", ".msi", ".lib", ".obj", ".so", ".dylib", ".zip", ".7z", ".gz", ".rar",
+    ".pdf", ".xlsx", ".xls", ".docx", ".pptx", ".png", ".gif", ".jpg", ".jpeg", ".ico",
 }
-TEXT_SUFFIXES = {".md", ".py", ".txt", ".json", ".yaml", ".yml", ".xml", ".toml", ".ini", ".csv", ".ps1"}
+PREBUILT = {
+    "eplan2027": frozenset({
+        "EplanEngineering.DataPortalBridge.dll", "EplanApiLauncher.exe", "EplanApiLauncher.exe.config",
+        "EplanApiRuntime.dll", "NativeLauncher.exe", "NativeLauncher.exe.config", "ProductionMergeWorker.dll",
+        "MergeOperations.dll", "BackupActionOperations.dll",
+    }),
+}
+TEXT_SUFFIXES = {
+    ".md", ".py", ".txt", ".json", ".yaml", ".yml", ".xml", ".toml", ".ini", ".csv", ".ps1", ".cs",
+    ".csproj", ".props", ".targets", ".config", ".sha256", ".cmd", ".bat", ".sh", ".html",
+}
+JOB_PATHS = re.compile(r"(?i)\b(?:jobs?|transactions?)[/\\]+[a-f0-9]{24,64}\b")
+ASCII_STRING = re.compile(rb"[\x20-\x7e]{4,}")
+UNICODE_STRING = re.compile(r"[^\x00-\x1f\x7f-\x9f\ud800-\udfff\ufffe\uffff]{4,}")
 FENCE = re.compile(r"^ {0,3}(~{3,}|" + chr(96) + r"{3,})(.*)$")
 HEADING = re.compile(r"^ {0,3}#{1,6}\s+(.+?)\s*#*\s*$")
 SETEXT = re.compile(r"^ {0,3}(?:=+|-+)\s*$")
@@ -75,6 +91,50 @@ def scan_text(path: Path) -> str | None:
             raise ValueError("NUL byte in a text file")
         return None
     return decoded
+
+
+def verified_prebuilt(directory: Path, *, require_complete: bool = False) -> dict[str, Path]:
+    """Accept only regular, explicitly permitted files with an exact adjacent manifest entry."""
+    allowed = PREBUILT.get(directory.name)
+    if allowed is None:
+        raise ValueError("Unknown prebuilt target")
+    manifest = directory / "checksums.sha256"
+    if manifest.is_symlink() or manifest.resolve().parent != directory.resolve():
+        raise ValueError("Prebuilt manifest must be local")
+    assets = {}
+    for line in manifest.read_text(encoding="ascii").splitlines():
+        row = re.fullmatch(r"([0-9a-fA-F]{64}) [ *]([A-Za-z0-9_.-]+)", line)
+        if not row or row[2] not in allowed or row[2] in assets:
+            raise ValueError("Invalid, duplicate or disallowed prebuilt manifest entry")
+        path = directory / row[2]
+        if path.is_symlink() or not path.is_file() or path.resolve().parent != directory.resolve():
+            raise ValueError(f"Missing or unsafe prebuilt asset: {path.name}")
+        payload = path.read_bytes()
+        if path.suffix in {".dll", ".exe"} and not payload.startswith(b"MZ"):
+            raise ValueError(f"Expected a Windows executable: {path.name}")
+        if not compare_digest(sha256(payload).hexdigest(), row[1].lower()):
+            raise ValueError(f"SHA256 mismatch for {path.name}")
+        assets[path.name] = path
+    if not assets or (require_complete and set(assets) != allowed):
+        raise ValueError("Incomplete prebuilt manifest")
+    for path in directory.iterdir():
+        if path.name not in assets and path.name not in {"checksums.sha256", "BUILD_PROVENANCE.md"}:
+            raise ValueError(f"Unlisted prebuilt entry: {path.name}")
+    return assets
+
+
+def binary_hits(data: bytes, patterns: dict[str, re.Pattern]) -> set[str]:
+    # Metadata strings may be UTF-8, and UTF-16LE string pools are not necessarily aligned.
+    hits = set()
+    texts = [m[0].decode("ascii") for m in ASCII_STRING.finditer(data)]
+    texts += [data.decode("utf-8", errors="replace")]
+    for alignment in (0, 1):
+        wide = data[alignment:].decode("utf-16-le", errors="replace")
+        texts.extend(m[0] for m in UNICODE_STRING.finditer(wide))
+    for kind, pattern in patterns.items():
+        if any(pattern.search(fragment) for fragment in texts):
+            hits.add(kind)
+    return hits
 
 
 def markdown_lines(text: str):
@@ -242,10 +302,23 @@ def audit(root: Path, extra_terms=(), *, respect_gitignore: bool = False) -> dic
     entries = {"."}
     files_checked = 0
     text_checked = 0
+    binaries_checked = 0
     patterns = SENSITIVE.copy()
+    patterns["internal-job-path"] = JOB_PATHS
     terms = {value.strip() for value in extra_terms if value.strip()}
     if terms:
         patterns["local-blocklist"] = re.compile("|".join(map(re.escape, sorted(terms))), re.IGNORECASE)
+    permitted_binaries = set()
+    prebuilt_root = root / "runtime" / "prebuilt"
+    if prebuilt_root.is_dir() and not prebuilt_root.is_symlink() and prebuilt_root.resolve().is_relative_to(root):
+        for target in sorted(prebuilt_root.iterdir()):
+            try:
+                if target.is_symlink() or not target.is_dir() or not target.resolve().is_relative_to(root):
+                    raise ValueError("Expected a local prebuilt target directory")
+                permitted_binaries.update(verified_prebuilt(target).values())
+            except (OSError, ValueError) as error:
+                findings.append({"path": target.relative_to(root).as_posix(), "kind": "prebuilt-manifest",
+                                 "reason": str(error)})
     for current, folders, files in os.walk(root):
         folders[:] = sorted(name for name in folders if name.lower() != ".git")
         for name in sorted(set(folders) | set(files)):
@@ -269,7 +342,7 @@ def audit(root: Path, extra_terms=(), *, respect_gitignore: bool = False) -> dic
                 if name in folders:
                     folders.remove(name)
                 continue
-            if path.suffix.lower() in BLOCKED:
+            if path.suffix.lower() in BLOCKED and path not in permitted_binaries:
                 findings.append({"path": shown, "kind": "blocked-file"})
                 if name in folders:
                     folders.remove(name)
@@ -278,12 +351,21 @@ def audit(root: Path, extra_terms=(), *, respect_gitignore: bool = False) -> dic
             if name in folders or not path.is_file():
                 continue
             files_checked += 1
+            if path in permitted_binaries and path.suffix in {".dll", ".exe"}:
+                binaries_checked += 1
+                try:
+                    for kind in sorted(binary_hits(path.read_bytes(), patterns)):
+                        findings.append({"path": shown, "kind": kind, "binary": True})
+                except OSError as error:
+                    findings.append({"path": shown, "kind": "unreadable", "reason": str(error)})
+                continue
             try:
                 content = scan_text(path)
             except (OSError, ValueError) as error:
                 findings.append({"path": shown, "kind": "unreadable", "reason": str(error)})
                 continue
             if content is None:
+                findings.append({"path": shown, "kind": "unregistered-binary"})
                 continue
             text_checked += 1
             if path.suffix.lower() == ".md":
@@ -304,6 +386,8 @@ def audit(root: Path, extra_terms=(), *, respect_gitignore: bool = False) -> dic
         "passed": not findings,
         "filesChecked": files_checked,
         "textFilesChecked": text_checked,
+        "binaryFilesChecked": binaries_checked,
+        "binarySensitiveFindings": sum(item.get("binary", False) for item in findings),
         "respectGitignore": respect_gitignore,
         "ignoredPathsSkipped": ignored_count,
         "localLinksChecked": links,

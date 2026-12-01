@@ -3,7 +3,13 @@
     "name": "A4_Landscape_Custom",
     "paper": "A4",
     "orientation": "landscape",
-    "innerBoxMm": {"width": 288.5, "height": 187.4}
+    "innerBoxMm": {
+      "x": null,
+      "y": null,
+      "width": 288.5,
+      "height": 187.4,
+      "contentInsetsMm": {"left": 0, "top": 0, "right": 0, "bottom": 0}
+    }
   },
   "symbolLibraries": ["IEC_symbol", "SPECIAL"],
   "masterData": {
@@ -40,11 +46,35 @@
     "fixedPowerCandidate": "RVV 5×2.5 mm²",
     "shieldedControlCandidate": "RVVP 3×0.5 mm²"
   },
+  "panelLayout": {
+    "plcIoExpansion": {
+      "reserveWhenRailSpaceAvailable": true,
+      "side": "right",
+      "continuousRail": true,
+      "markWithDashedFrame": true,
+      "candidateModuleCount": [2, 5],
+      "distributedIoReferenceWidthMm": [100, 250],
+      "preferNetworkDevicesSameRow": true,
+      "networkDeviceClasses": ["PLC", "工业交换机", "光纤收发器", "运维网关", "协议网关", "远程 I/O 耦合器"]
+    }
+  },
   "embeddedPanelReport": {
     "form": "F18_Panel_4Column_Custom.f18",
     "columns": ["Row", "Device tag", "Part or function description", "Type number"],
     "descriptionProperty": "FUNC_TEXT",
     "descriptionPropertyId": 20011
+  },
+  "qa": {
+    "visual": {
+      "maxCenterOffsetMm": {"x": 8, "y": 10},
+      "minimumMarginMm": {"normal": 8, "dense": 6},
+      "maximumPanelStrokePt": 0.8,
+      "jumpMode": "widget",
+      "minimumJumpCoverage": 1.0,
+      "maximumLeftClipCount": 0,
+      "maximumTextOverlapCount": 0,
+      "maximumDraftHitCount": 0
+    }
   },
   "pdfExport": {
     "schemeName": "auto",

@@ -1,8 +1,10 @@
-# EPLAN Electric P8 2025/2027 API 实战手册
+# EPLAN Electric P8 API 实战手册
 
 本手册记录 EPLAN Electric P8 2027.0.3.27481 原生连接回读与 PDF 渲染复核中观察到的行为。EPLAN 2025.0.3 的原生报表与归档恢复有独立验证基线。移植到 2025 或其他构建时，请用目标版本的 API 文档、符号库和代表回路复核本文参数。文中的辅助函数名用于解释实现步骤，可映射到自己的生成器。
 
 先用项目覆盖模板确定环境相关值。`symbolLibraries` 和 `layers` 记录项目实用的库和图层，`drawingFrame.innerBoxMm` 记录实测图框内框，`masterData` 记录宏子目录、表格和母版页，`pdfExport.schemeName` 控制 PDF 方案选择。下文的设备型号、位置代号、符号库、图层和毫米数是对应样例的验证证据。移植时保留原生对象、连通和报表机制，按目标安装及样页重新确认这些值。[制图覆盖模板](../templates/project-standard-overrides.example.json)
+
+初始化后，`EplanApiLauncher.exe` 可直接调用 `inspect`、`audit`、`probe-panel` 和 `export-pdf`。通用工具库供工程生成器复用。项目的母版、符号库、报表和选型由实际输入指定。[初始化及 CLI](06-config-and-sync.md)
 
 
 ---
@@ -145,6 +147,7 @@
 5. **端子排 `PANP` 进入嵌入式报表的正确挂接**：
    - 端子排 `PANP` 设 `ap.Name = fullDt; ap.IsMainFunction = false;` 后会关联原理图 `TDEF`（`TDEF` 本身无部件引用）；若不显式保留其端子料号引用，嵌入式清单会整批跳过所有端子排！
    - **解法**：端子排 `PANP` 统一选用已绑定原厂 `RT=6` 端子宏的标准料号（如 `PXC.3031212`，并设 `ARTICLE_TYPENR = "ST 2,5"`），在 `ap.IsMainFunction = false;` **之后**校验 `if (ap.ArticleReferences.Length == 0) ap.AddArticleReference(pnr, "1", 1);`，并在其外围画端子排真实占宽框，既能在四列清单中每排精准列出 1 行，又不重复计入主功能 BOM。
+6. **PLC 和远程 I/O 预留空间。** 有可用导轨或可调整空间时，在可扩展机架右侧保留连续模块净宽，并用虚线框标出预留区。按实际放置对象的 `GetBoundingBox()` 校核模块宽度、扩展端向、右端净空和所在导轨。先计算各排器件及扩展区占宽，再移开阻挡余量的断路器、交换机及继电器。只扩远程 I/O 的项目在各远程站排计算预留。默认参考 2–5 块模块或约 100–250 mm，复核实际模块数量和端盖。将 PLC、交换机、光纤收发器、网关及远程 I/O 耦合器优先就近同排安排，再按实际端口方向和走线核成品跳线长度。读回面板和部件放置对象的坐标并检查 PDF，确保其他器件无侵入。项目覆盖字段为 `panelLayout.plcIoExpansion`。[默认规则](../rules/default-drawing-rules.json)
 
 ### 4.3 EPLAN 原生嵌入式报表（`Reports.CreateEmbeddedReport`）与可点击跳转 PDF
 1. **原生 4 列嵌入式箱柜设备清单**：

@@ -1,0 +1,44 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <Version>1.1.1</Version>
+    <PlatformTarget>x64</PlatformTarget>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <DebugType>none</DebugType>
+    <DebugSymbols>false</DebugSymbols>
+    <Deterministic>true</Deterministic>
+    <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
+    <PathMap>$(MSBuildProjectDirectory)=/_/dataportal-bridge/download</PathMap>
+    <CopyLocalLockFileAssemblies>false</CopyLocalLockFileAssemblies>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Remove="RegisterDataPortalBridge.cs" />
+  </ItemGroup>
+  <Target Name="FindEplanApi" BeforeTargets="ResolveAssemblyReferences">
+    <PropertyGroup>
+      <EplanBin Condition="'$(EplanBin)' == ''">$(EPLAN_PLATFORM_BIN)</EplanBin>
+    </PropertyGroup>
+    <ItemGroup Condition="'$(EplanBin)' == ''">
+      <_DefaultEplanApi Include="$(ProgramFiles)\EPLAN\Platform\2027*\Bin\Eplan.EplApi.AFNetu.dll" />
+    </ItemGroup>
+    <PropertyGroup Condition="'$(EplanBin)' == '' and '@(_DefaultEplanApi->Count())' == '1'">
+      <EplanBin>@(_DefaultEplanApi->'%(RootDir)%(Directory)')</EplanBin>
+    </PropertyGroup>
+    <Error Condition="'$(EplanBin)' == '' or !Exists('$(EplanBin)\Eplan.EplApi.AFNetu.dll')"
+           Text="Specify the EPLAN 2027 Platform Bin with -p:EplanBin=... or EPLAN_PLATFORM_BIN. Automatic selection requires one installed 2027 Platform." />
+    <ItemGroup>
+      <Reference Include="Eplan.EplApi.AFNetu" HintPath="$(EplanBin)\Eplan.EplApi.AFNetu.dll" Private="false" />
+      <Reference Include="Eplan.IdentityClient.AuthentificationNet" HintPath="$(EplanBin)\Eplan.IdentityClient.AuthentificationNet.dll" Private="false" />
+      <Reference Include="Eplan.IdentityClient.TypesNet" HintPath="$(EplanBin)\Eplan.IdentityClient.TypesNet.dll" Private="false" />
+      <Reference Include="Eplan.EplSDK.WebView2WebControlNetu" HintPath="$(EplanBin)\Eplan.EplSDK.WebView2WebControlNetu.dll" Private="false" />
+      <Reference Include="Newtonsoft.JsonNet" HintPath="$(EplanBin)\Newtonsoft.JsonNet.dll" Private="false" />
+    </ItemGroup>
+  </Target>
+  <Target Name="MapGeneratedSourcePaths" BeforeTargets="CoreCompile">
+    <PropertyGroup>
+      <PathMap>$(PathMap),$([System.IO.Path]::GetFullPath('$(IntermediateOutputPath)'))=/_/build/dataportal-bridge</PathMap>
+    </PropertyGroup>
+  </Target>
+</Project>

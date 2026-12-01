@@ -1,6 +1,7 @@
 """Offline privacy checks for private path patterns and Git ignore scope."""
 
 import json
+from hashlib import sha256
 import os
 from pathlib import Path
 import shutil
@@ -116,6 +117,40 @@ class PrivacyAuditTests(unittest.TestCase):
         self.assertEqual(result.returncode, 2)
         self.assertEqual(json.loads(result.stdout)["findings"][0]["path"], private.name)
         self.assertEqual(result.stderr, b"")
+
+    def add_prebuilt(self, name, payload):
+        folder = self.root / "runtime" / "prebuilt" / "eplan2027"
+        folder.mkdir(parents=True)
+        binary = folder / name
+        binary.write_bytes(payload)
+        (folder / "checksums.sha256").write_text(f"{sha256(payload).hexdigest()}  {name}\n", encoding="ascii")
+        return binary
+
+    def test_approved_prebuilt_requires_checksum_and_no_companions(self):
+        binary = self.add_prebuilt("EplanApiRuntime.dll", b"MZ\0clean fixture\0")
+        self.assertEqual(audit(self.root)["binaryFilesChecked"], 1)
+        self.assertTrue(audit(self.root)["passed"])
+        binary.write_bytes(b"MZ\0tampered")
+        self.assertIn("prebuilt-manifest", {f["kind"] for f in audit(self.root)["findings"]})
+        binary.write_bytes(b"MZ\0clean fixture\0")
+        binary.with_suffix(".pdb").touch()
+        self.assertIn("blocked-file", {f["kind"] for f in audit(self.root)["findings"]})
+
+    def test_unapproved_dll_and_arbitrary_binary_are_rejected(self):
+        self.add_prebuilt("Eplan.EplApi.Example.dll", b"MZ\0clean")
+        (self.root / "data.bin").write_bytes(b"\x01\0\0")
+        self.assertEqual({f["kind"] for f in audit(self.root)["findings"]},
+                         {"prebuilt-manifest", "blocked-file", "unregistered-binary"})
+
+    def test_binary_strings_ascii_and_unaligned_utf16le(self):
+        private_ascii = software_path()
+        private_unicode = "内部词条示例"
+        payload = b"MZ\0" + private_ascii.encode() + b"\0\0\xff" + private_unicode.encode("utf-16le") + b"\0\0"
+        self.add_prebuilt("NativeLauncher.exe", payload)
+        result = audit(self.root, [private_unicode])
+        self.assertEqual(result["binaryFilesChecked"], 1)
+        self.assertEqual(result["binarySensitiveFindings"], 2)
+        self.assertEqual({row["kind"] for row in result["findings"]}, {"software-install-path", "local-blocklist"})
 
 
 if __name__ == "__main__":

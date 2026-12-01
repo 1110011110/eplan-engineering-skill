@@ -1,0 +1,162 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Reflection;
+
+internal static class EplanApiLauncher
+{
+    private const string DefaultWorkerType = "EplanEngineering.Runtime.EplanProjectCli";
+
+    [STAThread]
+    public static int Main(string[] arguments)
+    {
+        Console.OutputEncoding = new System.Text.UTF8Encoding(false);
+        if (arguments.Length == 0 || arguments[0] == "--help" || arguments[0] == "-h")
+        {
+            Console.WriteLine("EplanApiLauncher [--platform-bin PATH] [--variant-bin PATH] [--version VERSION] [--worker DLL] [--worker-type TYPE] COMMAND ...");
+            Console.WriteLine("Commands: inspect PROJECT.elk OUT.json | audit PROJECT.elk OUT.json");
+            Console.WriteLine("          export-pdf PROJECT.elk OUT.pdf [--scheme NAME] | probe-panel PROJECT.elk OUT.json");
+            Console.WriteLine("Custom workers expose public static int Run(string platformBin, string variantBin, string[] arguments).");
+            return 0;
+        }
+
+        try
+        {
+            var options = new Dictionary<string, string>(StringComparer.Ordinal);
+            int firstCommand = 0;
+            while (firstCommand < arguments.Length && arguments[firstCommand].StartsWith("--", StringComparison.Ordinal))
+            {
+                string option = arguments[firstCommand++];
+                if (!new[] { "--platform-bin", "--variant-bin", "--version", "--worker", "--worker-type" }.Contains(option) ||
+                    firstCommand == arguments.Length || arguments[firstCommand].StartsWith("--", StringComparison.Ordinal))
+                    throw new ArgumentException("Unknown launcher option or missing value: " + option);
+                if (options.ContainsKey(option))
+                    throw new ArgumentException("Duplicate launcher option: " + option);
+                options.Add(option, arguments[firstCommand++]);
+            }
+            if (firstCommand == arguments.Length)
+                throw new ArgumentException("Supply a command. Use --help for usage.");
+
+            string platform = Option(options, "--platform-bin", "EPLAN_PLATFORM_BIN");
+            string variant = Option(options, "--variant-bin", "EPLAN_VARIANT_BIN");
+            string version = Option(options, "--version", "EPLAN_VERSION");
+            if (String.IsNullOrWhiteSpace(platform) && String.IsNullOrWhiteSpace(variant) &&
+                String.IsNullOrWhiteSpace(version) && String.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("EPLAN_INSTALL_ROOT")))
+            {
+                string localPaths = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "eplan-runtime.paths");
+                if (File.Exists(localPaths))
+                {
+                    string[] paths = File.ReadAllLines(localPaths);
+                    if (paths.Length != 3 || paths.Any(String.IsNullOrWhiteSpace))
+                        throw new InvalidOperationException("The runtime path file is invalid. Run setup again or specify installation paths.");
+                    version = paths[0];
+                    platform = paths[1];
+                    variant = paths[2];
+                }
+            }
+            ResolveInstallation(ref platform, ref variant, version);
+
+            string worker = Option(options, "--worker", "EPLAN_API_WORKER");
+            if (String.IsNullOrWhiteSpace(worker))
+                worker = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "EplanApiRuntime.dll");
+            worker = Path.GetFullPath(worker);
+            string type = Option(options, "--worker-type", "EPLAN_API_WORKER_TYPE") ?? DefaultWorkerType;
+            return RunWorker(platform, variant, worker, type, arguments.Skip(firstCommand).ToArray());
+        }
+        catch (TargetInvocationException ex)
+        {
+            Console.Error.WriteLine(ex.InnerException ?? ex);
+            return 1;
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine(ex.Message);
+            return 1;
+        }
+    }
+
+    private static string Option(Dictionary<string, string> options, string flag, string variable)
+    {
+        string value;
+        return options.TryGetValue(flag, out value) ? value : Environment.GetEnvironmentVariable(variable);
+    }
+
+    private static void ResolveInstallation(ref string platform, ref string variant, string version)
+    {
+        string root = Environment.GetEnvironmentVariable("EPLAN_INSTALL_ROOT");
+        if (String.IsNullOrWhiteSpace(root))
+            root = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "EPLAN");
+        if (!String.IsNullOrWhiteSpace(platform))
+            platform = Path.GetFullPath(platform);
+        if (!String.IsNullOrWhiteSpace(variant))
+            variant = Path.GetFullPath(variant);
+        if (String.IsNullOrWhiteSpace(platform) != String.IsNullOrWhiteSpace(variant))
+        {
+            DirectoryInfo supplied = new DirectoryInfo(platform ?? variant);
+            if (supplied.Parent == null || supplied.Parent.Parent == null || supplied.Parent.Parent.Parent == null)
+                throw new InvalidOperationException("Supply both bin paths for an unconventional installation layout.");
+            string otherProduct = platform == null ? "Platform" : "Electric P8";
+            string companion = Path.Combine(supplied.Parent.Parent.Parent.FullName, otherProduct, supplied.Parent.Name, "Bin");
+            platform = platform ?? companion;
+            variant = variant ?? companion;
+        }
+        if (String.IsNullOrWhiteSpace(platform))
+        {
+            string platformRoot = Path.Combine(root, "Platform");
+            if (Directory.Exists(platformRoot))
+            {
+                var candidates = new List<Version>();
+                foreach (string directory in Directory.GetDirectories(platformRoot))
+                {
+                    Version candidate;
+                    string name = Path.GetFileName(directory);
+                    if (!Version.TryParse(name, out candidate) || candidate.Major < 2025 || candidate.Major > 2027)
+                        continue;
+                    if (!String.IsNullOrWhiteSpace(version) && version != "auto" &&
+                        name != version && !name.StartsWith(version + ".", StringComparison.Ordinal))
+                        continue;
+                    if (File.Exists(Path.Combine(directory, "Bin", "Eplan.EplApi.Starteru.dll")) &&
+                        Directory.Exists(Path.Combine(root, "Electric P8", name, "Bin")))
+                        candidates.Add(candidate);
+                }
+                Version selected = candidates.OrderByDescending(number => number).FirstOrDefault();
+                if (selected != null)
+                {
+                    platform = Path.Combine(platformRoot, selected.ToString(), "Bin");
+                    variant = Path.Combine(root, "Electric P8", selected.ToString(), "Bin");
+                }
+            }
+        }
+        if (String.IsNullOrWhiteSpace(platform) || String.IsNullOrWhiteSpace(variant) || !Directory.Exists(variant) ||
+            !File.Exists(Path.Combine(platform, "Eplan.EplApi.Starteru.dll")))
+            throw new InvalidOperationException("An EPLAN 2025–2027 Platform/Electric P8 installation pair was not found. Pass --platform-bin and --variant-bin.");
+        var platformVersion = new DirectoryInfo(platform).Parent.Name;
+        var variantVersion = new DirectoryInfo(variant).Parent.Name;
+        Version platformBuild;
+        Version variantBuild;
+        if (Version.TryParse(platformVersion, out platformBuild) && Version.TryParse(variantVersion, out variantBuild) &&
+            platformBuild != variantBuild)
+            throw new InvalidOperationException("Platform and Electric P8 bin paths must belong to the same EPLAN build.");
+    }
+
+    private static int RunWorker(string platformBin, string variantBin, string worker, string typeName, string[] arguments)
+    {
+        if (!File.Exists(worker))
+            throw new FileNotFoundException("Worker DLL was not found. Run setup first.", worker);
+        // Resolve the starter for the chosen installation before loading worker dependencies.
+        var starter = Assembly.LoadFrom(Path.Combine(platformBin, "Eplan.EplApi.Starteru.dll"));
+        Type resolverType = starter.GetType("Eplan.EplApi.Starter.AssemblyResolver", true);
+        object resolver = Activator.CreateInstance(resolverType);
+        resolverType.GetMethod("SetBinPaths", new[] { typeof(string), typeof(string) })
+            .Invoke(resolver, new object[] { platformBin, variantBin });
+        resolverType.GetMethod("PinToEplan", Type.EmptyTypes).Invoke(resolver, null);
+
+        Type workerType = Assembly.LoadFrom(worker).GetType(typeName, true);
+        MethodInfo method = workerType.GetMethod("Run", BindingFlags.Public | BindingFlags.Static,
+            null, new[] { typeof(string), typeof(string), typeof(string[]) }, null);
+        if (method == null || method.ReturnType != typeof(int))
+            throw new InvalidOperationException("Worker entry point must be public static int Run(string, string, string[]).");
+        return (int)method.Invoke(null, new object[] { platformBin, variantBin, arguments });
+    }
+}

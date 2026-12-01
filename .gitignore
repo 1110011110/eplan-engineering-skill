@@ -37,3 +37,16 @@ merge.lock
 *.[fF]18
 *.[sS][dD][bB]
 *.[pP][dD][bB]
+
+/runtime/local-bin/
+/runtime/**/bin/
+/runtime/**/obj/
+!/runtime/prebuilt/eplan2027/EplanEngineering.DataPortalBridge.dll
+!/runtime/prebuilt/eplan2027/EplanApiLauncher.exe
+!/runtime/prebuilt/eplan2027/EplanApiRuntime.dll
+!/runtime/prebuilt/eplan2027/NativeLauncher.exe
+!/runtime/prebuilt/eplan2027/ProductionMergeWorker.dll
+!/runtime/prebuilt/eplan2027/MergeOperations.dll
+!/runtime/prebuilt/eplan2027/BackupActionOperations.dll
+[Ee][Pp][Ll][Aa][Nn].*.[dD][lL][lL]
+[Nn][Ee][Ww][Tt][Oo][Nn][Ss][Oo][Ff][Tt]*.[dD][lL][lL]

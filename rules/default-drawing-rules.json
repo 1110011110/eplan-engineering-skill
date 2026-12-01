@@ -1,0 +1,607 @@
+{
+  "schemaVersion": 1,
+  "standardVersion": "1.0",
+  "sourceRevision": {
+    "drawing": "R08",
+    "modulePinConsolidation": "R07",
+    "drawingRulesUpdated": "2026-11-27"
+  },
+  "title": "工业自动化 EPLAN A4 默认制图与配线标准",
+  "applicability": {
+    "precedence": [
+      "用户指定的制图标准",
+      "项目覆盖配置",
+      "适用的既有工程约定",
+      "本规则"
+    ],
+    "templateNotification": "未指定模板时，启动规划、生成或验收前告知使用本规则和可覆盖范围，直接按本规则执行。存在用户标准时，列明采用项与回退项。",
+    "actualEngineeringValues": "精确订货号、设备参数、保护配合、安全方案、审批条件、实际端接和安装尺寸均由项目资料、实测与原厂资料给定。参考值必须通过校核。"
+  },
+  "drawingFrame": {
+    "paper": "A4",
+    "orientation": "landscape",
+    "paperSizeMm": {
+      "width": 297,
+      "height": 210
+    },
+    "innerBoxMm": {
+      "x": null,
+      "y": null,
+      "width": null,
+      "height": null
+    },
+    "geometrySource": "优先采用工程实际内图框，有明确几何时填写以纸面左上角为原点的毫米坐标和净内框尺寸。"
+  },
+  "symbolLibraries": [
+    "IEC_symbol",
+    "SPECIAL"
+  ],
+  "layers": {
+    "geometryExample": "EPLAN100",
+    "textExample": "EPLAN108"
+  },
+  "structure": {
+    "cabinetPattern": "c[0-9]{2}",
+    "cabinetExamples": [
+      "c01",
+      "c02",
+      "c03"
+    ],
+    "fieldBoxPattern": "b[0-9]{2}",
+    "fieldBoxExamples": [
+      "b01",
+      "b02"
+    ],
+    "pageName": "={function}+{location}/{localPage}",
+    "highLevelCodeMeaning": "功能设备",
+    "locationCodeMeaning": "实际安装位置",
+    "sameLocationCodeOnLabels": true,
+    "oneIoStationPerRemoteCabinet": true,
+    "sharedCabinetAllowed": true,
+    "samePageMultiLocation": "使用原生结构盒，保持器件实际安装位置。共用设备、电源和网络硬件维护一个原生身份。"
+  },
+  "pageBands": [
+    {
+      "start": 1,
+      "end": 9,
+      "purpose": "机械布置、走线、外部接口与说明"
+    },
+    {
+      "start": 10,
+      "end": 49,
+      "purpose": "电源引入、控制电源、分配"
+    },
+    {
+      "start": 50,
+      "end": 99,
+      "purpose": "直启、变频、伺服"
+    },
+    {
+      "start": 100,
+      "end": 149,
+      "purpose": "PLC、远程站、通信"
+    },
+    {
+      "start": 150,
+      "end": 199,
+      "purpose": "实装 I/O 模块通道"
+    },
+    {
+      "start": 200,
+      "end": 599,
+      "purpose": "机构、传感器、检测"
+    },
+    {
+      "start": 600,
+      "end": 699,
+      "purpose": "安全功能与接口"
+    },
+    {
+      "start": 700,
+      "end": 749,
+      "purpose": "操作、显示、指示"
+    },
+    {
+      "start": 750,
+      "end": 799,
+      "purpose": "预留"
+    },
+    {
+      "start": 800,
+      "end": 899,
+      "purpose": "安装板、柜门、布置"
+    },
+    {
+      "start": 900,
+      "end": null,
+      "purpose": "原生目录、自动报表"
+    }
+  ],
+  "drawing": {
+    "localNumbering": {
+      "mainPage": "整数主页",
+      "defaultPageStep": 5,
+      "continuationExample": "200.1",
+      "keepExistingNumbers": true,
+      "description": "页描述只写本页功能。旧项目局部修改沿用既有结构代号和编号。"
+    },
+    "circuits": "竖向紧凑，避免一切不必要导线交叉，完整独立功能可续页",
+    "fillOptionalPagesWithRealFunctionsOnly": true,
+    "zeroUnnecessaryCrossings": {
+      "mandatory": true,
+      "scope": [
+        "电源分配页",
+        "急停安全页",
+        "网络拓扑页",
+        "伺服驱动页",
+        "PLC模块页",
+        "阀组/执行机构页"
+      ],
+      "practices": [
+        "24V电源页左侧-V直落0V排、右侧+V直落24V排，杜绝24V/0V交叉",
+        "伺服抱闸常开触点置于驱动器左侧紧邻内置抱闸直落，避免跨驱动横穿",
+        "网络拓扑端口按物理序号单调扇出，零线束交叉"
+      ]
+    },
+    "presentation": {
+      "monochromeReadable": true,
+      "attributesCanRotateDegrees": 90,
+      "terminalDesignationOffsetMm": 2,
+      "terminalDesignationAlignment": "右对齐，偏向端子左侧",
+      "titleSingleLine": true
+    },
+    "deviceTag": {
+      "pattern": "{integerMainPage}{classCode}{sequence}",
+      "display": "+{actualLocation}-{shortTag}",
+      "terminalStripPattern": "{firstIntegerMainPage}XT{sequence}",
+      "sameDeviceAcrossRepresentations": true,
+      "continueExistingTagOnExtension": true,
+      "controlWireNumber": "{integerMainPage}-{sequence:02d}",
+      "keepWireNoSeparateFrom": [
+        "电位",
+        "PLC 地址",
+        "插头针号",
+        "芯号",
+        "端子号"
+      ],
+      "codes": {
+        "QF": "断路器",
+        "QS": "隔离开关",
+        "FU": "熔断器",
+        "FR": "热继电器",
+        "KM": "接触器",
+        "KA": "继电器",
+        "KT": "时间继电器",
+        "KAS": "安全继电器",
+        "SB": "按钮",
+        "SA": "选择开关",
+        "HL": "指示灯",
+        "HA": "蜂鸣器",
+        "SQ": "位置及开关检测",
+        "B": "模拟检测",
+        "M": "电机",
+        "YB": "抱闸",
+        "YV": "阀",
+        "ENC": "编码器",
+        "TC": "变压器",
+        "PS": "电源",
+        "XT": "端子排",
+        "XP": "插头",
+        "XS": "插座",
+        "W": "电缆",
+        "R": "电阻",
+        "VD": "二极管",
+        "PLC": "PLC",
+        "IM": "远程站接口",
+        "DI": "数字输入",
+        "DO": "数字输出",
+        "AI": "模拟输入",
+        "AO": "模拟输出",
+        "FDI": "安全输入",
+        "FDO": "安全输出",
+        "SD": "伺服",
+        "VFD": "变频",
+        "SW": "交换机",
+        "HMI": "人机界面",
+        "IPC": "工业计算机",
+        "SSR": "固态继电器",
+        "FJ": "风扇",
+        "JR": "加热器",
+        "WK": "温控",
+        "EL": "照明",
+        "PA": "电流表",
+        "PV": "电压表",
+        "PM": "多功能仪表"
+      }
+    },
+    "visiblePartNumbers": {
+      "mandatory": true,
+      "property": "FUNC_ARTICLE_PARTNR[1]",
+      "scope": [
+        "断路器",
+        "开关电源",
+        "PLC及I/O模块",
+        "工业交换机",
+        "伺服/变频驱动器",
+        "伺服/异步电机",
+        "安全继电器与中间继电器",
+        "传感器",
+        "成品预制电缆与线束"
+      ],
+      "rule": "所有主要实装器件与成品电缆必须绑定真实原生部件并在图面动态显示型号/订货号，禁止仅显示位号/图号或以静态手写文字冒充部件属性",
+      "propertyId": 20100,
+      "propertyIndex": 1
+    },
+    "dcPowerPageLayout": {
+      "one_psu_per_page": true,
+      "flow_direction": "自上而下（电源在上→保护/短接排→分配端子排→向下梳状出线与竖排去向标签）",
+      "polarity_separation": "左0V（-V直落）、右24V（+V经保护直落），正负极零交叉",
+      "expandability": "新增或删减开关电源时独立增删整页，不影响既有电源页排版"
+    },
+    "plantLayoutOverview": {
+      "cadPage": 1,
+      "routingPage": 2,
+      "pageBand": [
+        1,
+        9
+      ],
+      "useActualCadAtOneToOne": true,
+      "routeMustFollowCad": true,
+      "rule": "有机械 CAD 时保留其坐标、单位、比例与实际图层。总览覆盖电控柜、现场盒、外部系统、实际通道、进出线位置和分段估长。走线路径沿实际通道，不穿过设备。"
+    }
+  },
+  "partGraphics": {
+    "schematicPreference": [
+      "精确型号的适用原理图宏",
+      "原生功能模板和符号",
+      "原厂图纸核验后的原生表达"
+    ],
+    "panelPreference": [
+      "精确型号的原厂 RT=6 安装宏",
+      "同品牌同外形且已核对的原厂真 2D",
+      "用户确认的等价真 2D",
+      "按原厂毫米尺寸自绘 RT=6"
+    ],
+    "verifySuitabilityFromActualVariant": true,
+    "preserveExistingPartIdentity": true,
+    "retainVariantProof": true,
+    "requireLibraryBackupBeforePersisting": true
+  },
+  "powerNumbering": {
+    "groupSupply": "24V{group:02d}",
+    "groupReturn": "0V{group:02d}",
+    "branch": "{groupDesignation}{branch:02d}",
+    "transferGroup": "{branchDesignation}{segment:02d}",
+    "unprotectedIncomingExamples": [
+      "24V00",
+      "0V00"
+    ],
+    "levels": [
+      {
+        "level": 1,
+        "label": "供电组",
+        "rule": "每实际柜独立起号。独立电源实际隔离时，后台正极与0V电位均保持独立。"
+      },
+      {
+        "level": 2,
+        "label": "柜内支路",
+        "rule": "第2级在供电组号后追加两位（24V0101/0V0101、24V0102/0V0102…及24V0201/0V0201…），按安装板物理近邻与功能划分柜内支路：同导轨紧邻器件（如PLC->耦合器->交换机、相邻IO模块）现场就近并线沿用同一支路号；过门长线（如HMI）或独立分区器件（安全继电器、伺服区等）单设独立支路号，实现每路梳状排端子独立成对可双向跳转"
+      },
+      {
+        "level": 3,
+        "label": "过门及出柜现场组",
+        "rule": "第3级再追加两位用于过门/经端子排出柜的现场下级配线（如24V0103->24V010301过门按钮灯、24V010302出柜传感器组；24V0201->24V020101出柜阀组），采用同组现场公共电源编一个二级号的组级粒度（不按单只传感器逐只递增），单点靠电缆芯色/芯号区分"
+      }
+    ],
+    "scope": "实际柜体",
+    "crossCabinet": "源箱号+源本地导线号，两端相同；接收柜端子后新线本地起号",
+    "commonReturn": "按真实共接，组号不表示隔离；真实隔离的双电源须分用0V01/0V02"
+  },
+  "acNumbering": {
+    "scope": "每柜",
+    "incoming": [
+      "L1",
+      "L2",
+      "L3"
+    ],
+    "afterMain": [
+      "1L1",
+      "1L2",
+      "1L3"
+    ],
+    "protectedBranchPattern": "{branch}L{phase}",
+    "firstSeparateBranch": 2,
+    "parallelCommonSection": "同段同号，不逐根递增",
+    "neutral": "N；实际独立段另短号",
+    "protectiveEarth": "PE，不递归，不普通开关切断",
+    "topology": "主柜每远程箱一根独立动力电缆",
+    "fieldFeederPhaseCheck": "逐项核验外接设备实际电源相制、额定与启动电流、保护极数、配合与电缆压降。明确单相或三相及 N/PE，独立设备内部按其供货边界处理。"
+  },
+  "interruptions": {
+    "pointToPoint": {
+      "pointCount": 2,
+      "isStarSource": false,
+      "requireDirectBidirectionalJump": true
+    },
+    "centralizedStar": {
+      "minimumPointCount": 3,
+      "sourceCount": 1,
+      "isStarSource": true,
+      "hideRepeatedSourceReferences": true,
+      "applicableTo": "确为同一集中配电母线或同一安全信号广播的支路"
+    },
+    "completeStructureIdentity": true,
+    "separateSafetyChannels": true,
+    "signalName": "{originPageTag}_{engineeringSignal}",
+    "verifyActualTerminalAndCableEndpoints": true
+  },
+  "plcPoints": {
+    "schematic": "同一真实模块的全部实际接点集中在对应模块页，同页共用PLC框，采用原生接点和竖向接线；现场功能页不放模块接点",
+    "fields": "器件号、实际型号（动态部件号）；各点端子号、地址、自动交叉引用和按列对齐的自动功能文字",
+    "module_overview": "模块页显示真实模块、全部端子、地址和功能；不以总览替代实际接线",
+    "reports": "点位清单继续由EPLAN真实数据自动生成",
+    "identity": "模块及点位身份、地址、真实接线和物料数量保持一致；预留点状态明确",
+    "layout": "A4重排；能放下的现场回路直接接到模块，画不下则放到急停、安全门等独立功能页，经原生中断点连接；不增加模块续页",
+    "safety": "输入、测试输出、GND、FE和双通道（如双路独立STO1/STO2）分别对应，严禁合并单线；自动引用可在PDF跳转"
+  },
+  "functionalCircuits": {
+    "directStart": "分别核对实际保护、线圈与主辅触点、端子、电缆、电机、PE 及过载功能。",
+    "inverter": "按精确 CU/PM 型号表达进线、动力、控制源、通信、反馈、制动和安全接口。",
+    "servo": "按精确型号表达动力、编码器、抱闸、PE、安全接口及实际网络端口。独立 STO 通道逐路回读。",
+    "pneumatics": "气缸双线圈用动点、原点及其到位反馈，各线圈分别画出。整阀按实物计一次；失电行为、驱动、互斥和抑制器件按实际选型。",
+    "sensorAndAnalog": "PNP/NPN 使用各自完整供电、输入和返回变体。模拟量核对线数、主动/无源、电压/电流/温度、量程、换算和屏蔽。"
+  },
+  "networkTopology": {
+    "physical_2d_macro_required": true,
+    "overlay_native_ports": "SPECIAL:NWB1CPPO (支持v0/v1/v2/v3四向出线) 精确叠加于2D实物图对应RJ45口，同柜与现场设备卡片边线直接嵌入原生多线态RJ45直连，详页网口设Overview态并以FUNC_PLCPAIRCROSSREFERENCE(ID 20301)实现原生双向自动交叉引用",
+    "fanout_rule": "按物理端口序号单调无交叉扇出，连线从2D交换机外壳左右边缘引出零穿内部铭牌",
+    "cable_naming_rule": "全量网线及伺服级联跳线均建原生CABDL，采用唯一主页W前缀+起止对称直读命名（本柜-105W_<起>_<止>、跨柜-105W_<源柜>_<起>_<目标柜>_<止>、伺服链-<页>W3_<起>CN4_<止>CN3）",
+    "external_partner_machines": "加热炉、压机、退火炉、混料机等自带独立电控柜的配套外联设备，直接在对应/105页以“外部设备卡片+跨柜网线号”表达并同步补入全机IP总览表，不虚建空原理页、不计入本柜BOM",
+    "remote_field_box_aggregation": {
+      "junctionBoxPrefix": "+b",
+      "rs232ReviewAfterMeters": 15,
+      "aggregationTerminalCountRange": [
+        3,
+        4
+      ],
+      "sparePortCountRange": [
+        2,
+        3
+      ],
+      "rule": "按速率、设备手册和信道条件校核串口距离。较远时在现场盒就地转以太网。远端同一区域多个终端共用适用的工业交换机和本地电源，预留扩展口并用一根主干汇接。"
+    },
+    "switch_selection_preference": {
+      "ports": 8,
+      "managed": false,
+      "examplePartNumber": "6GK5008-0BA10-1AB2",
+      "powerSupply": "按精确型号及柜体环境校核"
+    },
+    "power_pins_rule": "逐针按精确型号手册核对 L+、M、FE 和 PE。按真实接线写入原生端点。",
+    "fiber_uplink": {
+      "checkComplementaryWdmEndpoints": true,
+      "checkExactSupplyRating": true,
+      "reserveColdSpareCoreWhenPractical": true,
+      "rule": "长距离跨区链路按损耗和环境核对光纤类型、接口和布线路径。采用单模单纤 WDM 时使用匹配的 A/B 端。按收发器铭牌和原厂资料配置适配电源，按采购定义成品光纤、端头及冷备芯。"
+    }
+  },
+  "prefabHarness": {
+    "mandatory_for": [
+      "伺服带抱闸成品动力电缆（如S6-L-B107/B111）",
+      "伺服成品编码器电缆（如S6-L-P124/P121）",
+      "电液伺服原厂屏蔽编码器线束（如ES680-P10）",
+      "其他带航插/多Pin成品接插件的多芯预制线束"
+    ],
+    "native_eplan_symbols": {
+      "bundle_corners_top": "SPECIAL:COST v0(顶左:薄上粗右), v4(顶右:薄上粗左)",
+      "bundle_corners_bottom": "SPECIAL:COST v6(底左:薄下粗右), v2(底右:薄下粗左)",
+      "bundle_middle_entries": "SPECIAL:TST v0(顶:薄上粗左右), v2(底:薄下粗左右)",
+      "bundle_trunk": "SPECIAL:TS v0(顶┬粗向下) 配 SPECIAL:TS v2(底┴粗向上)",
+      "cable_definition": "中段唯一粗黑干线挂接唯一主电缆 SPECIAL:CABDL（含位号、原生部件号、长度、芯数斜杠及双端插头形态注记）",
+      "designation_property": "STRANDCONNECTOR_DESIGNATION (ID 19072)"
+    },
+    "isolation_rule": "相邻独立束线首尾必须用COST封闭拐角封口，严禁使用开放式TST导致相邻电缆横向串接",
+    "designation_format": "双端必须标注完全一致的「接头序号:信号」代号，同时满足视觉一眼对应与EPLAN原生全芯自动导通",
+    "composite_cable_rule": "物理一体复合线（如动力+抱闸6芯线）只建1根主电缆W1，严禁虚构独立抱闸电缆W3；另购接插套件（如S6-C6）作为主器件第二部件挂接",
+    "manual_verification_mandatory": "所有接插件针号、空脚(NC)、屏蔽与极性必须查原厂手册或已溯源手册页码的正式输入表，严禁瞎补或对无极性引脚（如抱闸5/6、C/E）臆造+/-极性"
+  },
+  "wireSelection": {
+    "cabinetWire": "单芯ZR-RV，阻燃多股软线",
+    "colors": {
+      "phaseAndAcControl": "BK",
+      "ordinaryDcControl": "BU",
+      "neutral": "LBU",
+      "protectiveEarth": "GNYE"
+    },
+    "diSmallCurrentReferenceMm2": 0.3,
+    "doSmallCurrentReferenceMm2": 0.5,
+    "loadSizing": "按电流、保护、压降、温度成束和接点范围校核，禁止固定0.3/0.5",
+    "prefabCoreIdentity": "保留真实芯色、芯号及接插件针脚，不得改写成品线色",
+    "fixedOutdoorReference": "RVV",
+    "analogWeakSignalReference": "RVVP（双绞结构采购明确）",
+    "termination": "按信号、动力、N、PE 选适用端子及桥片、标记、屏蔽夹。软线端头、剥长、扭矩、每点线数、机械强度和保护配合按接口核对。",
+    "separation": "动力、控制、模拟弱信号、工业网络分区。按 EMC 分区及厂家规范设置屏蔽与等电位，记录实际路径和长度。"
+  },
+  "cableDefaults": {
+    "dragChainPowerCandidate": "TRVV 5×6 mm²",
+    "fixedPowerCandidate": "RVV 5×2.5 mm²",
+    "shieldedControlCandidate": "RVVP 3×0.5 mm²",
+    "application": "相近非核心散线型号可合并，留足长度和备用芯，按负载、电压、保护、温升、拖链、环境和敷设条件校核。单相三芯实接时可在核定规格中保留两芯备用。",
+    "flexibleNetwork": {
+      "cableType": "双屏蔽超柔 CAT6",
+      "referenceAwg": 26,
+      "referenceJacketOdMm": 6.5,
+      "referenceCoreOdMm": 0.95,
+      "verifyAwgOdIdWithConnector": true,
+      "attenuationReviewMeters": [
+        60,
+        70
+      ],
+      "sameRowPatchCordReferenceMeters": 0.3,
+      "crossRowPatchCordReferenceMeters": 1,
+      "measureFromActualPanelLayout": true
+    },
+    "valveCable": {
+      "nativeCableDefinition": "CABDL",
+      "required": true,
+      "oneMainDefinitionPerPhysicalCable": true,
+      "primaryCore": "1",
+      "secondaryCore": "2",
+      "cabinetSideOutsideLocationBox": true
+    },
+    "properties": {
+      "type": "FUNC_CABLETYPE",
+      "length": "FUNC_CABLELENGTH",
+      "wireCount": "FUNC_CABLEWIRECOUNT",
+      "preserveActualCoreDesignationDuringRecalculation": true
+    },
+    "purchaseSynchronization": "图面、原生属性及采购清单逐项同步。补录前核查库存、在途及已核余量，截图和文字型号对照，保留批准的备件。"
+  },
+  "masterData": {
+    "custom2dMacroSubdir": "Custom2D",
+    "embeddedPanelForm": null,
+    "standalonePanelForm": null,
+    "masterPanelTemplatePage": null
+  },
+  "panelLayout": {
+    "mountingPanelPage": 800,
+    "doorLayoutPage": 805,
+    "dimensionsMmScale": 1,
+    "nativePanel": "PAN",
+    "nativeArticlePlacement": "PANP",
+    "articleMacroRepresentationType": 6,
+    "placementAlignmentTargetMm": 0,
+    "simplify2dSource": {
+      "lineAttributes": {
+        "A414": "0",
+        "A415": "L",
+        "A416": "0"
+      },
+      "cleanupGroupsRecursively": true,
+      "removeMacroBoxes": true,
+      "removeBrokenImages": true,
+      "removeMinifiedMetadata": true
+    },
+    "legendOrder": {
+      "propertyId": 20450,
+      "rows": "从上到下",
+      "withinRow": "从左到右"
+    },
+    "plcIoExpansion": {
+      "reserveWhenRailSpaceAvailable": true,
+      "side": "right",
+      "continuousRail": true,
+      "markWithDashedFrame": true,
+      "candidateModuleCount": [
+        2,
+        5
+      ],
+      "distributedIoReferenceWidthMm": [
+        100,
+        250
+      ],
+      "sizingRule": "按实际机架架构和模块宽度定位置及余量。有空余导轨或可调整空间时，必须在可扩展的 PLC 机架或远程 I/O 模块排右侧留连续扩展位。只扩远程 I/O 的项目将余量集中到各远程 I/O 排。优先将阻挡扩展的器件移至可用位置。",
+      "preferNetworkDevicesSameRow": true,
+      "networkDeviceClasses": [
+        "PLC",
+        "工业交换机",
+        "光纤收发器",
+        "运维网关",
+        "协议网关",
+        "远程 I/O 耦合器"
+      ],
+      "networkPlacementRule": "在不占连续扩展区的前提下，将有线联网器件就近同排布置，按端口向和走线实尺缩短跳线路径。"
+    }
+  },
+  "embeddedPanelReport": {
+    "form": null,
+    "formExtension": ".f18",
+    "nativeApi": "Reports.CreateEmbeddedReport",
+    "columns": [
+      "行数",
+      "设备标识符",
+      "部件/功能说明",
+      "类型号"
+    ],
+    "object": "PANP",
+    "descriptionProperty": "FUNC_TEXT",
+    "descriptionPropertyId": 20011,
+    "requireGeneratedNativeRows": true,
+    "includeTerminalStripPlacements": true
+  },
+  "requiredOutputs": [
+    "PLC点位总览",
+    "线缆总览",
+    "端子总览",
+    "端子连接图",
+    "箱柜布局",
+    "柜门布局"
+  ],
+  "pdfExport": {
+    "schemeName": "auto",
+    "degreeOfColor": "Color",
+    "simplifiedJump": true,
+    "generateDevicePages": false,
+    "linkToEvaluationDescription": true,
+    "linkToFuncDescription": true,
+    "minimumNormalMarginMm": 8,
+    "minimumDenseMarginMm": 6,
+    "restoreHostSettingsAfterExport": true
+  },
+  "qa": {
+    "native": {
+      "zeroConn": 0,
+      "dupMainCables": 0,
+      "openBrkPins": 0,
+      "singleSideTerms": 0,
+      "unpairedIP": 0,
+      "macroBoxes": 0,
+      "missingPartNr": 0,
+      "missingCableType": 0,
+      "requirePanelAndArticlePlacementsOnLayoutPages": true,
+      "requireConnectedSafetyChannels": true,
+      "verifyLatestProcurementAndBOM": true,
+      "independentReadback": true
+    },
+    "visual": {
+      "maxCenterOffsetMm": {
+        "x": 8,
+        "y": 10
+      },
+      "minimumMarginMm": {
+        "normal": 8,
+        "dense": 6
+      },
+      "maximumPanelStrokePt": 0.8,
+      "jumpMode": "widget",
+      "minimumJumpCoverage": 1,
+      "maximumLeftClipCount": 0,
+      "maximumTextOverlapCount": 0,
+      "maximumDraftHitCount": 0,
+      "draftPhrases": [
+        "已移除占位",
+        "待补宏一键更新",
+        "待确认后补画",
+        "临时占位",
+        "调试用占位",
+        "placeholder only",
+        "temporary drawing placeholder",
+        "draft layout pending"
+      ],
+      "manualReview": [
+        "零非必要交叉",
+        "标题栏单行不溢出",
+        "触点和关联标注不撞框",
+        "逐页核查来自原生对象的跳转",
+        "/2 路径忠实于 /1 CAD",
+        "/800 扩展空间和同排布置"
+      ]
+    },
+    "release": {
+      "useActualNativeReportTemplates": true,
+      "verifyOnAuthorizedCopy": true,
+      "archiveRevisionsSeparately": true,
+      "recordFileHashesAndToolVersions": true,
+      "doNotOpenFileExplorerAutomatically": true
+    }
+  }
+}

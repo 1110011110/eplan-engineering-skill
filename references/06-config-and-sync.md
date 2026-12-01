@@ -7,6 +7,47 @@ python "$skillRoot/scripts/preflight_env.py" --eplan-version auto
 python "$skillRoot/scripts/inspect_intake.py" --workbook engineering-intake.xlsx --strict
 ~~~
 
+## 初始化本机运行环境
+
+从技能根运行 [setup.ps1](../setup.ps1) 或 [Python 初始化入口](../scripts/bootstrap_runtime.py)。
+
+~~~powershell
+.\setup.ps1 -DryRun
+.\setup.ps1 -InstallPythonDeps
+python scripts/bootstrap_runtime.py --rebuild
+~~~
+
+需要 Python 3.10+。`-InstallPythonDeps` 安装缺少的 `openpyxl`、PyMuPDF。`-DryRun` 输出 JSON 计划并核查安装、依赖和准备条件。如需 `-WriteConfig`，先进入实际工程目录，再用初始化脚本的完整路径调用。使用 `-EplanVersion`、`-PlatformBin`、`-VariantBin` 或 `-Config` 指定自定义安装；Python 入口接受相应的连字符参数。
+
+初始化使用本机 EPLAN 的 Platform 与 Electric P8 程序目录。2027 优先读取配套的 [SHA256 清单](../runtime/prebuilt/eplan2027/checksums.sha256)，校验后部署同仓源码构建的自研程序。2025/2026 和显式重建使用本机 .NET Framework 编译器构建通用 API 工具，重建 2027 下载插件另用 .NET SDK。EPLAN 启动程序集只从用户已安装的版本部署到 Git 忽略的 `runtime/local-bin/`。[构建来源](../runtime/prebuilt/eplan2027/BUILD_PROVENANCE.md)
+
+### 原生工程 CLI 与 PDF 门禁
+
+~~~powershell
+.\runtime\local-bin\EplanApiLauncher.exe inspect project.elk inspect.json
+.\runtime\local-bin\EplanApiLauncher.exe audit project.elk native-audit.json
+.\runtime\local-bin\EplanApiLauncher.exe probe-panel project.elk panel.json
+.\runtime\local-bin\EplanApiLauncher.exe export-pdf project.elk export.pdf
+python scripts/qa_pdf_visual.py export.pdf --output visual.json --overrides project-standard-overrides.json
+~~~
+
+启动器前置选项 `--platform-bin`、`--variant-bin`、`--version` 可指定当前工程对应版本，也识别 `EPLAN_PLATFORM_BIN`、`EPLAN_VARIANT_BIN` 和 `EPLAN_VERSION`。自定义工具可通过前置 `--worker` 和 `--worker-type` 加载。其公共静态入口为 `int Run(string platformBin, string variantBin, string[] arguments)`。自带命令以已安装版本和许可为基础。审计报告 exit 2 表示发现需要处理的项目项，exit 1 表示运行失败。
+
+[PDF 视觉门禁](../scripts/qa_pdf_visual.py) 从[默认制图规则](../rules/default-drawing-rules.json)读取阈值，可用 `--overrides` 覆盖 `drawingFrame.innerBoxMm` 和 `qa.visual` 等字段。内框位置从纸张左上角按毫米测量并填实测 `x`、`y`、`width`、`height`。标题栏在内框内时可填写 `contentInsetsMm` 的实际退距。缺少内框配置时，脚本尝试从 PDF 矢量图框判断，必要时用纸幅作计算参考并在报告标出。
+
+用 `--dense-pages 4,7-9` 指定密集回路页，用 `--schematic-pages 2-10` 限定核查页范围，页号使用从 1 开始的 PDF 页序。需要显式指定安装板页时用 `--panel-pages`，需要留渲染图时用 `--render-dir`。报告包含裁切、重叠、安装板线宽、边距和中心偏差、草稿措辞及内部 `GoTo` 跳转。默认 `jumpMode` 为 `widget`，项目允许普通内部链接时可改用 `widget-or-link`。独立印刷样张可用 `--no-jump-check`，交互版按项目范围验收跳转。
+
+### EPLAN 2027 Data Portal 注册
+
+在授权的 EPLAN 2027 中国区登录实例中，使用 EPLAN 的脚本运行命令执行初始化 JSON 中 `registerScript` 指向的本地脚本，默认位于 `runtime/local-bin/RegisterDataPortalBridge.cs`。该版本已绑定本地部署目录。直接运行仓库中的[注册脚本源码](../runtime/dataportal-bridge/download/RegisterDataPortalBridge.cs)时，在启动 EPLAN 前把进程环境变量 `EPLAN_ENGINEERING_RUNTIME_BIN` 设为本地部署目录的绝对路径。
+
+~~~powershell
+python runtime/dataportal-bridge/pipeline/run_excel_to_library.py --status
+python runtime/dataportal-bridge/pipeline/run_excel_to_library.py --workbook intake.xlsx --database approved-library.alk
+~~~
+
+默认预检工作簿、匹配并下载部件、生成库合并计划。确认目标、下载回执、精确变体、备份及恢复路径后，在实际授权写入时传 `--apply`。管线的受管目录默认位于目标库旁，按项目配置可用 `--managed-dir` 覆盖。
+
 ## 配置发现与覆盖
 
 从 [环境配置示例](../config/eplan-skill.config.example.json) 开始。需要跨项目复用的安装位置可放在用户配置，部件库和选型约定宜留在各项目。预检和门户查号一次选择一份 JSON，按以下顺序找文件。
@@ -27,7 +68,7 @@ python "$skillRoot/scripts/inspect_intake.py" --workbook engineering-intake.xlsx
 
 ## 安装、备份与更新
 
-1. 为每个代理确认实际使用的技能根目录。将经过评审的源仓克隆或复制到该目录下的 `eplan-engineering` 子目录。子目录根应有 `SKILL.md`、`scripts`、`references`、`config` 和 `templates`。
+1. 为每个代理确认实际使用的技能根目录。将经过评审的源仓克隆或复制到该目录下的 `eplan-engineering` 子目录。子目录根应有 `SKILL.md`、`setup.ps1`、`scripts`、`references`、`rules`、`runtime`、`config` 和 `templates`。
 2. 更新已有副本前，记录当前版本，把整个旧目录备份到代理技能搜索目录之外，并核对切换前的两边差异。项目配置保持在项目或用户配置目录中。对从 Git 克隆且工作树干净的副本，可以用 `git pull --ff-only` 更新。
 3. 比较已安装 `SKILL.md` 与目标版本，核对被引用的文件齐全。旧的四个拆分版 EPLAN 技能若仍被 Claude 或其他代理发现，在核对备份与新版可用后按平台方式停用旧项，以避免同时匹配两套规则。
 
