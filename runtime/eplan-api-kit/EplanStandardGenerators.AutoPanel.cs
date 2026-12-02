@@ -37,14 +37,28 @@ namespace EplanEngineering.Runtime
             var zones = new List<IDictionary<string, object>>();
             var used = new HashSet<string>(StringComparer.Ordinal);
             var rails = Table(spec, "rails").ToArray();
-            if (rails.GroupBy(rail => Required(rail, "id"), StringComparer.Ordinal).Any(group => group.Count() != 1))
+            var railIds = new HashSet<string>(rails.Select(rail => Required(rail, "id")), StringComparer.Ordinal);
+            if (railIds.Count != rails.Length)
                 throw new ArgumentException("Give each automatic panel rail a unique ID.");
-            var ducts = Table(spec, "wireDucts").ToDictionary(row => Required(row, "afterRailId"), StringComparer.Ordinal);
-            if (ducts.Keys.Any(id => rails.All(rail => Required(rail, "id") != id)))
-                throw new ArgumentException("Each wire duct must follow an existing rail.");
-            var railShapes = new List<Tuple<PointD, PointD, string>>();
+            var beforeDucts = new Dictionary<string, IDictionary<string, object>>(StringComparer.Ordinal);
+            var afterDucts = new Dictionary<string, IDictionary<string, object>>(StringComparer.Ordinal);
+            foreach (var duct in Table(spec, "wireDucts"))
+            {
+                string before = Name(duct, "beforeRailId"), after = Name(duct, "afterRailId");
+                if ((before.Length != 0) == (after.Length != 0) || !railIds.Contains(before + after))
+                    throw new ArgumentException("Each wire duct needs exactly one known beforeRailId or afterRailId.");
+                (before.Length != 0 ? beforeDucts : afterDucts).Add(before + after, duct);
+            }
+            var dinRails = PanelRailOptions(spec, "dinRails", railIds);
+            var zoneLabels = PanelRailOptions(spec, "zoneLabels", railIds);
+            var ductShapes = new List<Tuple<PointD, PointD, string>>();
+            var railShapes = new List<Tuple<PointD, PointD>>();
+            var railLines = new List<Tuple<PointD, double>>();
+            var labels = new List<Tuple<PointD, string>>();
             var terminalShapes = new List<Tuple<PointD, PointD>>();
+            var pending = new List<IDictionary<string, object>>();
             double top = height - Math.Max(gap, 2 * area.Grid);
+            int physicalRows = 0;
             foreach (var rail in rails)
             {
                 string railId = Required(rail, "id");
@@ -54,70 +68,77 @@ namespace EplanEngineering.Runtime
                 var reserves = Table(rail, "reserves").ToDictionary(row => Required(row, "afterDeviceId"), StringComparer.Ordinal);
                 if (reserves.Keys.Any(id => !ids.Contains(id)))
                     throw new ArgumentException("An expansion reserve must follow a device on its own rail: " + railId + ".");
-
                 var dimensions = ids.ToDictionary(id => id, id => new PointD(
                     PanelDimension(devices[id], Device(drawing, id), "width"),
                     PanelDimension(devices[id], Device(drawing, id), "height")), StringComparer.Ordinal);
-                if (dimensions.Values.Any(size => size.X <= 0 || size.Y <= 0))
-                    throw new ArgumentException("Supply measured dimensions for every physical article on " + railId + ".");
-                double railHeight = dimensions.Values.Max(size => size.Y);
-                double y = Math.Floor((top - railHeight / 2) / area.Grid) * area.Grid;
-                if (y - railHeight / 2 < gap)
-                    throw new ArgumentException("Automatic rail layout exceeds the measured plate height. Split the equipment across plates.");
-                double next = gap;
-                var railSlots = new List<Tuple<string, double, double>>();
-                foreach (string id in ids)
-                {
-                    double x = next;
-                    var row = new Dictionary<string, object>(devices[id], StringComparer.Ordinal) { { "x", x }, { "y", y } };
-                    placed.Add(row);
-                    next = x + dimensions[id].X;
-                    railSlots.Add(Tuple.Create(Name(row, "terminalStrip"), x, next));
-                    IDictionary<string, object> reserve;
-                    if (reserves.TryGetValue(id, out reserve))
-                    {
-                        double zoneWidth = Positive(reserve, "widthMm");
-                        double zoneX = next + gap;
-                        zones.Add(new Dictionary<string, object> {
-                            { "deviceId", id }, { "x", zoneX }, { "y", y - railHeight / 2 },
-                            { "width", zoneWidth }, { "height", railHeight }, { "label", Name(reserve, "label") }
-                        });
-                        next = zoneX + zoneWidth;
-                    }
-                    if (next > width - gap + .001)
-                        throw new ArgumentException("Devices and reserves exceed the measured width on rail " + railId + ". Split the rail.");
-                    next += gap;
-                }
-                double firstX = railSlots.First().Item2;
-                double lastX = next - gap;
-                if (Boolean(rail, "drawRails", Boolean(spec, "drawRails", false)))
-                {
-                    double railDepth = Has(rail, "railHeightMm") ? Positive(rail, "railHeightMm") : 35;
-                    if (y - railDepth / 2 < 0 || y + railDepth / 2 > height)
-                        throw new ArgumentException("DIN rail exceeds the plate: " + railId + ".");
-                    railShapes.Add(Tuple.Create(new PointD(firstX, y - railDepth / 2),
-                        new PointD(lastX, y + railDepth / 2), ""));
-                }
-                foreach (var strip in railSlots.Where(slot => slot.Item1.Length != 0).GroupBy(slot => slot.Item1))
-                {
-                    var first = strip.First();
-                    var last = strip.Last();
-                    if (railSlots.Skip(railSlots.IndexOf(first)).Take(railSlots.IndexOf(last) - railSlots.IndexOf(first) + 1)
-                        .Any(slot => slot.Item1 != strip.Key))
-                        throw new ArgumentException("Terminal strip must occupy one contiguous rail group: " + strip.Key + ".");
-                    terminalShapes.Add(Tuple.Create(new PointD(first.Item2, y - railHeight / 2), new PointD(last.Item3, y + railHeight / 2)));
-                }
-                top = y - railHeight / 2 - rowGap;
+                if (dimensions.Values.Any(size => !(size.X > 0 && size.Y > 0) ||
+                    Double.IsInfinity(size.X) || Double.IsInfinity(size.Y)))
+                    throw new ArgumentException("Supply measured dimensions for every device on " + railId + ".");
+                var stripIds = ids.Select(id => Name(devices[id], "terminalStrip")).ToArray();
+                var widths = ids.Select(id => dimensions[id].X +
+                    (reserves.ContainsKey(id) ? gap + Positive(reserves[id], "widthMm") : 0)).ToArray();
+                IDictionary<string, object> zone;
+                string caption = zoneLabels.TryGetValue(railId, out zone) ? Required(zone, "label") : "";
+                double inset = caption.Length == 0 ? gap : gap + (caption.Length + 2) * 1.8 * scale;
+                var fitted = FitPanelRows(stripIds, widths, width - gap - inset, gap);
                 IDictionary<string, object> duct;
-                if (ducts.TryGetValue(railId, out duct))
+                if (beforeDucts.TryGetValue(railId, out duct))
+                    top = PlacePanelDuct(ductShapes, duct, top, width, gap, scale) - gap;
+                double rowBottom = top;
+                for (int rowIndex = 0; rowIndex < fitted.Length; rowIndex++)
                 {
-                    double ductHeight = Positive(duct, "heightMm");
-                    double ductTop = y - railHeight / 2 - Math.Max(gap, alternateLegendSide ? 4 * scale : 0);
-                    if (ductTop - ductHeight < 0)
-                        throw new ArgumentException("Wire duct exceeds the plate below rail " + railId + ".");
-                    railShapes.Add(Tuple.Create(new PointD(gap, ductTop - ductHeight),
-                        new PointD(width - gap, ductTop), Name(duct, "label")));
-                    top = Math.Min(top, ductTop - ductHeight - gap);
+                    int[] indexes = fitted[rowIndex];
+                    double rowHeight = indexes.Max(index => dimensions[ids[index]].Y);
+                    double y = Math.Floor((top - rowHeight / 2) / area.Grid) * area.Grid;
+                    if (y - rowHeight / 2 < gap)
+                        throw new ArgumentException("Automatic rail layout exceeds the measured plate height. Split the equipment across plates.");
+                    if (rowIndex == 0 && caption.Length != 0)
+                        labels.Add(Tuple.Create(new PointD(gap, y + .9 * scale), caption));
+                    double next = inset;
+                    var railSlots = new List<Tuple<string, double, double>>();
+                    foreach (int index in indexes)
+                    {
+                        string id = ids[index];
+                        double x = next;
+                        var row = new Dictionary<string, object>(devices[id], StringComparer.Ordinal) { { "x", x }, { "y", y } };
+                        bool pendingArticle = IsPendingArticle(row, Device(drawing, id));
+                        if (pendingArticle) pending.Add(row);
+                        else placed.Add(row);
+                        railSlots.Add(Tuple.Create(stripIds[index], x, x + dimensions[id].X));
+                        IDictionary<string, object> reserve;
+                        if (reserves.TryGetValue(id, out reserve))
+                        {
+                            var fittedZone = new Dictionary<string, object> {
+                                { "x", x + dimensions[id].X + gap }, { "y", y - rowHeight / 2 },
+                                { "width", Positive(reserve, "widthMm") }, { "height", rowHeight }, { "label", Name(reserve, "label") }
+                            };
+                            if (!pendingArticle) fittedZone["deviceId"] = id;
+                            zones.Add(fittedZone);
+                        }
+                        next += widths[index] + gap;
+                    }
+
+                    double lastX = next - gap;
+                    if (Boolean(rail, "drawRails", Boolean(spec, "drawRails", false)))
+                    {
+                        double depth = Has(rail, "railHeightMm") ? Positive(rail, "railHeightMm") : 35;
+                        if (y - depth / 2 < 0 || y + depth / 2 > height)
+                            throw new ArgumentException("DIN rail exceeds the plate: " + railId + ".");
+                        railShapes.Add(Tuple.Create(new PointD(inset, y - depth / 2), new PointD(lastX, y + depth / 2)));
+                    }
+                    if (dinRails.ContainsKey(railId))
+                        railLines.Add(Tuple.Create(new PointD(inset, y), lastX - inset));
+                    foreach (var strip in railSlots.Where(slot => slot.Item1.Length != 0).GroupBy(slot => slot.Item1))
+                        terminalShapes.Add(Tuple.Create(new PointD(strip.First().Item2, y - rowHeight / 2),
+                            new PointD(strip.Last().Item3, y + rowHeight / 2)));
+                    rowBottom = y - rowHeight / 2;
+                    top = rowBottom - rowGap;
+                    physicalRows++;
+                }
+                if (afterDucts.TryGetValue(railId, out duct))
+                {
+                    double ductTop = rowBottom - Math.Max(gap, alternateLegendSide ? 4 * scale : 0);
+                    top = Math.Min(top, PlacePanelDuct(ductShapes, duct, ductTop, width, gap, scale) - gap);
                 }
             }
             if (used.Count != devices.Count)
@@ -127,7 +148,10 @@ namespace EplanEngineering.Runtime
             resolved["y"] = originY;
             resolved["placements"] = placed.ToArray();
             resolved["expansionZones"] = zones.ToArray();
-            if (legendWidth != 0)
+            bool deferredLegend = legendWidth != 0 && placed.Count == 0 && pending.Count != 0;
+            if (deferredLegend)
+                resolved.Remove("embeddedForm");
+            else if (legendWidth != 0)
             {
                 resolved["legendX"] = (originX + width + legendGap) / scale;
                 resolved["legendY"] = (originY + height) / scale;
@@ -135,26 +159,102 @@ namespace EplanEngineering.Runtime
             drawing.Spec.Value = resolved;
             try { Panel(drawing, cache, true); }
             finally { drawing.Spec.Value = spec; }
+
+            Func<PointD, PointD> absolute = point => new PointD(originX + point.X, originY + point.Y);
             if (cabinetMargin > 0)
-                DrawPanelFeature(drawing, new PointD(originX - cabinetMargin, originY - cabinetMargin),
-                    new PointD(originX + width + cabinetMargin, originY + height + cabinetMargin));
-            foreach (var shape in railShapes)
+                DrawPanelFeature(drawing, absolute(new PointD(-cabinetMargin, -cabinetMargin)),
+                    absolute(new PointD(width + cabinetMargin, height + cabinetMargin)));
+            foreach (var shape in railShapes.Concat(terminalShapes))
+                DrawPanelFeature(drawing, absolute(shape.Item1), absolute(shape.Item2));
+            foreach (var shape in ductShapes)
+                EplanSchematicDsl.AddWireDuct(drawing.Page, absolute(shape.Item1), absolute(shape.Item2), shape.Item3, scale);
+            foreach (var line in railLines)
+                EplanSchematicDsl.AddDinRail(drawing.Page, absolute(line.Item1), line.Item2);
+            foreach (var label in labels)
+                EplanSchematicDsl.AddZoneLabel(drawing.Page, label.Item2, absolute(label.Item1), 1.6 * scale);
+            foreach (var row in pending)
             {
-                PointD corner = new PointD(originX + shape.Item1.X, originY + shape.Item1.Y);
-                DrawPanelFeature(drawing, corner, new PointD(originX + shape.Item2.X, originY + shape.Item2.Y));
-                if (shape.Item3.Length != 0)
-                    Label(drawing.Page, shape.Item3, new PointD(corner.X + scale, corner.Y + scale), scale);
+                string id = Required(row, "deviceId");
+                var device = Device(drawing, id);
+                double x = Number(row, "x"), y = Number(row, "y");
+                double halfHeight = PanelDimension(row, device, "height") / 2;
+                var first = absolute(new PointD(x, y - halfHeight));
+                var last = absolute(new PointD(x + PanelDimension(row, device, "width"), y + halfHeight));
+                var placeholder = new Function();
+                placeholder.Create(drawing.Page, Variant(drawing, "SPECIAL", "PANP", 0), first, last);
+                placeholder.Name = drawing.Tag(Required(device, "tag", "deviceTag"));
+                placeholder.IsMainFunction = false;
+                placeholder.Properties.FUNC_TEXT = EplanSchematicDsl.Localized(EplanSchematicDsl.PendingArticleText);
+                DrawPanelFeature(drawing, first, last);
+                double pendingHeight = Math.Min(1.6 * scale, Math.Min(halfHeight / 2, (last.X - first.X) / 6));
+                EplanSchematicDsl.AddZoneLabel(drawing.Page, EplanSchematicDsl.PendingArticleText,
+                    new PointD(first.X + pendingHeight / 2, last.Y - pendingHeight / 2), pendingHeight);
             }
-            foreach (var strip in terminalShapes)
-                DrawPanelFeature(drawing, new PointD(originX + strip.Item1.X, originY + strip.Item1.Y),
-                    new PointD(originX + strip.Item2.X, originY + strip.Item2.Y));
             foreach (var placement in drawing.Page.AllFirstLevelPlacements)
                 foreach (var point in placement.GetBoundingBox())
                     area.RequireInside(point);
             drawing.LayoutEvidence = new { mode = "auto", frame = area.Frame, grid = area.Grid,
-                rails = rails.Length, placed = placed.Count, expansionReserves = zones.Count,
-                wireDucts = ducts.Count, terminalStrips = terminalShapes.Count,
+                rails = rails.Length, physicalRows, placed = placed.Count + pending.Count, expansionReserves = zones.Count,
+                wireDucts = ductShapes.Count, dinRails = railLines.Count, zoneLabels = labels.Count, terminalStrips = terminalShapes.Count,
+                pendingArticles = pending.Select(row => Required(row, "deviceId")).ToArray(), deferredLegend,
                 deviceGapMm = gap, cabinetMarginMm = cabinetMargin };
+        }
+
+        private static Dictionary<string, IDictionary<string, object>> PanelRailOptions(IDictionary<string, object> spec,
+            string field, HashSet<string> knownRails)
+        {
+            var options = Table(spec, field).ToDictionary(row => Required(row, "railId"), StringComparer.Ordinal);
+            if (options.Keys.Any(id => !knownRails.Contains(id)))
+                throw new ArgumentException("Each " + field + " entry needs a known railId.");
+            return options;
+        }
+
+        private static double PlacePanelDuct(List<Tuple<PointD, PointD, string>> shapes,
+            IDictionary<string, object> duct, double top, double width, double gap, double scale)
+        {
+            double height = Has(duct, "heightMm") ? Positive(duct, "heightMm") : 60;
+            double bottom = top - height;
+            if (bottom < 0 || height < 2 * scale)
+                throw new ArgumentException("The wire duct and its label must fit the measured plate.");
+            string label = Name(duct, "label");
+            shapes.Add(Tuple.Create(new PointD(gap, bottom), new PointD(width - gap, top),
+                label.Length == 0 && Near(height, 60) ? "40×60" : label));
+            return bottom;
+        }
+
+        private static int[][] FitPanelRows(string[] terminalStrips, double[] widths, double available, double gap)
+        {
+            var result = new List<int[]>();
+            var row = new List<int>();
+            var seenStrips = new HashSet<string>(StringComparer.Ordinal);
+            double used = 0;
+            for (int start = 0; start < widths.Length;)
+            {
+                int end = start + 1;
+                string strip = terminalStrips[start];
+                if (strip.Length != 0)
+                {
+                    if (!seenStrips.Add(strip))
+                        throw new ArgumentException("Terminal strip must occupy one contiguous rail group: " + strip + ".");
+                    while (end < widths.Length && terminalStrips[end] == strip) end++;
+                }
+                double block = 0;
+                for (int index = start; index < end; index++)
+                    block += widths[index] + (index == start ? 0 : gap);
+                if (block > available + .001)
+                    throw new ArgumentException("A device, reserve or terminal group exceeds the available rail width.");
+                if (row.Count != 0 && used + gap + block > available + .001)
+                {
+                    result.Add(row.ToArray());
+                    row.Clear();
+                    used = 0;
+                }
+                used += (row.Count == 0 ? 0 : gap) + block;
+                row.AddRange(Enumerable.Range(start, end - start));
+                start = end;
+            }
+            if (row.Count != 0) result.Add(row.ToArray());
+            return result.ToArray();
         }
 
         private static double NonnegativePanelValue(IDictionary<string, object> spec, string key, double fallback)

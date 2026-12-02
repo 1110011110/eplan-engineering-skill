@@ -154,17 +154,22 @@ namespace EplanEngineering.Runtime
             public int Variant;
             public string Label;
             public MacroPort[] Ports;
+            public string Style, Category;
+            public int Poles, PortCount;
         }
 
-        private static int Create2dMacro(ProjectManager manager, string seed, string specification, string output,
-            string report, string version)
+        private static void CheckMacroPaths(string specification, string output, string report)
         {
             if (!String.Equals(Path.GetExtension(specification), ".json", StringComparison.OrdinalIgnoreCase) ||
                 !String.Equals(Path.GetExtension(output), ".ema", StringComparison.OrdinalIgnoreCase) ||
                 String.Equals(specification, report, StringComparison.OrdinalIgnoreCase))
                 throw new ArgumentException("Supply a macro specification .json, an output .ema and a separate report .json.");
             EnsureOutputOutsideDatabase(output);
-            var geometry = ReadMacroGeometry(specification);
+        }
+
+        private static int Create2dMacro(ProjectManager manager, string seed, string output,
+            string report, string version, MacroGeometry geometry)
+        {
             string scratch = Path.Combine(Path.GetTempPath(), "eplan-macro-" + Guid.NewGuid().ToString("N"));
             string stage = Path.Combine(Path.GetDirectoryName(output), ".eplan-macro-" + Guid.NewGuid().ToString("N"));
             EnsureOutputOutsideDatabase(Path.Combine(scratch, "macro.elk"));
@@ -210,7 +215,7 @@ namespace EplanEngineering.Runtime
                     passed = true, representationType = 6, variant = geometry.Variant, normalizedGraphics = normalized,
                     nativePlacements = count, widthMm = geometry.Width, heightMm = geometry.Height,
                     nativeWidthMm = nativeSize.X, nativeHeightMm = nativeSize.Y,
-                    ports = geometry.Ports.Length, sourceProjectCleared = true, macroBoxes = 0, nativeReopenPassed = true,
+                    ports = geometry.Ports.Length, style = geometry.Style, category = geometry.Category, sourceProjectCleared = true, macroBoxes = 0, nativeReopenPassed = true,
                     macro = Path.GetFileName(output)
                 });
                 Console.WriteLine(report);
@@ -223,11 +228,17 @@ namespace EplanEngineering.Runtime
             }
         }
 
-        private static MacroGeometry ReadMacroGeometry(string path)
+        private static MacroGeometry ReadMacroGeometry(string path, string style, string category)
         {
             var source = new JavaScriptSerializer().DeserializeObject(File.ReadAllText(path, Encoding.UTF8)) as IDictionary<string, object>;
             if (source == null || (source.ContainsKey("schemaVersion") && !Object.Equals(source["schemaVersion"], 1)))
                 throw new InvalidDataException("Supply a macro specification JSON object with schemaVersion 1.");
+            category = MacroOption(source, "category", category);
+            style = MacroOption(source, "style", style) ?? (category == null ? "box" : "detailed");
+            if (style != "box" && style != "detailed")
+                throw new ArgumentException("Macro style must be box or detailed.");
+            if (category != null && !new[] { "breaker", "psu", "plc", "switch", "servo", "vfd", "relay", "terminal" }.Contains(category))
+                throw new ArgumentException("Unknown detailed macro category.");
             var dimensions = MarkerValue(source, "dimensionsMm") as IDictionary<string, object>;
             object width = MarkerValue(source, "widthMm") ?? (dimensions == null ? null : MarkerValue(dimensions, "width"));
             object height = MarkerValue(source, "heightMm") ?? (dimensions == null ? null : MarkerValue(dimensions, "height"));
@@ -235,7 +246,10 @@ namespace EplanEngineering.Runtime
             {
                 Width = GeometryNumber(width, "widthMm"), Height = GeometryNumber(height, "heightMm"),
                 Label = (MarkerValue(source, "label") ?? MarkerValue(source, "orderNumber")) as string,
-                Ports = new MacroPort[0]
+                Ports = new MacroPort[0],
+                Style = style, Category = category,
+                Poles = MacroCount(source, "poles", 3, 1, 3),
+                PortCount = MacroCount(source, "portCount", category == "switch" ? 8 : 1, 1, 24)
             };
             object variant = MarkerValue(source, "variant");
             if (variant != null && (!(variant is int) || (int)variant < 0 || (int)variant > 15))
@@ -273,6 +287,25 @@ namespace EplanEngineering.Runtime
             return geometry;
         }
 
+        private static string MacroOption(IDictionary<string, object> source, string key, string option)
+        {
+            object value = option ?? MarkerValue(source, key);
+            if (value == null) return null;
+            var text = value as string;
+            if (String.IsNullOrWhiteSpace(text))
+                throw new InvalidDataException(key + " must be a non-empty string.");
+            return text.Trim().ToLowerInvariant();
+        }
+
+        private static int MacroCount(IDictionary<string, object> source, string key, int fallback, int min, int max)
+        {
+            var value = MarkerValue(source, key);
+            if (value == null) return fallback;
+            if (!(value is int) || (int)value < min || (int)value > max)
+                throw new InvalidDataException(key + " is outside the supported integer range.");
+            return (int)value;
+        }
+
         private static void ValidateMacroLabel(string label)
         {
             if (label != null && (label.Any(Char.IsControl) || Regex.IsMatch(label, @"(?:[A-Za-z]:[\\/]|\\\\)")))
@@ -284,6 +317,8 @@ namespace EplanEngineering.Runtime
             var result = new List<EplanApiToolkit.DxfEntity>();
             AddMacroOutline(result, 0, 0, geometry.Width, geometry.Height);
             AddMacroLabel(result, geometry.Label, 0, geometry.Height, geometry.Width, geometry.Height / 5);
+            if (geometry.Style == "detailed")
+                AddMacroDetails(geometry, result);
             foreach (var port in geometry.Ports)
             {
                 if (port.Kind == "indicator")
@@ -301,6 +336,102 @@ namespace EplanEngineering.Runtime
                 AddMacroLabel(result, port.Label, port.X, port.Y + port.Height, port.Width, port.Height);
             }
             return result;
+        }
+
+        private static void AddMacroDetails(MacroGeometry geometry, List<EplanApiToolkit.DxfEntity> entities)
+        {
+            // Interior features use fractions of the supplied physical envelope, without scaling the outline.
+            double w = geometry.Width, h = geometry.Height;
+            Action<double, double, double, double> box = (x, y, width, height) =>
+                AddMacroOutline(entities, x * w, y * h, width * w, height * h);
+            Action<double, double, double, double> line = (x, y, toX, toY) =>
+                entities.Add(new EplanApiToolkit.DxfEntity {
+                    Type = "LINE", Points = new[] { new PointD(x * w, y * h), new PointD(toX * w, toY * h) },
+                    LineWidth = .18, ColorId = 7
+                });
+            Action<double, double, double> hole = (x, y, size) =>
+                entities.Add(new EplanApiToolkit.DxfEntity {
+                    Type = "CIRCLE", Points = new[] { new PointD(x * w, y * h) },
+                    Radius = size * Math.Min(w, h), LineWidth = .18, ColorId = 7
+                });
+            switch (geometry.Category)
+            {
+                case "breaker":
+                    double pitch = 1.0 / geometry.Poles;
+                    for (int pole = 0; pole < geometry.Poles; pole++)
+                    {
+                        double center = (pole + .5) * pitch;
+                        if (pole != 0) line(pole * pitch, .04, pole * pitch, .83);
+                        hole(center, .12, pitch * .12);
+                        hole(center, .75, pitch * .12);
+                        box(center - pitch * .22, .32, pitch * .44, .22);
+                        box(center - pitch * .14, .43, pitch * .28, .08);
+                    }
+                    break;
+                case "psu":
+                    box(.07, .08, .86, .18);
+                    for (int i = 0; i < 6; i++) hole(.16 + i * .136, .17, .035);
+                    for (int i = 0; i < 7; i++) line(.13, .35 + i * .067, .87, .35 + i * .067);
+                    break;
+                case "plc":
+                    box(.08, .64, .84, .16);
+                    box(.08, .10, .84, .17);
+                    for (int i = 0; i < 4; i++) hole(.16 + i * .15, .56, .024);
+                    AddMacroPortGrid(box, geometry.PortCount, .50, .31, .40, .18);
+                    break;
+                case "switch":
+                    AddMacroPortGrid(box, geometry.PortCount, .08, .15, .84, .58);
+                    break;
+                case "servo":
+                case "vfd":
+                    for (int i = 0; i < 7; i++) line(.12, .35 + i * .065, .54, .35 + i * .065);
+                    box(.07, .08, .86, .17);
+                    if (geometry.Category == "servo")
+                    {
+                        hole(.74, .52, .11);
+                        hole(.74, .52, .075);
+                        hole(.74, .52, .018);
+                    }
+                    else
+                    {
+                        box(.62, .58, .25, .15);
+                        hole(.68, .48, .026);
+                        hole(.81, .48, .026);
+                    }
+                    break;
+                case "relay":
+                    box(.07, .07, .86, .22);
+                    box(.19, .29, .62, .48);
+                    box(.38, .55, .24, .13);
+                    for (int i = 0; i < 3; i++) hole(.26 + i * .24, .17, .045);
+                    break;
+                case "terminal":
+                    box(.16, .08, .68, .71);
+                    hole(.5, .21, .13);
+                    hole(.5, .66, .13);
+                    line(.22, .43, .78, .43);
+                    break;
+                default:
+                    box(.08, .10, .84, .18);
+                    box(.12, .36, .76, .40);
+                    hole(.16, .19, .04);
+                    hole(.84, .19, .04);
+                    break;
+            }
+        }
+
+        private static void AddMacroPortGrid(Action<double, double, double, double> box, int count,
+            double left, double bottom, double width, double height)
+        {
+            int columns = Math.Min(6, count);
+            int rows = (count + columns - 1) / columns;
+            double dx = width / columns, dy = height / rows;
+            for (int index = 0; index < count; index++)
+            {
+                double x = left + index % columns * dx, y = bottom + (rows - 1 - index / columns) * dy;
+                box(x + .09 * dx, y + .15 * dy, .82 * dx, .69 * dy);
+                box(x + .32 * dx, y + .63 * dy, .36 * dx, .21 * dy);
+            }
         }
 
         private static void AddMacroOutline(List<EplanApiToolkit.DxfEntity> result, double x, double y, double width, double height)

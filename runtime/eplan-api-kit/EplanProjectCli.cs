@@ -22,6 +22,8 @@ namespace EplanEngineering.Runtime
             if (arguments.Length < 3)
                 throw new ArgumentException("Supply a command, input and output. Run the launcher with --help.");
             string command = arguments[0];
+            if (command == "run-builder")
+                return RunBuilder(platformBin, variantBin, arguments);
             if (!new[] { "inspect", "audit", "probe-panel", "export-pdf", "verify-all", "create-seed",
                 "verify-panel-form", "generate-pages", "build-reports", "render-dxf", "create-2d-macro",
                 "probe-geometry" }.Contains(command))
@@ -40,6 +42,7 @@ namespace EplanEngineering.Runtime
                 case "build-reports": permitted = new[] { "--forms", "--export-pdf", "--scheme", "--backup-zw1",
                     "--base-zw9", "--verify-restore", "--verify-base", "--allow-incomplete", "--plan" }; break;
                 case "render-dxf": permitted = new[] { "--scale", "--offset", "--create-page", "--no-backup" }; break;
+                case "create-2d-macro": permitted = new[] { "--style", "--category" }; break;
                 case "probe-geometry": permitted = new[] { "--page", "--library", "--symbol", "--variant" }; break;
                 default: permitted = new string[0]; break;
             }
@@ -82,6 +85,13 @@ namespace EplanEngineering.Runtime
                     throw new InvalidOperationException("Supply a direct EPLAN seed project directory.");
             }
 
+            MacroGeometry macroGeometry = null;
+            if (command == "create-2d-macro")
+            {
+                string specification = Path.GetFullPath(arguments[2]), macro = Path.GetFullPath(arguments[3]);
+                CheckMacroPaths(specification, macro, output);
+                macroGeometry = ReadMacroGeometry(specification, Option(options, "--style"), Option(options, "--category"));
+            }
             var application = new EplApplication { EplanBinFolder = variantBin, QuietMode = EplApplication.QuietModes.ShowNoDialogs };
             application.Init("Basic", false, false);
             try
@@ -99,7 +109,7 @@ namespace EplanEngineering.Runtime
                     if (command == "render-dxf")
                         return RenderDxf(manager, input, arguments[2], Path.GetFullPath(arguments[3]), output, options, version);
                     if (command == "create-2d-macro")
-                        return Create2dMacro(manager, input, Path.GetFullPath(arguments[2]), Path.GetFullPath(arguments[3]), output, version);
+                        return Create2dMacro(manager, input, Path.GetFullPath(arguments[3]), output, version, macroGeometry);
                     if (command == "probe-geometry")
                         return ProbeGeometry(manager, input, output, options, version);
                     var project = manager.OpenProject(input, ProjectManager.OpenMode.ReadOnly, false);
