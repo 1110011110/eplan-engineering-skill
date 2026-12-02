@@ -113,7 +113,7 @@ def formula(value):
     return isinstance(value, str) and value.startswith("=")
 
 
-def read_workbook(path, selected_sheets):
+def read_workbook(path, selected_sheets, *, include_cable_specs=False):
     openpyxl = require_openpyxl()
     try:
         workbook = openpyxl.load_workbook(path, read_only=True, data_only=False, keep_links=False)
@@ -155,6 +155,10 @@ def read_workbook(path, selected_sheets):
                     "cell": f"{openpyxl.utils.get_column_letter(offsets[columns[1]] + 1)}{number}",
                     "manufacturer": "", "modelStatus": "", "rawModel": model, "requestedModel": model,
                 }
+                if include_cable_specs and name == "电缆网络":
+                    for key, column in (("length", "实际路径长度 m"), ("wireCount", "总芯数")):
+                        index = offsets.get(column)
+                        item[key] = cell_text(cells[index]) if index is not None else ""
                 issue = None
                 if not object_id or object_id.upper().startswith("EX_") or formula(raw_id):
                     issue = "invalid_formal_id"

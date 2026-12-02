@@ -16,6 +16,8 @@ python scripts/inspect_intake.py --workbook intake-filled.xlsx --output intake-c
 
 [模板生成脚本](../scripts/generate_intake_template.py)要求新的 `.xlsx` 输出路径。`--no-examples` 清空业务输入区，默认规则和参考订货号仍可用。业务区第 5 行为提示，第 6 行为表头，第 7 行起录入。A 列 `记录状态*`，B 列为本表稳定业务 ID，表头 `*` 表示基础必填。示例和停用记录保留作参考，正式交接只纳入状态为 `正式` 的行。转正示例要替换 `EX_` ID 及其引用。
 
+`inspect_intake.py --check-refs` 核对 12 张业务表的正式引用、逗号分隔的多 ID、电源父回路环和同站或同 CPU 的 PLC 地址占用。`crossReferenceIssues` 标出表、实际行号、字段、值、目标表和原因。`--strict` 可组合使用，深查报告的汇总为 `crossReferencePassed`。[输入表预检脚本](../scripts/inspect_intake.py)
+
 全表 15 张，按 `开始填写` → 12 张业务表 → `资料检查` → `默认规则` 排列。生成模板预置第 7–106 行的自动检查与筛选。继续追加记录时，扩展筛选和行内检查公式覆盖范围，实测首行、最后一行与新增行。汇总公式扫描整个状态列，正式行缺检查结果时计为待处理。读取旧表要区分样式、自动公式与已填记录。
 
 [只读预检脚本](../scripts/inspect_intake.py)读取公式原文和实际行，不保存工作簿。报告包括原文件前后 SHA256、每张表第 6 行表头快照、记录状态统计、母版键解析来源，以及可定位到页名、行号和字段的错误或告警。它检查重复或缺失必填表头、正式 ID 的唯一性与示例前缀、状态、部件来源三表的型号、器件品牌和混合附件。`--strict` 另要求 12 张业务表齐全，并且 `formalSourceRows` 大于 0。该计数只统计器件、箱柜和电缆网络的正式行。
@@ -76,6 +78,8 @@ python scripts/inspect_intake.py --workbook intake-filled.xlsx --output intake-c
 - 核对各设备的接线服务箱与实际安装地点、保护接地、0 V 共接/隔离、电缆和电气间隙。与原厂手册和批准的安全设计交叉核对回路、端口和安全功能。表格通过检查后仍需按原生工程验收流程核实。
 
 ## 采购复核与线缆同步
+
+导出原生 `inspect.json` 后，用 `diff_bom_procurement.py --inspect inspect.json --workbook intake.xlsx` 核对正式记录。脚本展开母版订货号引用，按原生主功能和部件数量核算，按经确认的主电缆 ID 比对型号、长度和芯数。`--catalog` 提供精确订货号映射，`--fail-on-diff` 让差异在自动流程中返回退出码 2。[工程与采购对账脚本](../scripts/diff_bom_procurement.py)
 
 补购前逐项核对既有采购清单、在途数量和可用备件，扣减可复用库存。用户确认的备用量按批准的数量保留。采购 Excel 中嵌入的产品截图要单独提取、读取显示的型号和参数，并与文字行、厂家资料逐项核对。对不上时保留证据并待确认。只读预检没有提取或验证嵌入图片。
 

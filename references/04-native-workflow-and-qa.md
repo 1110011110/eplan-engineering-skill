@@ -38,6 +38,18 @@ python scripts/inspect_intake.py --workbook "<项目输入.xlsx>" --strict
 
 原生束线变体、端口偏移、图例项号、宏清理、端子排进报表等实现细节见[API 实战手册](05-eplan-api-playbook.md)。
 
+### 五类标准页示范
+
+把示例规格复制到实验目录。使用零页、与正式工程隔离且已授权的工作副本，将 `project.frame` 设为实际安装的 A4 横向图框。在规格旁放置经核验的 `local-macros/xb008-schematic.ema`，使用精确 SCALANCE XB008 的 RT=1 F 变体。安装板按规格使用 RXG12BD、EM DT16 和 XB008 精确部件的 RT=6 A 变体，先检查本机派生宏、部件编号和绑定。例图中的接线按随附手册说明复核后再移植。[示例规格](../templates/project-spec.example.json)
+
+~~~powershell
+EplanApiLauncher.exe generate-pages working.elk demo-spec.json generation.json
+EplanApiLauncher.exe verify-all working.elk verification
+python scripts/qa_pdf_visual.py verification/project.pdf --overrides demo-visual.json --workers auto --output visual.json
+~~~
+
+`demo-visual.json` 基于示范图框实测的图形区。更换图框后按 PDF 左上角坐标重测内框。`generate-pages`、`verify-all` 和视觉检查各自返回 0 才可记录为通过。示例图的保护与安全逻辑仍需按实际设备和整机设计验证。[示范视觉配置](../templates/project-spec.example-visual.json)
+
 ## 原生回读门禁
 
 `verify-all <project.elk> <out-dir>` 在一次只读开工程后共享页和连接数据，生成 `inspect.json`、`audit.json`、`probe-panel.json`、`project.pdf` 和 `verify-all.json`。用 `--tasks` 选择子项，汇总保留任务耗时和退出码。用 `verify-panel-form <project.elk> <out.json>` 回读嵌入式表单、PAN/PANP 项号及说明列绑定。
@@ -72,6 +84,16 @@ python scripts/inspect_intake.py --workbook "<项目输入.xlsx>" --strict
 
 ### 全套发布
 
+在经授权的独占工作副本上运行 `build-reports`，更新连接并从工程模板生成报表。用 `--forms` 给出已安装的正式表单文件名。安装板缺原生嵌入式清单且具备适用模板时，宿主按实际安装板补生成。命令可同时导出全彩可点击 PDF、完整项目备份和基础项目。`--verify-restore` 需要 `--backup-zw1`，在临时目录恢复后核对页面和报表标识。
+
+~~~powershell
+EplanApiLauncher.exe build-reports working.elk release --forms F10_001.f10,F14_001.f14,F18_001.f18 --export-pdf --backup-zw1 --base-zw9 --verify-restore
+python scripts/package_release.py --release-dir release --output-zip release.zip --release-name v1.1.0
+python scripts/inspect_release.py --release-dir release --archive release.zip
+~~~
+
+打包器从独立快照生成 UTF-8 清单，排除 `.lck`、`.flk`、`.slk`、`.xlk`，拒绝不安全路径、链接、官方程序集和调试符号。归档采用固定条目时间和排序。相同内容、版本和清单日期生成相同的 ZIP，可用 `SOURCE_DATE_EPOCH` 在不同机器固定日期。打包自检通过后再独立核验。若源目录仍有活动锁，独立核验继续提示关闭工程。[打包脚本](../scripts/package_release.py) · [发布核验](../scripts/inspect_release.py)
+
 用 `Generate.Connections` 更新连接，按已嵌入工程或批准导入的正式表格和方案调用 `Reports.CreateReportsFromTemplates`。先生成非目录报表，再生成目录。删除或替换旧报表属于重建操作，仅对授权发布副本执行。下列 14 类为完整原生发布基线，实际页数由设计和报告范围决定。
 
 | 原生类型 | 结果 |
@@ -97,7 +119,7 @@ python scripts/inspect_intake.py --workbook "<项目输入.xlsx>" --strict
 python scripts/inspect_release.py --release-dir "<发布目录>" --manifest "<清单.json>" --archive "<发布.zip>"
 ```
 
-正式清单记录相对路径、大小及 SHA256，版本记录包含来源、日期、影响页和复核人。发布目录与 ZIP 均须通过活动锁 `*.lck` 检查。遇到锁时先由原生宿主正常关闭目标工程并复查归档状态。ZIP 排除私有路径、个人凭据和官方 DLL。证据写明运行版本和时间。EPLAN 2025.0.3 历史基线已验证原生自动报表与两类归档恢复，2027.0.3 布局、连接和 PDF 的实测也有独立证据。跨版本复制配置后仍需对本次构建实测。
+正式清单记录相对路径、大小及 SHA256，版本记录包含来源、日期、影响页和复核人。发布证据记录原生运行版本和时间，分享前检查私有路径、个人凭据和第三方商业程序集。跨版本复制配置后仍需对本次构建实测。
 
 ## 评估 asckye/eplan-mcp
 

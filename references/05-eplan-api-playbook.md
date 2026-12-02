@@ -52,6 +52,18 @@
 
 通用生成器按项目规格提取原生放置对象和可核实的直角路由，页面可重复按业务键编译。功率与端接缺口留在报告。复用 `ApplyLocationPrefixToVisibleNames`、`ValveCable`、`NormalizeWireLabelsAndColors`、`ArrangeContactImages` 和 `RenderDxfGeometry` 时传入实际页、部件、线色和坐标。`ReadDxfGeometry` 可从 ASCII DXF 的模型空间读取 LINE、CIRCLE、ARC、LWPOLYLINE 和 TEXT，`RenderDxfGeometry` 按调用方已验证的毫米比例与偏移放置。对于使用其他实体、外部参照或块定义的底图，先在 CAD 环境核对转换结果。[通用 API 源码](../runtime/eplan-api-kit)
 
+~~~powershell
+EplanApiLauncher.exe render-dxf working.elk '=DEMO+c01/805' door.dxf dxf-report.json --scale 1:10 --offset 12,8 --create-page
+EplanApiLauncher.exe create-2d-macro seed.elk macro-spec.json device.ema macro-report.json
+python scripts/normalize_2d_macro.py --check device.ema
+python scripts/normalize_2d_macro.py --fix input.ema --output clean.ema
+python scripts/normalize_2d_macro.py --from-template clean.ema --width 45 --height 100 --label XB008 --output resized.ema
+~~~
+
+`render-dxf` 的缩放和偏移作用于模型空间毫米坐标，默认为 1:1 与零偏移。新增页使用完整原生页名，写入前默认归档。已有验证回退点时可显式使用 `--no-backup`。生成后比较落图统计和真实几何。
+
+宏规格使用 `schemaVersion: 1`、`widthMm`、`heightMm`、`label` 和可选的 `variant`、`ports`。可直接使用公版目录单个结果的 `dimensionsMm` 和 `orderNumber`。端子、指示灯和 RJ45 的实际几何可用 `kind`、`x`、`y`、`width`、`height`、`label` 记录。原生输出在临时工程内绘制并按 RT=6 重开核对包围盒。离线工具清理笔型、项目来源、宏框和已失效的图像。派生输出应再核对真实安装与开孔尺寸，遇到尚未识别的图元类型会报告并停止派生。[宏质检及派生](../scripts/normalize_2d_macro.py)
+
 ### 2.1 24V 开关电源分配页（一页一电源、从上往下、正负极零交叉）
 
 - 每台独立开关电源独占 1 页（如 `c01/20` 为 24V 电源 1，`c01/21` 为 24V 电源 2），便于后续增减电源时只增删整页。

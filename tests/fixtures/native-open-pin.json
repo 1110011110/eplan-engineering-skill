@@ -1,0 +1,9 @@
+{
+  "page": "=DEMO+c09/20",
+  "placementId": "positive",
+  "properties": {
+    "variant": 2
+  },
+  "expectedExitCode": 2,
+  "expectedMessage": "Native readback did not resolve"
+}

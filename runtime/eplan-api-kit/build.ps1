@@ -43,7 +43,7 @@ $references = foreach ($name in @('Baseu', 'DataModelu', 'Systemu', 'HEServicesu
     "/reference:$dll"
 }
 $framework = Join-Path $env:windir 'Microsoft.NET\Framework64\v4.0.30319'
-$frameworkRefs = foreach ($name in @('mscorlib', 'System', 'System.Core', 'System.Web.Extensions')) {
+$frameworkRefs = foreach ($name in @('mscorlib', 'System', 'System.Core', 'System.Web.Extensions', 'System.Xml')) {
     "/reference:$(Join-Path $framework "$name.dll")"
 }
 $flags += @('/nostdlib+') + $frameworkRefs

@@ -1,0 +1,12 @@
+{
+  "drawingFrame": {
+    "paper": "A4",
+    "orientation": "landscape",
+    "innerBoxMm": {
+      "x": 30,
+      "y": 15,
+      "width": 247,
+      "height": 153
+    }
+  }
+}

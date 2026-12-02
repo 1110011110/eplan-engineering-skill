@@ -127,17 +127,26 @@ namespace EplanEngineering.Runtime
         public static int NormalizeWireLabelsAndColors(Project project, CableCoreMap cableCores,
             Func<Connection, string> colorForIndividualWire = null, Func<Cable, bool> isNetworkCable = null)
         {
+            return NormalizeWireLabelsAndColors(project, cableCores, null, colorForIndividualWire, isNetworkCable);
+        }
+
+        public static int NormalizeWireLabelsAndColors(Project project, CableCoreMap cableCores, Page scope,
+            Func<Connection, string> colorForIndividualWire, Func<Cable, bool> isNetworkCable)
+        {
             int updated = 0;
             var networkPoints = new Dictionary<Tuple<string, string>, PointD>();
             foreach (var connection in new DMObjectsFinder(project).GetConnections(null)
-                .Where(item => item.IsValid && !item.IsTemplate && item.RepresentationType.ToString() == "Circuit"))
+                .Where(item => item.IsValid && !item.IsTemplate && item.RepresentationType.ToString() == "Circuit" &&
+                    (scope == null || item.StartSymbolReference != null && item.EndSymbolReference != null &&
+                    scope.Equals(item.StartSymbolReference.Page) && scope.Equals(item.EndSymbolReference.Page))))
             {
                 string cableName = ReadOptional(() => connection.CableDefinitionLine.Name);
                 if (connection.KindOfWire.ToString() == "Cable" || cableName.Length != 0 ||
                     NativeCableFlag(connection))
                 {
                     if (cableName.Length > 0)
-                        foreach (var point in connection.ConnectionDefPoints.Where(item => item.Name == cableName))
+                        foreach (var point in connection.ConnectionDefPoints.Where(item =>
+                            item.Name == cableName && (scope == null || scope.Equals(item.Page))))
                         {
                             var key = Tuple.Create(cableName, point.Page.Name);
                             if (!networkPoints.ContainsKey(key))
@@ -153,7 +162,7 @@ namespace EplanEngineering.Runtime
                     connection.Properties.CONNECTION_WIRETYPE = "ZR-RV";
                     updated++;
                 }
-                foreach (var point in connection.ConnectionDefPoints)
+                foreach (var point in connection.ConnectionDefPoints.Where(item => scope == null || scope.Equals(item.Page)))
                 {
                     string label = ReadOptional(() => point.Properties.CDP_CON_DESIGNATION);
                     if (label.Length == 0)
@@ -176,7 +185,8 @@ namespace EplanEngineering.Runtime
                         else if (property.DisplayedProperty.AsInt == 31011)
                         {
                             var original = property.Location;
-                            property.IsDocked = false;
+                            property.LockObject();
+                            if (property.IsDocked) property.IsDocked = false;
                             property.Location = Math.Abs(original.Y) > Math.Abs(original.X)
                                 ? new PointD(0, original.Y < 0 ? -0.5 : 0.5)
                                 : new PointD(original.X < 0 ? -0.5 : 0.5, 0);
@@ -185,7 +195,8 @@ namespace EplanEngineering.Runtime
                 }
             }
 
-            foreach (var cable in project.Pages.Where(page => page.IsValid).SelectMany(page => page.Functions)
+            var pages = scope == null ? project.Pages : new[] { scope };
+            foreach (var cable in pages.Where(page => page.IsValid).SelectMany(page => page.Functions)
                 .OfType<Cable>().Where(item => item.IsMainFunction && item.IsPlaced))
             {
                 bool network = isNetworkCable != null ? isNetworkCable(cable) :
@@ -194,11 +205,13 @@ namespace EplanEngineering.Runtime
                 PointD point;
                 if (!network || !networkPoints.TryGetValue(Tuple.Create(cable.Name, cable.Page.Name), out point))
                     continue;
+                cable.SwitchLocalPropertyPlacements(true);
                 foreach (var label in cable.PropertyPlacements.Where(item => item.DisplayedProperty.AsInt == 20010 && item.IsVisible))
                 {
                     var origin = cable.Location;
                     var previous = label.Location;
-                    label.IsDocked = false;
+                    label.LockObject();
+                    if (label.IsDocked) label.IsDocked = false;
                     bool vertical = Math.Abs(Math.Sin(label.Rotation)) > 0.7;
                     label.Location = vertical
                         ? new PointD(point.X + 2.1 - origin.X, previous.Y)

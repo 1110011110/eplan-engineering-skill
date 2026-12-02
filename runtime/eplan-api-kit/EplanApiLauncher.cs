@@ -21,6 +21,9 @@ internal static class EplanApiLauncher
             Console.WriteLine("          verify-all PROJECT.elk OUT-DIR [--tasks inspect,audit,probe-panel,export-pdf] [--scheme NAME]");
             Console.WriteLine("          create-seed SOURCE.elk|SOURCE.zw1 OUT-DIR [--keep-pages PAGE,...] [--forms FILE.f18,...]");
             Console.WriteLine("          generate-pages WORKING.elk SPEC.json OUT.json [--pages PAGE,...] [--cabinet ID,...] [--no-backup] [--macro-cache CACHE.json]");
+            Console.WriteLine("          build-reports WORKING.elk OUT-DIR [--forms FILE,...] [--export-pdf] [--scheme NAME] [--backup-zw1] [--base-zw9] [--verify-restore]");
+            Console.WriteLine("          render-dxf WORKING.elk PAGE FILE.dxf OUT.json [--scale 1:10] [--offset X,Y] [--create-page] [--no-backup]");
+            Console.WriteLine("          create-2d-macro SEED.elk MACRO-SPEC.json OUT.ema OUT.json");
             Console.WriteLine("Custom workers expose public static int Run(string platformBin, string variantBin, string[] arguments).");
             return 0;
         }

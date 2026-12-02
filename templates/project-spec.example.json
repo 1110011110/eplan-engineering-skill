@@ -1,8 +1,13 @@
 {
   "schemaVersion": 1,
   "project": {
-    "name": "Standard pages demonstration",
-    "usage": "Use an isolated working project. Layout coordinates are illustrative. Confirm all native parts and RT=6 files before production."
+    "name": "Five standard pages, verified demonstration",
+    "usage": "Illustrative native circuit excerpts. Use an isolated EPLAN working project with approved article macros bound locally and verify the equipment design before installation.",
+    "assetCheck": {
+      "networkMacro": "Place the approved exact SCALANCE XB008 RT=1 variant F in local-macros/xb008-schematic.ema relative to the working specification.",
+      "panelMacros": "Validate exact articles and RT=6 variant A for RXG12BD, 6ES7288-2DT16-0AA0, and 6GK5008-0BA10-1AB2. No macro files are included.",
+      "layoutFrame": "Set project.frame to the approved A4 landscape frame in the isolated project. Measure its usable area before running visual QA."
+    }
   },
   "cabinets": [
     {
@@ -86,6 +91,46 @@
       "name": "Second interface relay",
       "cabinet": "c09",
       "variant": "1"
+    },
+    {
+      "id": "brake-supply",
+      "tag": "50PS1",
+      "partNumber": "MWP.NDR-120-24",
+      "name": "Independent brake supply",
+      "cabinet": "c09",
+      "variant": "1"
+    },
+    {
+      "id": "input-relay",
+      "tag": "150KA1",
+      "partNumber": "SE.RXG12BD",
+      "name": "Input test relay",
+      "cabinet": "c09",
+      "variant": "1"
+    },
+    {
+      "id": "output-relay",
+      "tag": "150KA2",
+      "partNumber": "SE.RXG12BD",
+      "name": "Output test relay",
+      "cabinet": "c09",
+      "variant": "1"
+    },
+    {
+      "id": "power-load",
+      "tag": "20KA1",
+      "partNumber": "SE.RXG12BD",
+      "name": "24 VDC relay coil",
+      "cabinet": "c09",
+      "variant": "1"
+    },
+    {
+      "id": "switch-supply",
+      "tag": "105PS1",
+      "partNumber": "MWP.NDR-120-24",
+      "name": "Network auxiliary supply",
+      "cabinet": "c09",
+      "variant": "1"
     }
   ],
   "powerPages": [
@@ -109,7 +154,7 @@
         {
           "id": "supply",
           "deviceId": "supply",
-          "x": 94,
+          "x": 124,
           "y": 146,
           "variant": 2,
           "library": "SPECIAL",
@@ -120,7 +165,7 @@
           "pinEvidence": "NDR-120-24 terminal assignment",
           "role": "main",
           "box": {
-            "x": 86,
+            "x": 116,
             "y": 146,
             "width": 100,
             "height": 32
@@ -129,7 +174,7 @@
         {
           "id": "out+",
           "deviceId": "supply",
-          "x": 178,
+          "x": 208,
           "y": 146,
           "variant": 2,
           "library": "SPECIAL",
@@ -138,25 +183,51 @@
             "+V"
           ],
           "pinEvidence": "NDR-120-24 terminal assignment",
-          "role": "auxiliary"
+          "role": "auxiliary",
+          "inheritDescription": false
         },
         {
           "id": "return",
-          "role": "terminal",
-          "tag": "20XT1",
-          "number": "1",
-          "x": 94,
-          "y": 88,
-          "variant": 0
+          "deviceId": "power-load",
+          "x": 124,
+          "y": 84,
+          "variant": 0,
+          "library": "SPECIAL",
+          "symbol": "DCP",
+          "pins": [
+            "A2"
+          ],
+          "pinEvidence": "RXG12BD coil terminal assignment",
+          "role": "main",
+          "box": {
+            "x": 116,
+            "y": 63,
+            "width": 100,
+            "height": 21
+          },
+          "partLabel": {
+            "x": 5,
+            "y": 9
+          },
+          "functionLabel": {
+            "x": 5,
+            "y": 14
+          }
         },
         {
           "id": "positive",
-          "role": "terminal",
-          "tag": "20XT2",
-          "number": "1",
-          "x": 178,
-          "y": 88,
-          "variant": 0
+          "deviceId": "power-load",
+          "x": 208,
+          "y": 84,
+          "variant": 0,
+          "library": "SPECIAL",
+          "symbol": "DCP",
+          "pins": [
+            "A1"
+          ],
+          "pinEvidence": "RXG12BD coil terminal assignment",
+          "role": "auxiliary",
+          "inheritDescription": false
         }
       ],
       "wireRoutes": [
@@ -165,8 +236,7 @@
             "id": "supply"
           },
           "to": {
-            "id": "return",
-            "pinIndex": 0
+            "id": "return"
           },
           "number": "0V0101"
         },
@@ -175,8 +245,7 @@
             "id": "out+"
           },
           "to": {
-            "id": "positive",
-            "pinIndex": 0
+            "id": "positive"
           },
           "number": "24V0101"
         }
@@ -196,22 +265,107 @@
         {
           "id": "switch",
           "deviceId": "switch",
-          "x": 47,
-          "y": 100,
-          "variant": 2,
+          "role": "main",
+          "representationType": 1,
+          "macroVariant": 5,
+          "x": 181,
+          "y": 185,
+          "macroPorts": [
+            {
+              "id": "xb-fe",
+              "pin": "1",
+              "symbol": "PLCCP",
+              "annotationOffset": {
+                "x": -4.25,
+                "y": -4.2
+              }
+            },
+            {
+              "id": "xb-minus",
+              "pin": "2",
+              "symbol": "PLCCP",
+              "annotationOffset": {
+                "x": -4.25,
+                "y": -4.2
+              }
+            },
+            {
+              "id": "xb-plus",
+              "pin": "3",
+              "symbol": "PLCCP",
+              "annotationOffset": {
+                "x": -4.25,
+                "y": -4.2
+              }
+            }
+          ],
+          "omitMacroText": [
+            "SCALANCE",
+            "XB008",
+            "L",
+            "M",
+            "+",
+            "PE"
+          ],
+          "schematicMacroPath": "local-macros/xb008-schematic.ema"
+        },
+        {
+          "id": "xb-ground",
+          "deviceId": "switch-supply",
+          "x": 217,
+          "y": 59,
+          "variant": 0,
           "library": "SPECIAL",
           "symbol": "DCP",
           "pins": [
-            "L+"
+            "FG"
           ],
-          "pinEvidence": "SCALANCE XB008 supply reference",
+          "pinEvidence": "Mean Well NDR-120-24 FG location. SCALANCE XB008 X80 pin 1.",
           "role": "main",
           "box": {
-            "x": 44,
-            "y": 98,
-            "width": 44,
-            "height": 44
+            "x": 210,
+            "y": 51,
+            "width": 48,
+            "height": 8
+          },
+          "partLabel": {
+            "x": 5,
+            "y": -3
+          },
+          "functionLabel": {
+            "x": 5,
+            "y": -6
           }
+        },
+        {
+          "id": "xb-return",
+          "deviceId": "switch-supply",
+          "x": 221,
+          "y": 59,
+          "variant": 0,
+          "library": "SPECIAL",
+          "symbol": "DCP",
+          "pins": [
+            "-V"
+          ],
+          "pinEvidence": "Mean Well NDR-120-24 output return. SCALANCE XB008 X80 pin 2.",
+          "role": "auxiliary",
+          "inheritDescription": false
+        },
+        {
+          "id": "xb-supply",
+          "deviceId": "switch-supply",
+          "x": 225,
+          "y": 59,
+          "variant": 0,
+          "library": "SPECIAL",
+          "symbol": "DCP",
+          "pins": [
+            "+V"
+          ],
+          "pinEvidence": "Mean Well NDR-120-24 positive output. SCALANCE XB008 X80 pin 3.",
+          "role": "auxiliary",
+          "inheritDescription": false
         }
       ],
       "links": [
@@ -220,23 +374,51 @@
           "sourcePort": "P1",
           "targetDeviceId": "controller",
           "targetPort": "X1 P1 R",
-          "sourceX": 88,
-          "sourceY": 118,
-          "sourceVariant": 3,
-          "targetX": 202,
-          "targetY": 118,
-          "targetVariant": 1,
+          "sourceX": 191,
+          "sourceY": 159,
+          "sourceVariant": 1,
+          "targetX": 115,
+          "targetY": 159,
+          "targetVariant": 3,
           "targetCard": {
-            "x": 202,
-            "y": 102,
-            "width": 42,
-            "height": 38
+            "x": 71,
+            "y": 143,
+            "width": 44,
+            "height": 32
           },
           "cableTag": "105W_SW1P1_PLC1X1P1R",
-          "cableType": "Industrial Ethernet",
+          "cableType": "Industrial Ethernet CAT 6A",
           "lengthMeters": 3,
           "core": "ETH",
-          "portEvidence": "Siemens SCALANCE XB008 and CPU 1515-2 PN manuals. Coordinates are for this drawing example."
+          "portEvidence": "Exact SCALANCE XB008 RT=1 variant F P1 overlay, SIMATIC CPU 1515-2 PN X1 P1 R, and Siemens 6XV1870-4BH30 3 m RJ45/RJ45 cord.",
+          "partNumber": "SIE.6XV1870-4BH30",
+          "wireCount": 8
+        }
+      ],
+      "wireRoutes": [
+        {
+          "from": {
+            "id": "xb-fe"
+          },
+          "to": {
+            "id": "xb-ground"
+          }
+        },
+        {
+          "from": {
+            "id": "xb-minus"
+          },
+          "to": {
+            "id": "xb-return"
+          }
+        },
+        {
+          "from": {
+            "id": "xb-plus"
+          },
+          "to": {
+            "id": "xb-supply"
+          }
         }
       ]
     }
@@ -257,7 +439,7 @@
         {
           "id": "drive",
           "deviceId": "drive",
-          "x": 108,
+          "x": 126,
           "y": 156,
           "variant": 2,
           "library": "SPECIAL",
@@ -268,17 +450,25 @@
           "pinEvidence": "SV660F B01 output terminal diagram",
           "role": "main",
           "box": {
-            "x": 103,
+            "x": 121,
             "y": 156,
             "width": 60,
             "height": 25
+          },
+          "partLabel": {
+            "x": 4,
+            "y": -8
+          },
+          "functionLabel": {
+            "x": 4,
+            "y": -13
           }
         },
         {
           "id": "motor",
           "deviceId": "motor",
-          "x": 108,
-          "y": 56,
+          "x": 126,
+          "y": 76,
           "variant": 0,
           "library": "SPECIAL",
           "symbol": "DCP",
@@ -288,16 +478,25 @@
           "pinEvidence": "MS1-R A03 table 5-1",
           "role": "main",
           "box": {
-            "x": 100,
-            "y": 32,
+            "x": 118,
+            "y": 52,
             "width": 67,
             "height": 24
-          }
+          },
+          "partLabel": {
+            "x": 4,
+            "y": -8
+          },
+          "functionLabel": {
+            "x": 4,
+            "y": -13
+          },
+          "inheritDescription": false
         },
         {
           "id": "d-V",
           "deviceId": "drive",
-          "x": 124,
+          "x": 142,
           "y": 156,
           "variant": 2,
           "library": "SPECIAL",
@@ -306,13 +505,14 @@
             "V"
           ],
           "pinEvidence": "SV660F B01 output terminal diagram",
-          "role": "auxiliary"
+          "role": "auxiliary",
+          "inheritDescription": false
         },
         {
           "id": "m-V",
           "deviceId": "motor",
-          "x": 124,
-          "y": 56,
+          "x": 142,
+          "y": 76,
           "variant": 0,
           "library": "SPECIAL",
           "symbol": "DCP",
@@ -320,12 +520,13 @@
             "3"
           ],
           "pinEvidence": "MS1-R A03 table 5-1",
-          "role": "auxiliary"
+          "role": "auxiliary",
+          "inheritDescription": false
         },
         {
           "id": "d-W",
           "deviceId": "drive",
-          "x": 140,
+          "x": 158,
           "y": 156,
           "variant": 2,
           "library": "SPECIAL",
@@ -334,13 +535,14 @@
             "W"
           ],
           "pinEvidence": "SV660F B01 output terminal diagram",
-          "role": "auxiliary"
+          "role": "auxiliary",
+          "inheritDescription": false
         },
         {
           "id": "m-W",
           "deviceId": "motor",
-          "x": 140,
-          "y": 56,
+          "x": 158,
+          "y": 76,
           "variant": 0,
           "library": "SPECIAL",
           "symbol": "DCP",
@@ -348,12 +550,13 @@
             "2"
           ],
           "pinEvidence": "MS1-R A03 table 5-1",
-          "role": "auxiliary"
+          "role": "auxiliary",
+          "inheritDescription": false
         },
         {
           "id": "d-PE",
           "deviceId": "drive",
-          "x": 156,
+          "x": 174,
           "y": 156,
           "variant": 2,
           "library": "SPECIAL",
@@ -362,13 +565,14 @@
             "PE"
           ],
           "pinEvidence": "SV660F B01 output terminal diagram",
-          "role": "auxiliary"
+          "role": "auxiliary",
+          "inheritDescription": false
         },
         {
           "id": "m-PE",
           "deviceId": "motor",
-          "x": 156,
-          "y": 56,
+          "x": 174,
+          "y": 76,
           "variant": 0,
           "library": "SPECIAL",
           "symbol": "DCP",
@@ -376,32 +580,46 @@
             "1"
           ],
           "pinEvidence": "MS1-R A03 table 5-1",
-          "role": "auxiliary"
+          "role": "auxiliary",
+          "inheritDescription": false
         },
         {
           "id": "brake",
           "deviceId": "brake",
-          "x": 68,
-          "y": 100,
+          "x": 86,
+          "y": 152,
           "variant": 2,
           "library": "SPECIAL",
           "symbol": "DCP",
           "pins": [
-            "A2"
+            "14"
           ],
-          "pinEvidence": "RXG12BD coil markings",
+          "pinEvidence": "Schneider RXG12BD data sheet, changeover pins 11/12/14, coil A1/A2.",
           "role": "main",
           "box": {
-            "x": 56,
-            "y": 100,
-            "width": 24,
-            "height": 18
+            "x": 79,
+            "y": 152,
+            "width": 22,
+            "height": 10
+          },
+          "partLabel": {
+            "x": 30,
+            "y": -8
+          },
+          "functionLabel": {
+            "x": 4,
+            "y": 8
+          },
+          "inheritDescription": false,
+          "pinLabel": {
+            "x": -6,
+            "y": -3
           }
         },
         {
           "id": "safe0",
           "deviceId": "safety",
-          "x": 214,
+          "x": 232,
           "y": 156,
           "variant": 2,
           "library": "SPECIAL",
@@ -412,16 +630,24 @@
           "pinEvidence": "PNOZ X2.8P rated safety output terminals",
           "role": "main",
           "box": {
-            "x": 209,
+            "x": 227,
             "y": 156,
             "width": 34,
             "height": 24
+          },
+          "partLabel": {
+            "x": 4,
+            "y": -8
+          },
+          "functionLabel": {
+            "x": 4,
+            "y": -13
           }
         },
         {
           "id": "sto0",
           "deviceId": "drive",
-          "x": 214,
+          "x": 232,
           "y": 86,
           "variant": 0,
           "library": "SPECIAL",
@@ -430,12 +656,13 @@
             "CN6:3"
           ],
           "pinEvidence": "SV660F B01 CN6",
-          "role": "auxiliary"
+          "role": "auxiliary",
+          "inheritDescription": false
         },
         {
           "id": "safe1",
           "deviceId": "safety",
-          "x": 238,
+          "x": 256,
           "y": 156,
           "variant": 2,
           "library": "SPECIAL",
@@ -444,12 +671,13 @@
             "34"
           ],
           "pinEvidence": "PNOZ X2.8P rated safety output terminals",
-          "role": "auxiliary"
+          "role": "auxiliary",
+          "inheritDescription": false
         },
         {
           "id": "sto1",
           "deviceId": "drive",
-          "x": 238,
+          "x": 256,
           "y": 86,
           "variant": 0,
           "library": "SPECIAL",
@@ -458,7 +686,100 @@
             "CN6:4"
           ],
           "pinEvidence": "SV660F B01 CN6",
-          "role": "auxiliary"
+          "role": "auxiliary",
+          "inheritDescription": false
+        },
+        {
+          "id": "brake-feed",
+          "x": 86,
+          "y": 174,
+          "variant": 2,
+          "library": "SPECIAL",
+          "symbol": "DCP",
+          "pins": [
+            "+V"
+          ],
+          "pinEvidence": "Mean Well NDR-120-24, terminal assignment.",
+          "role": "main",
+          "deviceId": "brake-supply",
+          "box": {
+            "x": 79,
+            "y": 174,
+            "width": 41,
+            "height": 8
+          },
+          "partLabel": {
+            "x": 4,
+            "y": 2
+          },
+          "functionLabel": {
+            "x": 4,
+            "y": 5
+          }
+        },
+        {
+          "id": "brake-return",
+          "x": 106,
+          "y": 156,
+          "variant": 2,
+          "library": "SPECIAL",
+          "symbol": "DCP",
+          "pins": [
+            "-V"
+          ],
+          "pinEvidence": "Mean Well NDR-120-24, terminal assignment.",
+          "role": "auxiliary",
+          "deviceId": "brake-supply",
+          "inheritDescription": false
+        },
+        {
+          "id": "brake-common",
+          "x": 86,
+          "y": 164,
+          "variant": 0,
+          "library": "SPECIAL",
+          "symbol": "DCP",
+          "pins": [
+            "11"
+          ],
+          "pinEvidence": "Schneider RXG12BD data sheet, changeover pins 11/12/14, coil A1/A2.",
+          "role": "auxiliary",
+          "deviceId": "brake",
+          "inheritDescription": false,
+          "pinLabel": {
+            "x": -6,
+            "y": 4
+          }
+        },
+        {
+          "id": "m-bk5",
+          "x": 86,
+          "y": 76,
+          "variant": 0,
+          "library": "SPECIAL",
+          "symbol": "DCP",
+          "pins": [
+            "5"
+          ],
+          "pinEvidence": "Inovance MS1-R PS00019892 A03 Table 5-1, page 152. Pins 5 brown and 6 blue, observe the encoder-specific orientation note on page 153.",
+          "role": "auxiliary",
+          "deviceId": "motor",
+          "inheritDescription": false
+        },
+        {
+          "id": "m-bk6",
+          "x": 106,
+          "y": 76,
+          "variant": 0,
+          "library": "SPECIAL",
+          "symbol": "DCP",
+          "pins": [
+            "6"
+          ],
+          "pinEvidence": "Inovance MS1-R PS00019892 A03 Table 5-1, page 152. Pins 5 brown and 6 blue, observe the encoder-specific orientation note on page 153.",
+          "role": "auxiliary",
+          "deviceId": "motor",
+          "inheritDescription": false
         }
       ],
       "stoChannels": [
@@ -494,11 +815,33 @@
           "wireCount": 6,
           "topY": 124,
           "bottomY": 84,
-          "trunkX": 132,
-          "pinEvidence": "MS1-R A03 table 5-1. U/V/W and PE shown as an example. Verify the two holding-brake cores before adding connections.",
+          "trunkX": 116,
+          "pinEvidence": "Inovance MS1-R PS00019892 A03 Table 5-1, page 152. Pins 5 brown and 6 blue, observe the encoder-specific orientation note on page 153. U/V/W/PE and both holding-brake conductors are modeled. Brown/blue wire identifiers do not assert brake polarity.",
           "strands": [
             {
-              "x": 108,
+              "x": 86,
+              "designation": "BK5",
+              "core": "5",
+              "from": {
+                "id": "brake"
+              },
+              "to": {
+                "id": "m-bk5"
+              }
+            },
+            {
+              "x": 106,
+              "designation": "BK6",
+              "core": "6",
+              "from": {
+                "id": "brake-return"
+              },
+              "to": {
+                "id": "m-bk6"
+              }
+            },
+            {
+              "x": 126,
               "designation": "U",
               "core": "U",
               "from": {
@@ -509,7 +852,7 @@
               }
             },
             {
-              "x": 124,
+              "x": 142,
               "designation": "V",
               "core": "V",
               "from": {
@@ -520,7 +863,7 @@
               }
             },
             {
-              "x": 140,
+              "x": 158,
               "designation": "W",
               "core": "W",
               "from": {
@@ -531,7 +874,7 @@
               }
             },
             {
-              "x": 156,
+              "x": 174,
               "designation": "PE",
               "core": "PE",
               "from": {
@@ -542,6 +885,16 @@
               }
             }
           ]
+        }
+      ],
+      "wireRoutes": [
+        {
+          "from": {
+            "id": "brake-feed"
+          },
+          "to": {
+            "id": "brake-common"
+          }
         }
       ]
     }
@@ -565,7 +918,9 @@
           "definitionGroup": 1,
           "definitionId": 2,
           "polarity": "PNP",
-          "pinEvidence": "SIMATIC S7-200 SMART V2.8 system manual. Confirm exact module common."
+          "pinEvidence": "SIMATIC S7-200 SMART V2.8 system manual. Confirm exact module common.",
+          "x": 148,
+          "y": 99
         },
         {
           "id": "do0",
@@ -576,7 +931,91 @@
           "definitionGroup": 1,
           "definitionId": 3,
           "polarity": "PNP",
-          "pinEvidence": "SIMATIC S7-200 SMART V2.8 system manual. Confirm exact module output group."
+          "pinEvidence": "SIMATIC S7-200 SMART V2.8 system manual. Confirm exact module output group.",
+          "x": 172,
+          "y": 125
+        }
+      ],
+      "left": 113,
+      "right": 211,
+      "bottom": 102,
+      "top": 122,
+      "placements": [
+        {
+          "id": "relay-in",
+          "x": 148,
+          "y": 73,
+          "variant": 0,
+          "library": "SPECIAL",
+          "symbol": "DCP",
+          "pins": [
+            "14"
+          ],
+          "pinEvidence": "Schneider RXG12BD data sheet, changeover pins 11/12/14, coil A1/A2.",
+          "role": "main",
+          "deviceId": "input-relay",
+          "box": {
+            "x": 138,
+            "y": 56,
+            "width": 27,
+            "height": 17
+          },
+          "partLabel": {
+            "x": 4,
+            "y": 8
+          },
+          "functionLabel": {
+            "x": 4,
+            "y": 13
+          }
+        },
+        {
+          "id": "relay-out",
+          "x": 172,
+          "y": 154,
+          "variant": 2,
+          "library": "SPECIAL",
+          "symbol": "DCP",
+          "pins": [
+            "A1"
+          ],
+          "pinEvidence": "Schneider RXG12BD data sheet, changeover pins 11/12/14, coil A1/A2.",
+          "role": "main",
+          "deviceId": "output-relay",
+          "box": {
+            "x": 163,
+            "y": 154,
+            "width": 29,
+            "height": 15
+          },
+          "partLabel": {
+            "x": 4,
+            "y": 8
+          },
+          "functionLabel": {
+            "x": 4,
+            "y": 13
+          }
+        }
+      ],
+      "wireRoutes": [
+        {
+          "from": {
+            "id": "relay-in"
+          },
+          "to": {
+            "id": "di0"
+          },
+          "number": "150-01"
+        },
+        {
+          "from": {
+            "id": "do0"
+          },
+          "to": {
+            "id": "relay-out"
+          },
+          "number": "150-02"
         }
       ]
     }
@@ -592,8 +1031,8 @@
       "widthMm": 700,
       "heightMm": 500,
       "scale": 4,
-      "x": 180,
-      "y": 125,
+      "x": 280,
+      "y": 204,
       "railSpaceAvailable": true,
       "placements": [
         {
@@ -601,34 +1040,38 @@
           "x": 70,
           "y": 200,
           "widthMm": 13,
-          "heightMm": 34.3
+          "heightMm": 34.3,
+          "macroFromArticle": true
         },
         {
           "deviceId": "relay2",
           "x": 105,
           "y": 200,
           "widthMm": 13,
-          "heightMm": 34.3
+          "heightMm": 34.3,
+          "macroFromArticle": true
         },
         {
           "deviceId": "module",
-          "x": 160,
+          "x": 235,
           "y": 350,
           "widthMm": 45,
-          "heightMm": 100
+          "heightMm": 100,
+          "macroFromArticle": true
         },
         {
           "deviceId": "switch",
           "x": 65,
           "y": 350,
           "widthMm": 45,
-          "heightMm": 100
+          "heightMm": 100,
+          "macroFromArticle": true
         }
       ],
       "expansionZones": [
         {
           "deviceId": "module",
-          "x": 230,
+          "x": 315,
           "y": 315,
           "width": 150,
           "height": 70

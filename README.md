@@ -1,5 +1,7 @@
 # EPLAN Engineering Skill
 
+[![GitHub Actions CI](https://github.com/SuperWater925/eplan-engineering-skill/actions/workflows/ci.yml/badge.svg)](https://github.com/SuperWater925/eplan-engineering-skill/actions/workflows/ci.yml) [![MIT License](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
+
 把工业自动化电气图从资料收集推进到原生 EPLAN 工程验收。仓库提供默认制图标准、R01 Excel 模板、Data Portal 精确查号工具、EPLAN 原生运行组件和 PDF 自动门禁。
 
 **English quick guide** · Use this skill to prepare project inputs, match public part numbers, and verify native EPLAN deliverables. See the [full English guide](README_EN.md).
@@ -50,6 +52,7 @@ python scripts/partscheck_match.py --model 6GK5008-0BA10-1AB2 --brand SIE --regi
 python scripts/partscheck_match.py --workbook intake.xlsx --output parts-plan.json --region cn --batch-partscheck --check-2d
 python scripts/partscheck_match.py --model NDR-120-24 --brand MW --check-2d --concurrency 6 --cache-file ../part-metadata.local.json --cache-ttl-hours 24
 python scripts/query_catalog.py --brand INO --category harness
+python scripts/inspect_intake.py --workbook intake.xlsx --check-refs --strict
 python scripts/compile_intake_to_spec.py --workbook intake.xlsx --output project-spec.json
 .\runtime\local-bin\EplanApiLauncher.exe create-seed approved-master.zw1 working --keep-pages '=DEMO+c01/1'
 .\runtime\local-bin\EplanApiLauncher.exe generate-pages working/approved-master.elk project-spec.json generation.json --macro-cache ../macro-offsets.local.json
@@ -59,15 +62,23 @@ python scripts/compile_intake_to_spec.py --workbook intake.xlsx --output project
 .\runtime\local-bin\EplanApiLauncher.exe probe-panel project.elk panel.json
 .\runtime\local-bin\EplanApiLauncher.exe export-pdf project.elk export.pdf
 python scripts/qa_pdf_visual.py export.pdf --workers auto --output visual.json
+.\runtime\local-bin\EplanApiLauncher.exe render-dxf working/approved-master.elk '=DEMO+c01/805' door.dxf dxf-report.json --scale 1:10 --create-page
+.\runtime\local-bin\EplanApiLauncher.exe create-2d-macro working/approved-master.elk macro-spec.json device.ema macro-report.json
+python scripts/normalize_2d_macro.py --check device.ema
+python scripts/diff_bom_procurement.py --inspect verification/inspect.json --workbook intake.xlsx --output procurement.json
+.\runtime\local-bin\EplanApiLauncher.exe build-reports working/approved-master.elk release --backup-zw1 --verify-restore --export-pdf
+python scripts/package_release.py --release-dir release --output-zip release.zip --release-name v1.1.0
 python scripts/inspect_release.py --release-dir release --manifest release/manifest.json --archive release.zip
 python scripts/privacy_audit.py --root .
 ~~~
 
-静态发布清单为 UTF-8 JSON，每个 `files` 项包含发布目录内的相对 `path`、整数 `bytes` 和 64 位十六进制 `sha256`。ZIP 应包含同名清单及其登记文件。发布核验还汇总 `logs/` 下提供的 JSON 质检记录和 XML 快照。脚本退出码 `0` 表示请求的检查通过，非 `0` 时查看控制台或 JSON 报告。
+`--check-refs` 深查正式记录的外键、回路环和同站 PLC 地址。原生回读与 R01 可以按订货号及主电缆逐项对账。交付打包自动生成 UTF-8 清单，排除活动锁并立即复核 ZIP。静态核验汇总文件的相对路径、大小、SHA256 以及 `logs/` 中的证据。脚本退出码 `0` 表示请求的检查通过。[交付流程](references/04-native-workflow-and-qa.md) · [贡献指南](CONTRIBUTING.md) · [版本记录](CHANGELOG.md)
 
 将示例中的母版路径、保留页和生成目标改为真实工程中的值。R01 编译保留待补项。建立工作副本后，用实物针脚和已批准样页补足规格中的路由、布局及符号。局部生成用 `--pages` 或 `--cabinet`，原生 PDF 可用 `export-pdf --pages` 局部导出。生成默认先归档，`--no-backup` 适用于已有明确回退基线的副本。性能参数与报告验收见相应指南。[工程规格示例](templates/project-spec.example.json) · [目录数据](catalog/verified-parts.json) · [原生工作流](references/04-native-workflow-and-qa.md)
 
 ## 自定义
+
+首次复现实机五类标准页时，先按示范准备隔离 A4 工程、本机部件宏和实测图框区域，再依次运行 `generate-pages`、`verify-all` 与 PDF 视觉门禁。[实机示范步骤](references/04-native-workflow-and-qa.md#五类标准页示范)
 
 - 将环境示例另存为项目根的 `.eplan-skill.local.json`。配置可指定 EPLAN 安装、产品变体、主数据语言目录、部件库、门户区域、品牌别名和企业 CA。相对 `projectRoot` 从配置文件所在目录解析。自动找到的用户配置和旧版技能配置若未指定 `projectRoot`，则使用当前工作目录。默认门户区域为中国区 `cn`，国际区用 `--region global`。[环境配置](config/eplan-skill.config.example.json)
 - 用户未指定项目标准时，助手在开工前告知采用默认规则，并按该规则执行。项目已有标准时，先说明覆盖项及回退项。将覆盖示例复制到项目，按实测图框、原生符号库、图层、安装板扩展区、项目四列嵌入式 `.f18` 和 PDF 方案填写。[制图标准覆盖](templates/project-standard-overrides.example.json)

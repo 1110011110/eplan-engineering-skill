@@ -44,14 +44,17 @@ description: "规划和验收 EPLAN 电气工程。适用于工业自动化 A4 �
 | 脚本 | 示例 |
 | --- | --- |
 | [生成工程输入表](scripts/generate_intake_template.py) | `python scripts/generate_intake_template.py --output intake.xlsx` |
-| [只读预检工程输入表](scripts/inspect_intake.py) | `python scripts/inspect_intake.py --workbook intake.xlsx --strict --output intake-report.json` |
+| [只读预检工程输入表](scripts/inspect_intake.py) | `python scripts/inspect_intake.py --workbook intake.xlsx --check-refs --strict --output intake-report.json` |
 | [编译 R01 工程规格](scripts/compile_intake_to_spec.py) | `python scripts/compile_intake_to_spec.py --workbook intake.xlsx --output project-spec.json` |
 | [查询公版器件数据](scripts/query_catalog.py) | `python scripts/query_catalog.py --order-number NDR-120-24 --brand MW` |
 | [公开精确查号](scripts/partscheck_match.py) | `python scripts/partscheck_match.py --model 6GK5008-0BA10-1AB2 --brand SIE --region global --check-2d` |
 | [本机环境预检](scripts/preflight_env.py) | `python scripts/preflight_env.py --eplan-version auto` |
 | [一键初始化](setup.ps1) | `.\setup.ps1 -DryRun` 或 `python scripts/bootstrap_runtime.py --dry-run` |
-| 原生工程命令 | `EplanApiLauncher.exe verify-all project.elk verify`。使用 `create-seed` 建工作副本，`generate-pages` 按规格出图，`verify-panel-form` 查原生嵌入式清单 |
+| 原生工程命令 | `EplanApiLauncher.exe verify-all project.elk verify`。用 `create-seed` 建工作副本，`generate-pages` 按规格出图，`verify-panel-form` 查原生嵌入式清单，`build-reports` 更新报表和归档 |
+| [DXF 与原生 2D 宏](references/05-eplan-api-playbook.md) | 原生命令 `render-dxf`、`create-2d-macro`。离线宏质检用 `python scripts/normalize_2d_macro.py --check device.ema` |
+| [工程与采购对账](scripts/diff_bom_procurement.py) | `python scripts/diff_bom_procurement.py --inspect verify/inspect.json --workbook intake.xlsx --fail-on-diff` |
 | [PDF 视觉门禁](scripts/qa_pdf_visual.py) | `python scripts/qa_pdf_visual.py export.pdf --workers auto --output visual.json` |
+| [生成交付包](scripts/package_release.py) | `python scripts/package_release.py --release-dir release --output-zip release.zip` |
 | [静态发布核验](scripts/inspect_release.py) | `python scripts/inspect_release.py --release-dir release --archive release.zip` |
 | [开源分享前检查](scripts/privacy_audit.py) | `python scripts/privacy_audit.py --root .` |
 

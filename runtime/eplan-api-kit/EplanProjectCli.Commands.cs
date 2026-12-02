@@ -27,7 +27,8 @@ namespace EplanEngineering.Runtime
                 string option = arguments[i];
                 if (!permitted.Contains(option) || options.ContainsKey(option))
                     throw new ArgumentException("Unknown or duplicate option: " + option);
-                if (option == "--no-backup")
+                if (option == "--no-backup" || option == "--export-pdf" || option == "--backup-zw1" ||
+                    option == "--base-zw9" || option == "--verify-restore" || option == "--create-page")
                     options.Add(option, "true");
                 else if (++i == arguments.Length || String.IsNullOrWhiteSpace(arguments[i]) ||
                     arguments[i].StartsWith("--", StringComparison.Ordinal))
@@ -330,11 +331,11 @@ namespace EplanEngineering.Runtime
             EnsureOutputOutsideDatabase(input);
             if ((File.GetAttributes(input) & FileAttributes.ReadOnly) != 0 ||
                 (File.GetAttributes(database) & FileAttributes.ReparsePoint) != 0)
-                throw new InvalidOperationException("Generation requires a direct, writable project pair.");
+                throw new InvalidOperationException("This command requires a direct, writable project pair.");
             string explicitMarker = Path.Combine(directory, "eplan-working-copy.json");
             string receipt = File.Exists(explicitMarker) ? explicitMarker : Path.Combine(directory, "seed-report.json");
             if (!File.Exists(receipt) || (File.GetAttributes(receipt) & FileAttributes.ReparsePoint) != 0)
-                throw new InvalidOperationException("Generation requires a seed report or an explicit working-copy marker.");
+                throw new InvalidOperationException("This command requires a seed report or an explicit working-copy marker.");
             var marker = serializer.DeserializeObject(File.ReadAllText(receipt, Encoding.UTF8)) as IDictionary<string, object>;
             if (marker == null || !Object.Equals(MarkerValue(marker, "schemaVersion"), 1))
                 throw new InvalidDataException("Unknown working-copy marker schema.");

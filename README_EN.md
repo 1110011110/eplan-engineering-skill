@@ -1,5 +1,7 @@
 # EPLAN Engineering Skill
 
+[![GitHub Actions CI](https://github.com/SuperWater925/eplan-engineering-skill/actions/workflows/ci.yml/badge.svg)](https://github.com/SuperWater925/eplan-engineering-skill/actions/workflows/ci.yml) [![MIT License](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
+
 An agent skill for industrial electrical engineering in EPLAN. It includes configurable A4 drawing defaults, project intake, exact Data Portal part matching, a native API utility kit, and PDF delivery checks.
 
 [中文说明](README.md)
@@ -51,6 +53,7 @@ python scripts/partscheck_match.py --model 6GK5008-0BA10-1AB2 --brand SIE --regi
 python scripts/partscheck_match.py --workbook intake.xlsx --output parts-plan.json --region cn --batch-partscheck --check-2d
 python scripts/partscheck_match.py --model NDR-120-24 --brand MW --check-2d --concurrency 6 --cache-file ../part-metadata.local.json --cache-ttl-hours 24
 python scripts/query_catalog.py --brand INO --category harness
+python scripts/inspect_intake.py --workbook intake.xlsx --check-refs --strict
 python scripts/compile_intake_to_spec.py --workbook intake.xlsx --output project-spec.json
 .\runtime\local-bin\EplanApiLauncher.exe create-seed approved-master.zw1 working --keep-pages '=DEMO+c01/1'
 .\runtime\local-bin\EplanApiLauncher.exe generate-pages working/approved-master.elk project-spec.json generation.json --macro-cache ../macro-offsets.local.json
@@ -60,15 +63,23 @@ python scripts/compile_intake_to_spec.py --workbook intake.xlsx --output project
 .\runtime\local-bin\EplanApiLauncher.exe probe-panel project.elk panel.json
 .\runtime\local-bin\EplanApiLauncher.exe export-pdf project.elk export.pdf
 python scripts/qa_pdf_visual.py export.pdf --workers auto --output visual.json
+.\runtime\local-bin\EplanApiLauncher.exe render-dxf working/approved-master.elk '=DEMO+c01/805' door.dxf dxf-report.json --scale 1:10 --create-page
+.\runtime\local-bin\EplanApiLauncher.exe create-2d-macro working/approved-master.elk macro-spec.json device.ema macro-report.json
+python scripts/normalize_2d_macro.py --check device.ema
+python scripts/diff_bom_procurement.py --inspect verification/inspect.json --workbook intake.xlsx --output procurement.json
+.\runtime\local-bin\EplanApiLauncher.exe build-reports working/approved-master.elk release --backup-zw1 --verify-restore --export-pdf
+python scripts/package_release.py --release-dir release --output-zip release.zip --release-name v1.1.0
 python scripts/inspect_release.py --release-dir release --manifest release/manifest.json --archive release.zip
 python scripts/privacy_audit.py --root .
 ~~~
 
-The release inspector expects a UTF-8 JSON object with a `files` array. Each entry records a release-relative `path`, integer `bytes`, and a 64-character hexadecimal `sha256`. The optional ZIP contains a manifest of the same name and the files listed in it. The inspector summarizes JSON QA records and XML snapshots under the release's `logs/` directory. A zero exit status means the requested checks passed. Reports explain failures.
+`--check-refs` checks formal records for foreign keys, power loops and duplicate PLC addresses within each station. Reconcile native inspection and the R01 workbook by exact order number and main cable. The packager writes the UTF-8 manifest, excludes activity locks and verifies the ZIP. Static inspection checks relative paths, sizes, SHA256 and evidence under `logs/`. Exit code `0` means the requested checks passed. [Delivery workflow](references/04-native-workflow-and-qa.md) · [Contributing](CONTRIBUTING.md) · [Changelog](CHANGELOG.md)
 
 Use your real master path and page names. Resolve review items in the compiled specification, then apply verified placements and endpoints on a working copy. Use `--pages` or `--cabinet` for scoped generation, and `export-pdf --pages` for a review of changed pages. Generation backs up the project by default. Use `--no-backup` when a separate recovery baseline is ready. [Example specification](templates/project-spec.example.json) · [Shared part catalog](catalog/verified-parts.json) · [Native workflow](references/04-native-workflow-and-qa.md)
 
 ## Customize for your project
+
+To reproduce the five-page EPLAN example, prepare the isolated A4 project, verify the required local article macros, and measure the drawing area of its frame. Run generation, native verification, and PDF verification in that order. [Example procedure](references/04-native-workflow-and-qa.md#五类标准页示范)
 
 Copy the environment example to `.eplan-skill.local.json` in your project root. Set any installation, product variant, master-data directories, database, portal region, brand aliases, or corporate CA file needed by your project. A relative `projectRoot` resolves from the configuration file. Automatically discovered user and legacy skill settings use the working directory when `projectRoot` is unset. CLI arguments take precedence over environment variables and file settings. The default portal region is China (`cn`). Use `--region global` for the international catalog. [Environment example](config/eplan-skill.config.example.json)
 

@@ -25,6 +25,8 @@ STATUSES = ("正式", "示例", "停用")
 MODEL_STATUSES = ("已确定", "引用母版", "待选型")
 REFERENCE_KEY = re.compile(r"[A-Z][A-Z0-9_]*_REF")
 ACCESSORY_HEADER = "配套附件型号/附件ID"
+REFERENCE_SEPARATOR = re.compile(r"[,，;；、\r\n]+")
+PLC_ADDRESS = re.compile(r"([IEQAM][BDW]?)(\d+)(?:\.(\d+))?")
 
 BUSINESS_HEADERS = {
     "设备工位": (
@@ -146,6 +148,165 @@ GENERIC_CABLE = re.compile(
     re.IGNORECASE,
 )
 
+# Fields containing a description, model, or a bare ID have no safe lexical test
+# for their free-text alternative. Treat only homogeneous bare ID lists as IDs.
+MIXED_REFERENCE = re.compile(r"[A-Za-z][A-Za-z0-9_.-]*[\d_-][A-Za-z0-9_.-]*")
+BREAKER_CURVE = re.compile(r"[BCD]\d{1,3}", re.IGNORECASE)
+NON_REFERENCES = {"", "-", "/", "无", "不适用", "N/A", "NA", "NONE"}
+ID_REFERENCES = {
+    "设备工位": {"机械总图附件ID": ("布局附件",)},
+    "箱柜": {"主归属设备ID*": ("设备工位",), "其他服务设备ID": ("设备工位",)},
+    "器件": {"功能归属设备ID*": ("设备工位",), "安装箱/接线服务箱*": ("箱柜",)},
+    "电源分支": {"父回路ID": ("电源分支",), "源箱号": ("箱柜",), "目标箱号*": ("箱柜",),
+               "供电电缆ID": ("电缆网络",)},
+    "PLC与模块": {"器件ID*": ("器件",), "所属站/控制器ID": ("器件",), "电源回路ID": ("电源分支",),
+                "厂家接线手册附件ID": ("布局附件",)},
+    "信号点位": {"现场器件ID": ("器件",), "接入站/CPU ID": ("器件",), "指定模块ID": ("器件",),
+               "硬接线安全器件ID": ("器件",), "供电/公共端回路ID": ("电源分支",),
+               "柜外电缆/线束ID": ("电缆网络",), "安全测试端/配对信号ID": ("信号点位", "电源分支"),
+               "信号转换/隔离器ID": ("器件",)},
+    "驱动电机": {"驱动/接触器ID*": ("器件",), "电机ID*": ("器件",), "供电回路ID*": ("电源分支",),
+               "驱动配套清单附件ID": ("布局附件",), "限位/原点信号ID": ("信号点位",)},
+    "气缸阀组": {"设备ID*": ("设备工位",), "阀/阀岛器件ID*": ("器件",),
+               "动点电磁阀信号ID": ("信号点位",), "原点电磁阀信号ID": ("信号点位",),
+               "动点到位开关信号ID": ("信号点位",), "原点到位开关信号ID": ("信号点位",)},
+    "安全功能": {"触发器件ID*": ("器件",), "安全控制器/继电器ID*": ("器件",),
+               "CH1信号ID*": ("信号点位",), "CH2信号ID*": ("信号点位",),
+               "受控轴/负载ID*": ("驱动电机", "器件"), "安全方案附件ID*": ("布局附件",)},
+    "电缆网络": {"起点对象ID*": ("器件", "箱柜"), "终点对象ID*": ("器件", "箱柜"),
+               "两端插接件/接口附件ID": ("器件", "布局附件")},
+    "特殊接口": {"电缆ID*": ("电缆网络",), "起点器件ID*": ("器件",), "终点器件ID*": ("器件",),
+               "信号/电源回路ID*": ("信号点位", "电源分支"), "针脚来源附件ID*": ("布局附件",)},
+    "布局附件": {"关联对象ID*": ("设备工位", "箱柜", "器件")},
+}
+REFERENCE_LITERALS = {
+    ("电源分支", "源箱号"): {"EXTERNAL"},
+    ("电源分支", "目标箱号*"): {"EXTERNAL"},
+    ("电缆网络", "起点对象ID*"): {"EXTERNAL"},
+    ("电缆网络", "终点对象ID*"): {"EXTERNAL"},
+    ("特殊接口", "起点器件ID*"): {"EXTERNAL"},
+    ("特殊接口", "终点器件ID*"): {"EXTERNAL"},
+    ("特殊接口", "信号/电源回路ID*"): {"PE", "N", "SH", "SHIELD", "NC", "N/C", "屏蔽", "外壳", "空脚"},
+    ("布局附件", "关联对象ID*"): {"PROJECT", "项目"},
+}
+MIXED_ID_REFERENCES = {
+    "电源分支": {"负载器件ID/用途*": ("器件", "布局附件"), "保护器件ID/规格": ("器件",)},
+    "驱动电机": {"安全功能ID/停机关系": ("安全功能",)},
+    "安全功能": {"安全输出/双STO连接": ("信号点位", "器件"),
+               "反馈监控/EDM信号": ("信号点位",)},
+}
+
+
+def split_references(value: str) -> list[str]:
+    return [token for part in REFERENCE_SEPARATOR.split(value) if (token := part.strip())]
+
+
+def canonical_plc_address(value: str) -> str:
+    address = re.sub(r"\s+", "", value.upper()).lstrip("%")
+    match = PLC_ADDRESS.fullmatch(address)
+    if not match:
+        return address
+    bank, offset, bit = match.groups()
+    # E/A are Siemens German aliases for the I/Q address spaces.
+    bank = {"E": "I", "A": "Q"}.get(bank[0], bank[0]) + bank[1:]
+    return bank + (offset.lstrip("0") or "0") + ("." + (bit.lstrip("0") or "0") if bit is not None else "")
+
+
+def _cross_references(records, existing_sheets):
+    """Check references only against formal rows, with exact ID matching."""
+    ids = {
+        sheet: Counter(fields.get(headers[1]) for _, fields in records.get(sheet, ())
+                       if fields.get(headers[1]) and not fields[headers[1]].startswith("="))
+        for sheet, headers in BUSINESS_HEADERS.items()
+    }
+    findings = []
+
+    def add(sheet, row, field, value, targets, reason):
+        findings.append({"sheet": sheet, "row": row, "field": field, "value": value,
+                         "targetSheet": " / ".join(targets), "reason": reason})
+
+    def validate(sheet, row, field, tokens, targets, *, required=False):
+        if not tokens and required:
+            add(sheet, row, field, "", targets, "required_reference_missing")
+        for token in dict.fromkeys(tokens):
+            if token.upper() in REFERENCE_LITERALS.get((sheet, field), ()):
+                continue
+            matches = [ids[target][token] for target in targets if token in ids[target]]
+            if not matches:
+                reason = ("target_sheet_missing" if all(target not in existing_sheets for target in targets)
+                          else "reference_not_in_formal_records")
+                add(sheet, row, field, token, targets, reason)
+            elif any(count > 1 for count in matches):
+                add(sheet, row, field, token, targets, "duplicate_target_id")
+
+    for sheet in BUSINESS:
+        for row, fields in records.get(sheet, ()):
+            for field, targets in ID_REFERENCES[sheet].items():
+                if field in fields:
+                    tokens = [token for token in split_references(fields[field])
+                              if token.upper() not in NON_REFERENCES]
+                    validate(sheet, row, field, tokens, targets, required=field.endswith("*"))
+            for field, targets in MIXED_ID_REFERENCES.get(sheet, {}).items():
+                tokens = [token for token in split_references(fields.get(field, ""))
+                          if token.upper() not in NON_REFERENCES]
+                if tokens and all(any(token in ids[target] for target in targets) or
+                                  (MIXED_REFERENCE.fullmatch(token) and
+                                   not (field == "保护器件ID/规格" and BREAKER_CURVE.fullmatch(token)))
+                                  for token in tokens):
+                    validate(sheet, row, field, tokens, targets)
+
+    power = {}
+    for row, fields in records.get("电源分支", ()):
+        ident = fields.get("回路ID*", "")
+        parents = split_references(fields.get("父回路ID", ""))
+        if len(parents) > 1:
+            add("电源分支", row, "父回路ID", fields["父回路ID"], ("电源分支",), "multiple_parent_circuits")
+        if ids["电源分支"][ident] == 1 and len(parents) == 1:
+            power[ident] = (row, parents[0])
+    done = set()
+    for start in power:
+        chain = {}
+        node = start
+        while node in power and node not in done and node not in chain:
+            chain[node] = len(chain)
+            node = power[node][1]
+        if node in chain:
+            for child in list(chain)[chain[node]:]:
+                row, parent = power[child]
+                add("电源分支", row, "父回路ID", parent, ("电源分支",), "parent_circuit_cycle")
+        done.update(chain)
+
+    controllers = {fields["器件ID*"]: fields.get("所属站/控制器ID", "")
+                   for _, fields in records.get("PLC与模块", ())
+                   if ids["PLC与模块"][fields.get("器件ID*")] == 1}
+
+    def address_scope(ident):
+        visited = set()
+        while ident and ident not in visited:
+            visited.add(ident)
+            parent = controllers.get(ident, "")
+            if not parent:
+                return ident if ids["器件"][ident] == 1 else None
+            ident = parent
+        return None
+
+    addresses = {}
+    for row, fields in records.get("信号点位", ()):
+        value = fields.get("指定PLC地址", "")
+        if not value or value.upper() in NON_REFERENCES:
+            continue
+        station = fields.get("接入站/CPU ID", "")
+        module = fields.get("指定模块ID", "")
+        scope = address_scope(station or module)
+        if scope is None:
+            add("信号点位", row, "指定PLC地址", value, ("器件",), "plc_address_scope_unknown")
+            continue
+        addresses.setdefault((scope, canonical_plc_address(value)), []).append((row, value))
+    for entries in addresses.values():
+        if len(entries) > 1:
+            for row, value in entries:
+                add("信号点位", row, "指定PLC地址", value, ("信号点位",), "duplicate_plc_address")
+    return findings
 
 def require_openpyxl():
     """Load the optional dependency after CLI argument parsing."""
@@ -260,7 +421,7 @@ def _inspect_source_row(
         add_issue(issues, sheet, row, model_header, "model_requires_exact_order_number_review", "warning")
 
 
-def _inspect_sheet(sheet, openpyxl, aliases: dict, report: dict) -> None:
+def _inspect_sheet(sheet, openpyxl, aliases: dict, report: dict, formal_records=None) -> None:
     issues = report["issues"]
     rows = iter(sheet.iter_rows(min_row=HEADER_ROW, values_only=True))
     heads = [cell_text(value) for value in next(rows, ())]
@@ -304,6 +465,8 @@ def _inspect_sheet(sheet, openpyxl, aliases: dict, report: dict) -> None:
             continue
         if status != "正式":
             continue
+        if formal_records is not None:
+            formal_records.setdefault(sheet.title, []).append((row, fields))
 
         ident = fields.get(id_header, "")
         if not ident or ident.startswith("="):
@@ -320,8 +483,8 @@ def _inspect_sheet(sheet, openpyxl, aliases: dict, report: dict) -> None:
     entry["recordStates"] = dict(states)
 
 
-def inspect(path: Path, *, strict: bool = False) -> dict:
-    """Return read-only intake diagnostics and any strict-mode failures."""
+def inspect(path: Path, *, strict: bool = False, check_refs: bool = False) -> dict:
+    """Return read-only intake diagnostics and optional cross-reference findings."""
     path = Path(path).resolve(strict=True)
     if path.suffix.lower() != ".xlsx":
         raise ValueError("The intake workbook must be an .xlsx file.")
@@ -340,11 +503,15 @@ def inspect(path: Path, *, strict: bool = False) -> dict:
     }
     book = openpyxl.load_workbook(path, read_only=True, data_only=False, keep_links=False)
     try:
+        formal_records = {} if check_refs else None
         aliases = read_aliases(book, report["issues"])
         report["aliases"] = [{"key": key, **value} for key, value in aliases.items()]
         report["missingBusinessSheets"] = [name for name in BUSINESS if name not in book.sheetnames]
         for sheet in book:
-            _inspect_sheet(sheet, openpyxl, aliases, report)
+            _inspect_sheet(sheet, openpyxl, aliases, report, formal_records)
+        if check_refs:
+            report["crossReferenceIssues"] = _cross_references(formal_records, set(book.sheetnames))
+            report["crossReferencePassed"] = not report["crossReferenceIssues"]
     finally:
         book.close()
 
@@ -366,9 +533,13 @@ def inspect(path: Path, *, strict: bool = False) -> dict:
         if not report["formalSourceRows"]:
             add_issue(report["issues"], "", None, "formalSourceRows", "no_formal_source_rows")
     report["passed"] = report["strictIntakePassed"] if strict else report["basicIntakePassed"]
+    if check_refs:
+        report["passed"] = report["passed"] and report["crossReferencePassed"]
     report["limitations"] = [
         "The basic check permits missing business sheets. The strict check requires all business sheets and a formal source row.",
-        "No complete cross-sheet, electrical, safety, attachment, or portal verification is performed.",
+        ("Cross-reference checks use formal rows and explicit IDs. Electrical design, safety, attachment contents, "
+         "and portal availability require separate verification." if check_refs else
+         "No complete cross-sheet, electrical, safety, attachment, or portal verification is performed."),
     ]
     return report
 
@@ -379,6 +550,7 @@ def main() -> int:
     parser.add_argument("--workbook", type=Path, required=True, help="R01 .xlsx workbook to inspect")
     parser.add_argument("--output", type=Path, help="write the JSON report to this file instead of stdout")
     parser.add_argument("--strict", action="store_true", help="require all 12 business sheets and at least one formal source row")
+    parser.add_argument("--check-refs", action="store_true", help="validate formal cross-sheet references and station PLC addresses")
     args = parser.parse_args()
     try:
         if args.output:
@@ -386,7 +558,7 @@ def main() -> int:
                 raise ValueError("The report path must have a .json extension.")
             if args.output.exists() and args.output.samefile(args.workbook):
                 raise ValueError("The report path cannot refer to the input workbook.")
-        report = inspect(args.workbook, strict=args.strict)
+        report = inspect(args.workbook, strict=args.strict, check_refs=args.check_refs)
         payload = json.dumps(report, ensure_ascii=False, indent=2) + "\n"
         if args.output:
             args.output.write_text(payload, encoding="utf-8")

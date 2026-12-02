@@ -19,6 +19,8 @@ python scripts/bootstrap_runtime.py --rebuild
 
 需要 Python 3.10+。`-InstallPythonDeps` 安装缺少的 `openpyxl`、PyMuPDF。`-DryRun` 输出 JSON 计划并核查安装、依赖和准备条件。如需 `-WriteConfig`，先进入实际工程目录，再用初始化脚本的完整路径调用。使用 `-EplanVersion`、`-PlatformBin`、`-VariantBin` 或 `-Config` 指定自定义安装；Python 入口接受相应的连字符参数。
 
+也可用 `python -m pip install -r requirements.txt` 安装离线依赖。初始化 JSON 列出 `build-reports`、`render-dxf`、`create-2d-macro` 等当前命令。对账、R01 深查、宏静态质检、打包及其自检可在 Windows 或 Linux 运行，原生工程命令仍需要本机 EPLAN。[依赖清单](../requirements.txt) · [CI 配置](../.github/workflows/ci.yml)
+
 初始化使用本机 EPLAN 的 Platform 与 Electric P8 程序目录。2027 优先读取配套的 [SHA256 清单](../runtime/prebuilt/eplan2027/checksums.sha256)，校验后部署同仓源码构建的自研程序。2025/2026 和显式重建使用本机 .NET Framework 编译器构建通用 API 工具，重建 2027 下载插件另用 .NET SDK。EPLAN 启动程序集只从用户已安装的版本部署到 Git 忽略的 `runtime/local-bin/`。[构建来源](../runtime/prebuilt/eplan2027/BUILD_PROVENANCE.md)
 
 ### 原生工程 CLI 与 PDF 门禁
@@ -81,3 +83,5 @@ git clone $reviewedSource (Join-Path $skillsRoot 'eplan-engineering')
 ~~~
 
 仓库发布前使用 [脱敏审计](../scripts/privacy_audit.py) 的默认全量模式，确保发布文件不包含本机配置或项目资料。在本机工程机上如需略过 Git 忽略的未跟踪文件，可显式添加 `--respect-gitignore`。运行离线测试使用 `python -B -m unittest discover -s tests`。
+
+GitHub Actions 在 Windows 和 Linux 上验证单测、仓库隐私、九个预编译条目和离线交付链。项目交付 ZIP 放在项目工作区，源仓库只登记经过校验的自研预编译产物。[预编译来源](../runtime/prebuilt/eplan2027/BUILD_PROVENANCE.md) · [安全说明](../SECURITY.md)

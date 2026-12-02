@@ -23,10 +23,11 @@ namespace EplanEngineering.Runtime
                 throw new ArgumentException("Supply a command, input and output. Run the launcher with --help.");
             string command = arguments[0];
             if (!new[] { "inspect", "audit", "probe-panel", "export-pdf", "verify-all", "create-seed",
-                "verify-panel-form", "generate-pages" }.Contains(command))
+                "verify-panel-form", "generate-pages", "build-reports", "render-dxf", "create-2d-macro" }.Contains(command))
                 throw new ArgumentException("Unknown command: " + command);
-            if (command == "generate-pages" && arguments.Length < 4)
-                throw new ArgumentException("generate-pages requires a working project, specification and report path.");
+            int positionals = command == "generate-pages" ? 4 : command == "render-dxf" || command == "create-2d-macro" ? 5 : 3;
+            if (arguments.Length < positionals)
+                throw new ArgumentException("Missing input or output for " + command + ". Run the launcher with --help.");
             string[] permitted;
             switch (command)
             {
@@ -34,12 +35,15 @@ namespace EplanEngineering.Runtime
                 case "verify-all": permitted = new[] { "--tasks", "--scheme" }; break;
                 case "create-seed": permitted = new[] { "--keep-pages", "--forms" }; break;
                 case "generate-pages": permitted = new[] { "--pages", "--cabinet", "--no-backup", "--macro-cache" }; break;
+                case "build-reports": permitted = new[] { "--forms", "--export-pdf", "--scheme", "--backup-zw1",
+                    "--base-zw9", "--verify-restore" }; break;
+                case "render-dxf": permitted = new[] { "--scale", "--offset", "--create-page", "--no-backup" }; break;
                 default: permitted = new string[0]; break;
             }
-            var options = ParseOptions(arguments, command == "generate-pages" ? 4 : 3, permitted);
+            var options = ParseOptions(arguments, positionals, permitted);
 
             string input = Path.GetFullPath(arguments[1]);
-            string output = Path.GetFullPath(arguments[command == "generate-pages" ? 3 : 2]);
+            string output = Path.GetFullPath(arguments[positionals - 1]);
             bool archive = command == "create-seed" && String.Equals(Path.GetExtension(input), ".zw1", StringComparison.OrdinalIgnoreCase);
             if ((!archive && !String.Equals(Path.GetExtension(input), ".elk", StringComparison.OrdinalIgnoreCase)) || !File.Exists(input))
                 throw new FileNotFoundException("A readable EPLAN .elk project is required.", input);
@@ -47,7 +51,7 @@ namespace EplanEngineering.Runtime
             if (!archive && !Directory.Exists(database))
                 throw new DirectoryNotFoundException("The companion EPLAN .edb project directory is missing.");
             string suffix = command == "export-pdf" ? ".pdf" : ".json";
-            bool directoryOutput = command == "verify-all" || command == "create-seed";
+            bool directoryOutput = command == "verify-all" || command == "create-seed" || command == "build-reports";
             if ((!directoryOutput && !String.Equals(Path.GetExtension(output), suffix, StringComparison.OrdinalIgnoreCase)) ||
                 output.Equals(database, StringComparison.OrdinalIgnoreCase) ||
                 output.StartsWith(database + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
@@ -55,8 +59,14 @@ namespace EplanEngineering.Runtime
             EnsureOutputOutsideDatabase(directoryOutput ? Path.Combine(output, "output.json") : output);
             if (command == "create-seed")
                 CheckSeedDestination(input, output);
-            if (command == "generate-pages")
+            if (command == "generate-pages" || command == "build-reports" || command == "render-dxf")
                 AuthorizeWorkingCopy(input, new JavaScriptSerializer());
+            if (command == "create-2d-macro")
+            {
+                EnsureOutputOutsideDatabase(input);
+                if ((File.GetAttributes(database) & FileAttributes.ReparsePoint) != 0)
+                    throw new InvalidOperationException("Supply a direct EPLAN seed project directory.");
+            }
 
             var application = new EplApplication { EplanBinFolder = variantBin, QuietMode = EplApplication.QuietModes.ShowNoDialogs };
             application.Init("Basic", false, false);
@@ -70,6 +80,12 @@ namespace EplanEngineering.Runtime
                         return CreateSeed(manager, input, output, archive, options, version);
                     if (command == "generate-pages")
                         return GeneratePages(manager, input, Path.GetFullPath(arguments[2]), output, options, version);
+                    if (command == "build-reports")
+                        return BuildReports(manager, input, output, options, version);
+                    if (command == "render-dxf")
+                        return RenderDxf(manager, input, arguments[2], Path.GetFullPath(arguments[3]), output, options, version);
+                    if (command == "create-2d-macro")
+                        return Create2dMacro(manager, input, Path.GetFullPath(arguments[2]), Path.GetFullPath(arguments[3]), output, version);
                     var project = manager.OpenProject(input, ProjectManager.OpenMode.ReadOnly, false);
                     if (project == null || !project.IsValid)
                         throw new InvalidOperationException("EPLAN did not open the project read-only.");
@@ -259,12 +275,22 @@ namespace EplanEngineering.Runtime
             var cableSet = new HashSet<string>(wireConnections.Select(connection => Read(() => connection.CableDefinitionLine.Name))
                 .Where(value => !String.IsNullOrEmpty(value)), StringComparer.Ordinal);
             var pinSet = new HashSet<string>(StringComparer.Ordinal);
+            var cablePins = new HashSet<string>(StringComparer.Ordinal);
             foreach (var connection in wireConnections)
             {
+                bool cabled = !String.IsNullOrEmpty(Read(() => connection.CableDefinitionLine.Name));
                 if (connection.StartSymbolReference != null)
-                    pinSet.Add(PinKey(connection.StartSymbolReference, connection.StartIndex));
+                {
+                    string pin = PinKey(connection.StartSymbolReference, connection.StartIndex);
+                    pinSet.Add(pin);
+                    if (cabled) cablePins.Add(pin);
+                }
                 if (connection.EndSymbolReference != null)
-                    pinSet.Add(PinKey(connection.EndSymbolReference, connection.EndIndex));
+                {
+                    string pin = PinKey(connection.EndSymbolReference, connection.EndIndex);
+                    pinSet.Add(pin);
+                    if (cabled) cablePins.Add(pin);
+                }
             }
 
             var mainCables = functions.OfType<Cable>().Where(item => item.IsMainFunction).ToArray();
@@ -283,7 +309,15 @@ namespace EplanEngineering.Runtime
             var incompleteTerminals = terminals.Select(item =>
                 new { item, internalCount = item.InternalConnections.Length, externalCount = item.ExternalConnections.Length,
                     nativeBridges = CountTerminalJumpers(item) })
-                .Where(item => item.internalCount == 0 || item.externalCount == 0)
+                .Where(item =>
+                {
+                    string symbol = Symbol(item.item);
+                    if (item.item.Pins.Length == 1 && symbol == "NWB1CPPO")
+                        return !cablePins.Contains(PinKey(item.item, 0));
+                    if (item.item.Pins.Length == 1 && symbol == "PLCCP")
+                        return !pinSet.Contains(PinKey(item.item, 0));
+                    return item.internalCount == 0 || item.externalCount == 0;
+                })
                 .Select(item => new { device = Device(item.item), item.internalCount, item.externalCount, item.nativeBridges }).ToArray();
             var ips = pages.SelectMany(page => page.AllPlacements.OfType<InterruptionPoint>()).Where(item => item.IsValid)
                 .GroupBy(item => item.Name, StringComparer.Ordinal)
@@ -368,13 +402,22 @@ namespace EplanEngineering.Runtime
 
         private static object Device(Function item)
         {
+            var articleReferences = item.ArticleReferences;
+            bool mainCable = item is Cable && item.IsMainFunction;
             return new
             {
                 objectId = Id(item), name = item.Name, visibleName = Read(() => item.VisibleName),
                 page = item.Page.Name, symbol = Symbol(item), category = Read(() => item.FunctionCategory),
                 main = item.IsMainFunction, location = Coordinates(item.Location),
                 articlePartNr = Read(() => item.Properties.FUNC_ARTICLE_PARTNR[1]),
-                articleReferences = item.ArticleReferences.Select(article => article.PartNr).ToArray(),
+                articleReferences = articleReferences.Select(article => article.PartNr).ToArray(),
+                articleReferenceDetails = articleReferences.Select(article => new
+                {
+                    partNr = article.PartNr, variant = article.VariantNr, quantity = article.Count
+                }).ToArray(),
+                cableType = mainCable ? Read(() => item.Properties.FUNC_CABLETYPE) : null,
+                cableLength = mainCable ? Read(() => item.Properties.FUNC_CABLELENGTH) : null,
+                cableWireCount = mainCable ? Read(() => item.Properties.FUNC_CABLEWIRECOUNT) : null,
                 functionText = Read(() => item.Properties.FUNC_TEXT), plcAddress = Read(() => item.Properties.FUNC_PLCADDRESS),
                 busAddress = Read(() => item.Properties.FUNC_PLC_BUS_ADDRESS),
                 pins = item.Pins.Select((pin, index) => new { index, name = Read(() => pin.Name) }).ToArray()
@@ -386,6 +429,8 @@ namespace EplanEngineering.Runtime
             return new
             {
                 partNr = item.PartNr,
+                variant = item.VariantNr,
+                orderNumber = Read(() => item.Properties.ARTICLE_ORDERNR),
                 macro = Read(() => item.Properties.ARTICLE_MACRO),
                 groupSymbolMacro = Read(() => item.Properties.ARTICLE_GROUPSYMBOLMACRO),
                 width = Read(() => item.Properties.ARTICLE_WIDTH),
