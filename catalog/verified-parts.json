@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "notes": "实际工程仍须按精确订货号与原厂手册复核。null 表示未独立验证。类别条目用于检索，不能替代精确器件。verified2d 代表出处可核查的产品图，EPLAN 库中的 RT=6 仍需本机确认。",
+  "notes": "实际工程仍须按精确订货号与原厂手册复核。null 表示未独立验证。类别条目用于检索，不能替代精确器件。verified2d 代表出处可核查的产品图，EPLAN 库中的 RT=6 仍需本机确认。 pins 保持版本 1 的字典结构。source.pinout 为 null 时表示未核实可引用的针脚表，部分针脚表仅覆盖列出的端点。macroProfile.category 仅分类，生成器仍须使用已核实的尺寸、图例、针脚和宏。",
   "parts": [
     {
       "orderNumber": "6ES7515-2AM02-0AB0",
@@ -16,12 +16,16 @@
       "verified2d": null,
       "source": {
         "url": "https://support.industry.siemens.com/cs/attachments/109767406/s71500_cpu1515_2_pn_manual_en-US_en-US.pdf",
-        "section": "Technical specifications and Fig. A-1"
+        "section": "Technical specifications and Fig. A-1",
+        "pinout": "Technical specifications and Fig. A-1"
       },
       "pins": {
         "X1 P1 R": "PROFINET",
         "X1 P2 R": "PROFINET",
         "X2 P1": "PROFINET"
+      },
+      "macroProfile": {
+        "category": "plc"
       }
     },
     {
@@ -38,10 +42,14 @@
       "verified2d": null,
       "source": {
         "url": "https://support.industry.siemens.com/teddatasheet/?caller=SIOS&format=pdf&language=en&mlfbs=6ES7155-6AA01-0BN0",
-        "section": "Exact bundle, pages 1 and 3"
+        "section": "Exact bundle, pages 1 and 3",
+        "pinout": null
       },
       "pins": {},
-      "notes": "This bundle includes IM 6ES7155-6AU01-0BN0, server module 6ES7193-6PA00-0AA0 and BA 2×RJ45 6ES7193-6AR00-0AA0. Verify the installed adapter before transferring port coordinates."
+      "notes": "This bundle includes IM 6ES7155-6AU01-0BN0, server module 6ES7193-6PA00-0AA0 and BA 2×RJ45 6ES7193-6AR00-0AA0. Verify the installed adapter before transferring port coordinates.",
+      "macroProfile": {
+        "category": "plc"
+      }
     },
     {
       "orderNumber": "6ES7288-1ST40-0AA1",
@@ -57,13 +65,17 @@
       "verified2d": null,
       "source": {
         "url": "https://cache.industry.siemens.com/dl/files/610/109745610/att_1154700/v1/s7-200_SMART_system_manual_en-US.pdf",
-        "section": "V2.8 Tables A-40 and A-51, exact DC/DC/DC order number"
+        "section": "V2.8 Tables A-40 and A-51, exact DC/DC/DC order number",
+        "pinout": "V2.8 Tables A-40 and A-51, exact DC/DC/DC order number"
       },
       "pins": {
         "X10:1": "1M input common",
         "X12:1": "2L+ output supply",
         "X12:2": "2M output common",
         "X13:1": "3M output common"
+      },
+      "macroProfile": {
+        "category": "plc"
       }
     },
     {
@@ -80,7 +92,8 @@
       "verified2d": null,
       "source": {
         "url": "https://cache.industry.siemens.com/dl/files/610/109745610/att_1154700/v1/s7-200_SMART_system_manual_en-US.pdf",
-        "section": "V2.8 Appendix A.3 and Table A-90"
+        "section": "V2.8 Appendix A.3 and Table A-90",
+        "pinout": "V2.8 Appendix A.3 and Table A-90"
       },
       "pins": {
         "X10:3": "1M input common",
@@ -107,7 +120,10 @@
         "X13:6": "DQ a.6",
         "X13:7": "DQ a.7"
       },
-      "notes": "Keep input and output common groups separate in the data model."
+      "notes": "Keep input and output common groups separate in the data model.",
+      "macroProfile": {
+        "category": "plc"
+      }
     },
     {
       "orderNumber": "6GK5008-0BA10-1AB2",
@@ -127,11 +143,15 @@
         "wallMountVariant": 5,
         "dinRailVariant": 6,
         "panelRepresentation": 6,
-        "panelVariants": [0, 1]
+        "panelVariants": [
+          0,
+          1
+        ]
       },
       "source": {
         "url": "https://support.industry.siemens.com/cs/attachments/109766344/Ordering_overview_Unmanaged_Switches.pdf",
-        "section": "XB008 ordering and 8 RJ45 ports"
+        "section": "XB008 ordering and 8 RJ45 ports",
+        "pinout": "XB008 ordering and 8 RJ45 ports"
       },
       "pins": {
         "P1": "RJ45",
@@ -143,7 +163,10 @@
         "P7": "RJ45",
         "P8": "RJ45"
       },
-      "notes": "Panel span and part identity are separate from the port coordinates of the installed macro."
+      "notes": "Panel span and part identity are separate from the port coordinates of the installed macro.",
+      "macroProfile": {
+        "category": "switch"
+      }
     },
     {
       "orderNumber": "6AV2128-3KB06-0AX0",
@@ -159,10 +182,14 @@
       "verified2d": null,
       "source": {
         "url": "https://cache.industry.siemens.com/dl/files/146/109744146/att_1343021/v1/simatic-st80-complete-spanish-2025_4.pdf",
-        "section": "Front dimensions and mounting cutout by order number"
+        "section": "Front dimensions and mounting cutout by order number",
+        "pinout": null
       },
       "pins": {},
-      "notes": "64 mm is installation depth; panel cutout 264 × 189 mm from the dimension table."
+      "notes": "64 mm is installation depth; panel cutout 264 × 189 mm from the dimension table.",
+      "macroProfile": {
+        "category": "hmi"
+      }
     },
     {
       "orderNumber": "C11B3TM100L",
@@ -178,9 +205,13 @@
       "verified2d": null,
       "source": {
         "url": "https://www.se.com/uk/en/product/C11B3TM100L/",
-        "section": "Product datasheet, dimensions and 3 protected poles"
+        "section": "Product datasheet, dimensions and 3 protected poles",
+        "pinout": null
       },
-      "pins": {}
+      "pins": {},
+      "macroProfile": {
+        "category": "breaker"
+      }
     },
     {
       "orderNumber": "A9F19306",
@@ -192,9 +223,13 @@
       "verified2d": null,
       "source": {
         "url": "https://www.se.com/cn/zh/product/A9F19306/",
-        "section": "Exact product configuration, 3P D6"
+        "section": "Exact product configuration, 3P D6",
+        "pinout": null
       },
-      "pins": {}
+      "pins": {},
+      "macroProfile": {
+        "category": "breaker"
+      }
     },
     {
       "orderNumber": "RXG12BD",
@@ -210,10 +245,14 @@
       "verified2d": true,
       "source": {
         "url": "https://iportal.se.com/Contents/docs/SQD-RXG12BD_DATA%20SHEET.PDF",
-        "section": "Dimensions Drawings and Wiring Diagram, pages 3–4"
+        "section": "Dimensions Drawings and Wiring Diagram, pages 3–4",
+        "pinout": null
       },
       "pins": {},
-      "notes": "Maximum dimensions of the relay without its socket. Use the actual socket's marked terminals and check any plug-in protection module."
+      "notes": "Maximum dimensions of the relay without its socket. Use the actual socket's marked terminals and check any plug-in protection module.",
+      "macroProfile": {
+        "category": "relay"
+      }
     },
     {
       "orderNumber": "XB2BS542C",
@@ -225,9 +264,13 @@
       "verified2d": null,
       "source": {
         "url": "https://www.se.com/cn/zh/product/XB2BS542C/",
-        "section": "Exact operator and contact-block variant"
+        "section": "Exact operator and contact-block variant",
+        "pinout": null
       },
-      "pins": {}
+      "pins": {},
+      "macroProfile": {
+        "category": "operator"
+      }
     },
     {
       "orderNumber": "EA9XN5210",
@@ -239,9 +282,13 @@
       "verified2d": null,
       "source": {
         "url": "https://www.se.com/cn/zh/product/EA9XN5210/",
-        "section": "Technical data and mounting drawing"
+        "section": "Technical data and mounting drawing",
+        "pinout": null
       },
-      "pins": {}
+      "pins": {},
+      "macroProfile": {
+        "category": "socket"
+      }
     },
     {
       "orderNumber": "XVG",
@@ -253,9 +300,13 @@
       "verified2d": null,
       "source": {
         "url": "https://www.se.com/ww/en/product-range/631-xvg/",
-        "section": "Product range, module and mounting variants"
+        "section": "Product range, module and mounting variants",
+        "pinout": null
       },
-      "pins": {}
+      "pins": {},
+      "macroProfile": {
+        "category": "signal"
+      }
     },
     {
       "orderNumber": "3031212",
@@ -271,10 +322,14 @@
       "verified2d": true,
       "source": {
         "url": "https://www.phoenixcontact.com/de-de/produkte/durchgangsklemme-st-25-3031212",
-        "section": "Dimensions and manufacturer product drawing"
+        "section": "Dimensions and manufacturer product drawing",
+        "pinout": null
       },
       "pins": {},
-      "notes": "Depth uses NS 35/7.5 rail reference. NS 35/15 mounted depth is 44 mm. The 2D item is a product drawing; verify EPLAN RT=6 separately."
+      "notes": "Depth uses NS 35/7.5 rail reference. NS 35/15 mounted depth is 44 mm. The 2D item is a product drawing; verify EPLAN RT=6 separately.",
+      "macroProfile": {
+        "category": "terminal"
+      }
     },
     {
       "orderNumber": "787301",
@@ -290,7 +345,9 @@
       "verified2d": null,
       "source": {
         "url": "https://www.pilz.com/en-US/eshop/product/787301",
-        "section": "Operating manual 1004082, terminal layout and order-number-specific dimensions"
+        "section": "Operating manual 1004082, terminal layout and order-number-specific dimensions",
+        "pinout": "Connection and wiring chapter. Use the actual short-detection and reset arrangement.",
+        "pinoutUrl": "https://www.pilz.com/download/open/PNOZ_X2_8P_Operat_Manual_1004082-EN-17.pdf"
       },
       "pins": {
         "A1": "supply",
@@ -298,9 +355,18 @@
         "13/14": "safety contact",
         "23/24": "safety contact",
         "33/34": "safety contact",
-        "41/42": "auxiliary contact"
+        "41/42": "auxiliary contact",
+        "S11": "input circuit terminal",
+        "S12": "input circuit terminal",
+        "S21": "input circuit terminal",
+        "S22": "input circuit terminal",
+        "S52": "input circuit terminal",
+        "S34": "start circuit terminal"
       },
-      "notes": "Verify approved input/reset topology and required safety functions."
+      "notes": "Verify approved input/reset topology and required safety functions.",
+      "macroProfile": {
+        "category": "relay"
+      }
     },
     {
       "orderNumber": "NDR-120-24",
@@ -316,7 +382,8 @@
       "verified2d": null,
       "source": {
         "url": "https://www.meanwell.com/Upload/PDF/NDR-120/NDR-120-SPEC.PDF",
-        "section": "Mechanical specification and terminal assignment"
+        "section": "Mechanical specification and terminal assignment",
+        "pinout": "Mechanical specification and terminal assignment"
       },
       "pins": {
         "L": "mains line",
@@ -324,6 +391,9 @@
         "FG": "protective chassis",
         "-V": "DC return",
         "+V": "DC output"
+      },
+      "macroProfile": {
+        "category": "psu"
       }
     },
     {
@@ -340,7 +410,8 @@
       "verified2d": null,
       "source": {
         "url": "https://www.meanwell.com/Upload/PDF/NDR-480/NDR-480-SPEC.PDF",
-        "section": "Mechanical specification and terminal assignment"
+        "section": "Mechanical specification and terminal assignment",
+        "pinout": "Mechanical specification and terminal assignment"
       },
       "pins": {
         "L": "mains line",
@@ -348,6 +419,9 @@
         "FG": "protective chassis",
         "-V": "DC return",
         "+V": "DC output"
+      },
+      "macroProfile": {
+        "category": "psu"
       }
     },
     {
@@ -360,7 +434,8 @@
       "verified2d": null,
       "source": {
         "url": "https://portal-file.inovance.com/owfile/ProdDoc/SC/PS00004388_PDF_CN/B01/SV660F%E7%B3%BB%E5%88%97%E4%BC%BA%E6%9C%8D%E7%A1%AC%E4%BB%B6%E6%89%8B%E5%86%8C-CN-B01.PDF",
-        "section": "Hardware manual B01, encoder and optional -FS STO"
+        "section": "Hardware manual B01, encoder and optional -FS STO",
+        "pinout": "Hardware manual B01, encoder and optional -FS STO"
       },
       "pins": {
         "CN1": "control I/O",
@@ -374,6 +449,9 @@
         "CN6:2": "internal 24 V",
         "CN6:3": "STO1",
         "CN6:4": "STO2"
+      },
+      "macroProfile": {
+        "category": "servo"
       }
     },
     {
@@ -386,7 +464,8 @@
       "verified2d": null,
       "source": {
         "url": "https://portal-file.inovance.com/owfile/ProdDoc/SC/PS00004388_PDF_CN/B01/SV660F%E7%B3%BB%E5%88%97%E4%BC%BA%E6%9C%8D%E7%A1%AC%E4%BB%B6%E6%89%8B%E5%86%8C-CN-B01.PDF",
-        "section": "Hardware manual B01, encoder and optional -FS STO"
+        "section": "Hardware manual B01, encoder and optional -FS STO",
+        "pinout": "Hardware manual B01, encoder and optional -FS STO"
       },
       "pins": {
         "CN1": "control I/O",
@@ -400,6 +479,9 @@
         "CN6:2": "internal 24 V",
         "CN6:3": "STO1",
         "CN6:4": "STO2"
+      },
+      "macroProfile": {
+        "category": "servo"
       }
     },
     {
@@ -412,7 +494,8 @@
       "verified2d": null,
       "source": {
         "url": "https://portal-file.inovance.com/owfile/ProdDoc/SC/PS00004388_PDF_CN/B01/SV660F%E7%B3%BB%E5%88%97%E4%BC%BA%E6%9C%8D%E7%A1%AC%E4%BB%B6%E6%89%8B%E5%86%8C-CN-B01.PDF",
-        "section": "Hardware manual B01, encoder and optional -FS STO"
+        "section": "Hardware manual B01, encoder and optional -FS STO",
+        "pinout": "Hardware manual B01, encoder and optional -FS STO"
       },
       "pins": {
         "CN1": "control I/O",
@@ -426,6 +509,9 @@
         "CN6:2": "internal 24 V",
         "CN6:3": "STO1",
         "CN6:4": "STO2"
+      },
+      "macroProfile": {
+        "category": "servo"
       }
     },
     {
@@ -438,9 +524,13 @@
       "verified2d": null,
       "source": {
         "url": "../references/05-eplan-api-playbook.md",
-        "section": "Native cable bundle reference; confirm installed ES600 model and CN layout"
+        "section": "Native cable bundle reference; confirm installed ES600 model and CN layout",
+        "pinout": null
       },
-      "pins": {}
+      "pins": {},
+      "macroProfile": {
+        "category": "servo"
+      }
     },
     {
       "orderNumber": "MS1H4-10B30CB-V334R",
@@ -452,10 +542,14 @@
       "verified2d": null,
       "source": {
         "url": "https://portal-file.inovance.com/owfile/ProdDoc/SC/PS00019892_PDF_CN/A03/MS1-R%E7%B3%BB%E5%88%97%E5%85%8D%E7%94%B5%E6%B1%A0%E7%BC%96%E7%A0%81%E5%99%A8%E4%BC%BA%E6%9C%8D%E7%94%B5%E6%9C%BA%E9%80%89%E5%9E%8B%E6%89%8B%E5%86%8C-CN-A03.PDF",
-        "section": "Motor selection and §5.4 connector drawings"
+        "section": "Motor selection and §5.4 connector drawings",
+        "pinout": null
       },
       "pins": {},
-      "notes": "V3 battery-free encoder. Confirm connector direction and mounting clearance."
+      "notes": "V3 battery-free encoder. Confirm connector direction and mounting clearance.",
+      "macroProfile": {
+        "category": "servo"
+      }
     },
     {
       "orderNumber": "MS1H4-75B30CB-V334R",
@@ -467,10 +561,14 @@
       "verified2d": null,
       "source": {
         "url": "https://portal-file.inovance.com/owfile/ProdDoc/SC/PS00019892_PDF_CN/A03/MS1-R%E7%B3%BB%E5%88%97%E5%85%8D%E7%94%B5%E6%B1%A0%E7%BC%96%E7%A0%81%E5%99%A8%E4%BC%BA%E6%9C%8D%E7%94%B5%E6%9C%BA%E9%80%89%E5%9E%8B%E6%89%8B%E5%86%8C-CN-A03.PDF",
-        "section": "Motor selection and §5.4 connector drawings"
+        "section": "Motor selection and §5.4 connector drawings",
+        "pinout": null
       },
       "pins": {},
-      "notes": "V3 battery-free encoder. Confirm connector direction and mounting clearance."
+      "notes": "V3 battery-free encoder. Confirm connector direction and mounting clearance.",
+      "macroProfile": {
+        "category": "servo"
+      }
     },
     {
       "orderNumber": "MS1H3-18C15CD-V334R",
@@ -482,10 +580,14 @@
       "verified2d": null,
       "source": {
         "url": "https://portal-file.inovance.com/owfile/ProdDoc/SC/PS00019892_PDF_CN/A03/MS1-R%E7%B3%BB%E5%88%97%E5%85%8D%E7%94%B5%E6%B1%A0%E7%BC%96%E7%A0%81%E5%99%A8%E4%BC%BA%E6%9C%8D%E7%94%B5%E6%9C%BA%E9%80%89%E5%9E%8B%E6%89%8B%E5%86%8C-CN-A03.PDF",
-        "section": "Motor selection and §5.4 connector drawings"
+        "section": "Motor selection and §5.4 connector drawings",
+        "pinout": null
       },
       "pins": {},
-      "notes": "V3 battery-free encoder. Confirm connector direction and mounting clearance."
+      "notes": "V3 battery-free encoder. Confirm connector direction and mounting clearance.",
+      "macroProfile": {
+        "category": "servo"
+      }
     },
     {
       "orderNumber": "S6-L-B107",
@@ -497,7 +599,8 @@
       "verified2d": null,
       "source": {
         "url": "https://portal-file.inovance.com/owfile/ProdDoc/SC/PS00019892_PDF_CN/A03/MS1-R%E7%B3%BB%E5%88%97%E5%85%8D%E7%94%B5%E6%B1%A0%E7%BC%96%E7%A0%81%E5%99%A8%E4%BC%BA%E6%9C%8D%E7%94%B5%E6%9C%BA%E9%80%89%E5%9E%8B%E6%89%8B%E5%86%8C-CN-A03.PDF",
-        "section": "Table 5-1"
+        "section": "Table 5-1",
+        "pinout": null
       },
       "pins": {},
       "notes": "Front-exit power and brake in one cable. Brake polarity is undefined here.",
@@ -508,6 +611,9 @@
         "4": "U",
         "5": "brake",
         "6": "brake"
+      },
+      "macroProfile": {
+        "category": "harness"
       }
     },
     {
@@ -520,7 +626,8 @@
       "verified2d": null,
       "source": {
         "url": "https://portal-file.inovance.com/owfile/ProdDoc/SC/PS00019892_PDF_CN/A03/MS1-R%E7%B3%BB%E5%88%97%E5%85%8D%E7%94%B5%E6%B1%A0%E7%BC%96%E7%A0%81%E5%99%A8%E4%BC%BA%E6%9C%8D%E7%94%B5%E6%9C%BA%E9%80%89%E5%9E%8B%E6%89%8B%E5%86%8C-CN-A03.PDF",
-        "section": "Table 5-2"
+        "section": "Table 5-2",
+        "pinout": null
       },
       "pins": {},
       "notes": "Power and brake in one cable. Confirm connector orientation and brake labeling.",
@@ -531,6 +638,9 @@
         "G": "PE",
         "C": "brake",
         "E": "brake"
+      },
+      "macroProfile": {
+        "category": "harness"
       }
     },
     {
@@ -543,7 +653,8 @@
       "verified2d": null,
       "source": {
         "url": "https://portal-file.inovance.com/owfile/ProdDoc/SC/PS00019892_PDF_CN/A03/MS1-R%E7%B3%BB%E5%88%97%E5%85%8D%E7%94%B5%E6%B1%A0%E7%BC%96%E7%A0%81%E5%99%A8%E4%BC%BA%E6%9C%8D%E7%94%B5%E6%9C%BA%E9%80%89%E5%9E%8B%E6%89%8B%E5%86%8C-CN-A03.PDF",
-        "section": "Tables 5-5 and 5-6"
+        "section": "Tables 5-5 and 5-6",
+        "pinout": null
       },
       "pins": {},
       "notes": "Signals are +5 V, GND, PS+, PS− and shield. CN2 3/4 are reserved; no battery on V3.",
@@ -553,6 +664,9 @@
         "CN2:5": "1",
         "CN2:6": "2",
         "shell": "7"
+      },
+      "macroProfile": {
+        "category": "harness"
       }
     },
     {
@@ -565,7 +679,8 @@
       "verified2d": null,
       "source": {
         "url": "https://portal-file.inovance.com/owfile/ProdDoc/SC/PS00019892_PDF_CN/A03/MS1-R%E7%B3%BB%E5%88%97%E5%85%8D%E7%94%B5%E6%B1%A0%E7%BC%96%E7%A0%81%E5%99%A8%E4%BC%BA%E6%9C%8D%E7%94%B5%E6%9C%BA%E9%80%89%E5%9E%8B%E6%89%8B%E5%86%8C-CN-A03.PDF",
-        "section": "Tables 5-5 and 5-7"
+        "section": "Tables 5-5 and 5-7",
+        "pinout": null
       },
       "pins": {},
       "notes": "Signals are +5 V, GND, PS+, PS− and shield. CN2 3/4 are reserved; no battery on V3.",
@@ -575,6 +690,9 @@
         "CN2:5": "A",
         "CN2:6": "B",
         "shell": "J"
+      },
+      "macroProfile": {
+        "category": "harness"
       }
     },
     {
@@ -587,7 +705,8 @@
       "verified2d": null,
       "source": {
         "url": "../references/05-eplan-api-playbook.md",
-        "section": "Native cable bundle reference and named signal wiring"
+        "section": "Native cable bundle reference and named signal wiring",
+        "pinout": null
       },
       "pins": {},
       "notes": "Documented signal mapping only. Verify the ordered harness variant, double-termination details and physical continuity.",
@@ -599,6 +718,9 @@
         "8": "9",
         "9": "14",
         "shell": "15"
+      },
+      "macroProfile": {
+        "category": "harness"
       }
     },
     {
@@ -611,10 +733,1334 @@
       "verified2d": null,
       "source": {
         "url": "https://www.rittal.com/com-en/products/PG20231215ZUB101/PG20240320ZUB103/PRO70041?variantId=8617500",
-        "section": "VX 8617500 exact article and enclosure compatibility"
+        "section": "VX 8617500 exact article and enclosure compatibility",
+        "pinout": null
       },
       "pins": {},
-      "notes": "The manufacturer's pack contains six pieces for one baying joint. Check the specific enclosure arrangement."
+      "notes": "The manufacturer's pack contains six pieces for one baying joint. Check the specific enclosure arrangement.",
+      "macroProfile": {
+        "category": "cabinet-accessory"
+      }
+    },
+    {
+      "orderNumber": "A9F74101",
+      "brand": "SE",
+      "category": "breaker",
+      "name": "Acti9 iC60N 1P C1",
+      "exact": true,
+      "dimensionsMm": {
+        "width": 18,
+        "height": 85,
+        "depth": 78.5
+      },
+      "verified2d": null,
+      "source": {
+        "url": "https://download.se.com/files?p_Doc_Ref=Acti9_Catalogue_2017&p_File_Ext=.pdf",
+        "section": "iC60N curve C ordering table and 1–3 pole envelope",
+        "pinoutUrl": "https://download.se.com/files?p_Doc_Ref=iC60N_instruction&p_File_Name=iC60N.pdf&p_enDocType=Instruction%20sheet",
+        "pinout": "Pole connection drawings"
+      },
+      "pins": {
+        "1": "Pole 1, odd terminal",
+        "2": "Pole 1, even terminal"
+      },
+      "macroProfile": {
+        "category": "breaker"
+      }
+    },
+    {
+      "orderNumber": "A9F74106",
+      "brand": "SE",
+      "category": "breaker",
+      "name": "Acti9 iC60N 1P C6",
+      "exact": true,
+      "dimensionsMm": {
+        "width": 18,
+        "height": 85,
+        "depth": 78.5
+      },
+      "verified2d": null,
+      "source": {
+        "url": "https://download.se.com/files?p_Doc_Ref=Acti9_Catalogue_2017&p_File_Ext=.pdf",
+        "section": "iC60N curve C ordering table and 1–3 pole envelope",
+        "pinoutUrl": "https://download.se.com/files?p_Doc_Ref=iC60N_instruction&p_File_Name=iC60N.pdf&p_enDocType=Instruction%20sheet",
+        "pinout": "Pole connection drawings"
+      },
+      "pins": {
+        "1": "Pole 1, odd terminal",
+        "2": "Pole 1, even terminal"
+      },
+      "macroProfile": {
+        "category": "breaker"
+      }
+    },
+    {
+      "orderNumber": "A9F74110",
+      "brand": "SE",
+      "category": "breaker",
+      "name": "Acti9 iC60N 1P C10",
+      "exact": true,
+      "dimensionsMm": {
+        "width": 18,
+        "height": 85,
+        "depth": 78.5
+      },
+      "verified2d": null,
+      "source": {
+        "url": "https://download.se.com/files?p_Doc_Ref=Acti9_Catalogue_2017&p_File_Ext=.pdf",
+        "section": "iC60N curve C ordering table and 1–3 pole envelope",
+        "pinoutUrl": "https://download.se.com/files?p_Doc_Ref=iC60N_instruction&p_File_Name=iC60N.pdf&p_enDocType=Instruction%20sheet",
+        "pinout": "Pole connection drawings"
+      },
+      "pins": {
+        "1": "Pole 1, odd terminal",
+        "2": "Pole 1, even terminal"
+      },
+      "macroProfile": {
+        "category": "breaker"
+      }
+    },
+    {
+      "orderNumber": "A9F74116",
+      "brand": "SE",
+      "category": "breaker",
+      "name": "Acti9 iC60N 1P C16",
+      "exact": true,
+      "dimensionsMm": {
+        "width": 18,
+        "height": 85,
+        "depth": 78.5
+      },
+      "verified2d": null,
+      "source": {
+        "url": "https://download.se.com/files?p_Doc_Ref=Acti9_Catalogue_2017&p_File_Ext=.pdf",
+        "section": "iC60N curve C ordering table and 1–3 pole envelope",
+        "pinoutUrl": "https://download.se.com/files?p_Doc_Ref=iC60N_instruction&p_File_Name=iC60N.pdf&p_enDocType=Instruction%20sheet",
+        "pinout": "Pole connection drawings"
+      },
+      "pins": {
+        "1": "Pole 1, odd terminal",
+        "2": "Pole 1, even terminal"
+      },
+      "macroProfile": {
+        "category": "breaker"
+      }
+    },
+    {
+      "orderNumber": "A9F74206",
+      "brand": "SE",
+      "category": "breaker",
+      "name": "Acti9 iC60N 2P C6",
+      "exact": true,
+      "dimensionsMm": {
+        "width": 36,
+        "height": 85,
+        "depth": 78.5
+      },
+      "verified2d": null,
+      "source": {
+        "url": "https://download.se.com/files?p_Doc_Ref=Acti9_Catalogue_2017&p_File_Ext=.pdf",
+        "section": "iC60N curve C ordering table and 1–3 pole envelope",
+        "pinoutUrl": "https://download.se.com/files?p_Doc_Ref=iC60N_instruction&p_File_Name=iC60N.pdf&p_enDocType=Instruction%20sheet",
+        "pinout": "Pole connection drawings"
+      },
+      "pins": {
+        "1": "Pole 1, odd terminal",
+        "2": "Pole 1, even terminal",
+        "3": "Pole 2, odd terminal",
+        "4": "Pole 2, even terminal"
+      },
+      "macroProfile": {
+        "category": "breaker"
+      }
+    },
+    {
+      "orderNumber": "A9F74210",
+      "brand": "SE",
+      "category": "breaker",
+      "name": "Acti9 iC60N 2P C10",
+      "exact": true,
+      "dimensionsMm": {
+        "width": 36,
+        "height": 85,
+        "depth": 78.5
+      },
+      "verified2d": null,
+      "source": {
+        "url": "https://download.se.com/files?p_Doc_Ref=Acti9_Catalogue_2017&p_File_Ext=.pdf",
+        "section": "iC60N curve C ordering table and 1–3 pole envelope",
+        "pinoutUrl": "https://download.se.com/files?p_Doc_Ref=iC60N_instruction&p_File_Name=iC60N.pdf&p_enDocType=Instruction%20sheet",
+        "pinout": "Pole connection drawings"
+      },
+      "pins": {
+        "1": "Pole 1, odd terminal",
+        "2": "Pole 1, even terminal",
+        "3": "Pole 2, odd terminal",
+        "4": "Pole 2, even terminal"
+      },
+      "macroProfile": {
+        "category": "breaker"
+      }
+    },
+    {
+      "orderNumber": "A9F74240",
+      "brand": "SE",
+      "category": "breaker",
+      "name": "Acti9 iC60N 2P C40",
+      "exact": true,
+      "dimensionsMm": {
+        "width": 36,
+        "height": 85,
+        "depth": 78.5
+      },
+      "verified2d": null,
+      "source": {
+        "url": "https://download.se.com/files?p_Doc_Ref=Acti9_Catalogue_2017&p_File_Ext=.pdf",
+        "section": "iC60N curve C ordering table and 1–3 pole envelope",
+        "pinoutUrl": "https://download.se.com/files?p_Doc_Ref=iC60N_instruction&p_File_Name=iC60N.pdf&p_enDocType=Instruction%20sheet",
+        "pinout": "Pole connection drawings"
+      },
+      "pins": {
+        "1": "Pole 1, odd terminal",
+        "2": "Pole 1, even terminal",
+        "3": "Pole 2, odd terminal",
+        "4": "Pole 2, even terminal"
+      },
+      "macroProfile": {
+        "category": "breaker"
+      }
+    },
+    {
+      "orderNumber": "A9F74263",
+      "brand": "SE",
+      "category": "breaker",
+      "name": "Acti9 iC60N 2P C63",
+      "exact": true,
+      "dimensionsMm": {
+        "width": 36,
+        "height": 85,
+        "depth": 78.5
+      },
+      "verified2d": null,
+      "source": {
+        "url": "https://download.se.com/files?p_Doc_Ref=Acti9_Catalogue_2017&p_File_Ext=.pdf",
+        "section": "iC60N curve C ordering table and 1–3 pole envelope",
+        "pinoutUrl": "https://download.se.com/files?p_Doc_Ref=iC60N_instruction&p_File_Name=iC60N.pdf&p_enDocType=Instruction%20sheet",
+        "pinout": "Pole connection drawings"
+      },
+      "pins": {
+        "1": "Pole 1, odd terminal",
+        "2": "Pole 1, even terminal",
+        "3": "Pole 2, odd terminal",
+        "4": "Pole 2, even terminal"
+      },
+      "macroProfile": {
+        "category": "breaker"
+      }
+    },
+    {
+      "orderNumber": "A9F74310",
+      "brand": "SE",
+      "category": "breaker",
+      "name": "Acti9 iC60N 3P C10",
+      "exact": true,
+      "dimensionsMm": {
+        "width": 54,
+        "height": 85,
+        "depth": 78.5
+      },
+      "verified2d": null,
+      "source": {
+        "url": "https://download.se.com/files?p_Doc_Ref=Acti9_Catalogue_2017&p_File_Ext=.pdf",
+        "section": "iC60N curve C ordering table and 1–3 pole envelope",
+        "pinoutUrl": "https://download.se.com/files?p_Doc_Ref=iC60N_instruction&p_File_Name=iC60N.pdf&p_enDocType=Instruction%20sheet",
+        "pinout": "Pole connection drawings"
+      },
+      "pins": {
+        "1": "Pole 1, odd terminal",
+        "2": "Pole 1, even terminal",
+        "3": "Pole 2, odd terminal",
+        "4": "Pole 2, even terminal",
+        "5": "Pole 3, odd terminal",
+        "6": "Pole 3, even terminal"
+      },
+      "macroProfile": {
+        "category": "breaker"
+      }
+    },
+    {
+      "orderNumber": "A9F74316",
+      "brand": "SE",
+      "category": "breaker",
+      "name": "Acti9 iC60N 3P C16",
+      "exact": true,
+      "dimensionsMm": {
+        "width": 54,
+        "height": 85,
+        "depth": 78.5
+      },
+      "verified2d": null,
+      "source": {
+        "url": "https://download.se.com/files?p_Doc_Ref=Acti9_Catalogue_2017&p_File_Ext=.pdf",
+        "section": "iC60N curve C ordering table and 1–3 pole envelope",
+        "pinoutUrl": "https://download.se.com/files?p_Doc_Ref=iC60N_instruction&p_File_Name=iC60N.pdf&p_enDocType=Instruction%20sheet",
+        "pinout": "Pole connection drawings"
+      },
+      "pins": {
+        "1": "Pole 1, odd terminal",
+        "2": "Pole 1, even terminal",
+        "3": "Pole 2, odd terminal",
+        "4": "Pole 2, even terminal",
+        "5": "Pole 3, odd terminal",
+        "6": "Pole 3, even terminal"
+      },
+      "macroProfile": {
+        "category": "breaker"
+      }
+    },
+    {
+      "orderNumber": "A9F74332",
+      "brand": "SE",
+      "category": "breaker",
+      "name": "Acti9 iC60N 3P C32",
+      "exact": true,
+      "dimensionsMm": {
+        "width": 54,
+        "height": 85,
+        "depth": 78.5
+      },
+      "verified2d": null,
+      "source": {
+        "url": "https://download.se.com/files?p_Doc_Ref=Acti9_Catalogue_2017&p_File_Ext=.pdf",
+        "section": "iC60N curve C ordering table and 1–3 pole envelope",
+        "pinoutUrl": "https://download.se.com/files?p_Doc_Ref=iC60N_instruction&p_File_Name=iC60N.pdf&p_enDocType=Instruction%20sheet",
+        "pinout": "Pole connection drawings"
+      },
+      "pins": {
+        "1": "Pole 1, odd terminal",
+        "2": "Pole 1, even terminal",
+        "3": "Pole 2, odd terminal",
+        "4": "Pole 2, even terminal",
+        "5": "Pole 3, odd terminal",
+        "6": "Pole 3, even terminal"
+      },
+      "macroProfile": {
+        "category": "breaker"
+      }
+    },
+    {
+      "orderNumber": "A9F74340",
+      "brand": "SE",
+      "category": "breaker",
+      "name": "Acti9 iC60N 3P C40",
+      "exact": true,
+      "dimensionsMm": {
+        "width": 54,
+        "height": 85,
+        "depth": 78.5
+      },
+      "verified2d": null,
+      "source": {
+        "url": "https://download.se.com/files?p_Doc_Ref=Acti9_Catalogue_2017&p_File_Ext=.pdf",
+        "section": "iC60N curve C ordering table and 1–3 pole envelope",
+        "pinoutUrl": "https://download.se.com/files?p_Doc_Ref=iC60N_instruction&p_File_Name=iC60N.pdf&p_enDocType=Instruction%20sheet",
+        "pinout": "Pole connection drawings"
+      },
+      "pins": {
+        "1": "Pole 1, odd terminal",
+        "2": "Pole 1, even terminal",
+        "3": "Pole 2, odd terminal",
+        "4": "Pole 2, even terminal",
+        "5": "Pole 3, odd terminal",
+        "6": "Pole 3, even terminal"
+      },
+      "macroProfile": {
+        "category": "breaker"
+      }
+    },
+    {
+      "orderNumber": "A9F74363",
+      "brand": "SE",
+      "category": "breaker",
+      "name": "Acti9 iC60N 3P C63",
+      "exact": true,
+      "dimensionsMm": {
+        "width": 54,
+        "height": 85,
+        "depth": 78.5
+      },
+      "verified2d": null,
+      "source": {
+        "url": "https://download.se.com/files?p_Doc_Ref=Acti9_Catalogue_2017&p_File_Ext=.pdf",
+        "section": "iC60N curve C ordering table and 1–3 pole envelope",
+        "pinoutUrl": "https://download.se.com/files?p_Doc_Ref=iC60N_instruction&p_File_Name=iC60N.pdf&p_enDocType=Instruction%20sheet",
+        "pinout": "Pole connection drawings"
+      },
+      "pins": {
+        "1": "Pole 1, odd terminal",
+        "2": "Pole 1, even terminal",
+        "3": "Pole 2, odd terminal",
+        "4": "Pole 2, even terminal",
+        "5": "Pole 3, odd terminal",
+        "6": "Pole 3, even terminal"
+      },
+      "macroProfile": {
+        "category": "breaker"
+      }
+    },
+    {
+      "orderNumber": "C103100S",
+      "brand": "SE",
+      "category": "breaker",
+      "name": "ComPacT NSX100NA 3P switch-disconnector",
+      "exact": true,
+      "dimensionsMm": {
+        "width": 105,
+        "height": 161,
+        "depth": 86
+      },
+      "verified2d": null,
+      "source": {
+        "url": "https://shop.se.com/pro/ae/en/product/c103100s-switch-disconnector-compact-nsx100na-3-poles-fixed-thermal-current-ith-100a/",
+        "section": "Exact fixed three-pole AC variant and its published envelope",
+        "pinout": null
+      },
+      "pins": {},
+      "notes": "Confirm the complete envelope with installed terminal shields and handle. No terminal-number map recorded.",
+      "macroProfile": {
+        "category": "breaker"
+      }
+    },
+    {
+      "orderNumber": "C163160S",
+      "brand": "SE",
+      "category": "breaker",
+      "name": "ComPacT NSX160NA 3P switch-disconnector",
+      "exact": true,
+      "dimensionsMm": {
+        "width": 105,
+        "height": 161,
+        "depth": 86
+      },
+      "verified2d": null,
+      "source": {
+        "url": "https://eshop.se.com/ae/c163160s-c163160s.html",
+        "section": "Official product description, fixed three-pole envelope",
+        "pinout": null
+      },
+      "pins": {},
+      "notes": "Confirm the complete envelope with installed terminal shields and handle. No terminal-number map recorded.",
+      "macroProfile": {
+        "category": "breaker"
+      }
+    },
+    {
+      "orderNumber": "LC1D09BD",
+      "brand": "SE",
+      "category": "contactor",
+      "name": "TeSys Deca 9 A 3P, 24 V DC coil",
+      "exact": true,
+      "dimensionsMm": {
+        "width": 45,
+        "height": 77,
+        "depth": 93
+      },
+      "verified2d": null,
+      "source": {
+        "url": "https://www.se.com/uk/en/product/LC1D09BD/",
+        "section": "Dimensions Drawings; Connections and Schema",
+        "pinout": "Dimensions Drawings; Connections and Schema"
+      },
+      "pins": {
+        "13": "NO auxiliary contact",
+        "14": "NO auxiliary contact",
+        "21": "NC auxiliary contact",
+        "22": "NC auxiliary contact",
+        "1/L1": "line phase 1",
+        "3/L2": "line phase 2",
+        "5/L3": "line phase 3",
+        "2/T1": "load phase 1",
+        "4/T2": "load phase 2",
+        "6/T3": "load phase 3",
+        "A1": "24 V DC coil +",
+        "A2": "24 V DC coil −"
+      },
+      "notes": "Dimensions without cover or add-on blocks.",
+      "macroProfile": {
+        "category": "relay"
+      }
+    },
+    {
+      "orderNumber": "LC1D12BD",
+      "brand": "SE",
+      "category": "contactor",
+      "name": "TeSys Deca 12 A 3P, 24 V DC coil",
+      "exact": true,
+      "dimensionsMm": {
+        "width": 45,
+        "height": 77,
+        "depth": 93
+      },
+      "verified2d": null,
+      "source": {
+        "url": "https://www.se.com/uk/en/product/LC1D12BD/",
+        "section": "Dimensions Drawings; Connections and Schema",
+        "pinout": "Dimensions Drawings; Connections and Schema"
+      },
+      "pins": {
+        "13": "NO auxiliary contact",
+        "14": "NO auxiliary contact",
+        "21": "NC auxiliary contact",
+        "22": "NC auxiliary contact",
+        "1/L1": "line phase 1",
+        "3/L2": "line phase 2",
+        "5/L3": "line phase 3",
+        "2/T1": "load phase 1",
+        "4/T2": "load phase 2",
+        "6/T3": "load phase 3",
+        "A1": "24 V DC coil +",
+        "A2": "24 V DC coil −"
+      },
+      "notes": "Dimensions without cover or add-on blocks.",
+      "macroProfile": {
+        "category": "relay"
+      }
+    },
+    {
+      "orderNumber": "LC1D18BD",
+      "brand": "SE",
+      "category": "contactor",
+      "name": "TeSys Deca 18 A 3P, 24 V DC coil",
+      "exact": true,
+      "dimensionsMm": {
+        "width": 45,
+        "height": 77,
+        "depth": 93
+      },
+      "verified2d": null,
+      "source": {
+        "url": "https://www.se.com/uk/en/product/LC1D18BD/",
+        "section": "Dimensions Drawings; Connections and Schema",
+        "pinout": "Dimensions Drawings; Connections and Schema"
+      },
+      "pins": {
+        "13": "NO auxiliary contact",
+        "14": "NO auxiliary contact",
+        "21": "NC auxiliary contact",
+        "22": "NC auxiliary contact",
+        "1/L1": "line phase 1",
+        "3/L2": "line phase 2",
+        "5/L3": "line phase 3",
+        "2/T1": "load phase 1",
+        "4/T2": "load phase 2",
+        "6/T3": "load phase 3",
+        "A1": "24 V DC coil +",
+        "A2": "24 V DC coil −"
+      },
+      "notes": "Dimensions without cover or add-on blocks.",
+      "macroProfile": {
+        "category": "relay"
+      }
+    },
+    {
+      "orderNumber": "LC1D25BD",
+      "brand": "SE",
+      "category": "contactor",
+      "name": "TeSys Deca 25 A 3P, 24 V DC coil",
+      "exact": true,
+      "dimensionsMm": {
+        "width": 45,
+        "height": 85,
+        "depth": 101
+      },
+      "verified2d": null,
+      "source": {
+        "url": "https://www.se.com/uk/en/product/LC1D25BD/",
+        "section": "Dimensions Drawings; Connections and Schema",
+        "pinout": "Dimensions Drawings; Connections and Schema"
+      },
+      "pins": {
+        "13": "NO auxiliary contact",
+        "14": "NO auxiliary contact",
+        "21": "NC auxiliary contact",
+        "22": "NC auxiliary contact",
+        "1/L1": "line phase 1",
+        "3/L2": "line phase 2",
+        "5/L3": "line phase 3",
+        "2/T1": "load phase 1",
+        "4/T2": "load phase 2",
+        "6/T3": "load phase 3",
+        "A1": "24 V DC coil +",
+        "A2": "24 V DC coil −"
+      },
+      "notes": "Depth includes cover and excludes add-on blocks.",
+      "macroProfile": {
+        "category": "relay"
+      }
+    },
+    {
+      "orderNumber": "RXM2AB2BD",
+      "brand": "SE",
+      "category": "relay",
+      "name": "Harmony RXM 12 A 2CO, 24 V DC coil",
+      "exact": true,
+      "dimensionsMm": null,
+      "verified2d": null,
+      "source": {
+        "url": "https://www.se.com/ie/en/product/RXM2AB2BD/",
+        "section": "Dimensions Drawings and RXM2 wiring diagram",
+        "pinout": "Dimensions Drawings and RXM2 wiring diagram"
+      },
+      "pins": {
+        "11": "pole 1 common",
+        "12": "pole 1 NC",
+        "14": "pole 1 NO",
+        "21": "pole 2 common",
+        "22": "pole 2 NC",
+        "24": "pole 2 NO",
+        "A1": "coil",
+        "A2": "coil"
+      },
+      "notes": "Relay envelope and occupied socket envelope are separate references.",
+      "macroProfile": {
+        "category": "relay"
+      }
+    },
+    {
+      "orderNumber": "RXZE2M114M",
+      "brand": "SE",
+      "category": "relay-socket",
+      "name": "Harmony RXZ mixed-terminal DIN socket",
+      "exact": true,
+      "dimensionsMm": null,
+      "verified2d": null,
+      "source": {
+        "url": "https://www.se.com/uk/en/product/RXZE2M114M/",
+        "section": "Exact socket and wiring diagram; verify populated contact locations against relay variant",
+        "pinout": null
+      },
+      "pins": {},
+      "macroProfile": {
+        "category": "relay-socket"
+      }
+    },
+    {
+      "orderNumber": "RE17RMMW",
+      "brand": "SE",
+      "category": "relay",
+      "name": "Harmony RE17 multifunction timing relay",
+      "exact": true,
+      "dimensionsMm": {
+        "width": 17.5,
+        "height": null,
+        "depth": null
+      },
+      "verified2d": null,
+      "source": {
+        "url": "https://www.se.com/uk/en/product/RE17RMMW/",
+        "section": "Exact product width and timer wiring diagram",
+        "pinout": null
+      },
+      "pins": {},
+      "macroProfile": {
+        "category": "relay"
+      }
+    },
+    {
+      "orderNumber": "NDR-75-24",
+      "brand": "MW",
+      "category": "power-supply",
+      "name": "NDR 75 W 24 V DC",
+      "exact": true,
+      "dimensionsMm": {
+        "width": 32,
+        "height": 125.2,
+        "depth": 102
+      },
+      "verified2d": null,
+      "source": {
+        "url": "https://www.meanwell.com/Upload/PDF/NDR-75/NDR-75-SPEC.PDF",
+        "section": "Mechanical specification and terminal assignment",
+        "pinout": "Mechanical specification and terminal assignment"
+      },
+      "pins": {
+        "L": "mains line",
+        "N": "neutral",
+        "FG": "protective chassis",
+        "-V": "DC return",
+        "+V": "DC output"
+      },
+      "macroProfile": {
+        "category": "psu"
+      }
+    },
+    {
+      "orderNumber": "NDR-240-24",
+      "brand": "MW",
+      "category": "power-supply",
+      "name": "NDR 240 W 24 V DC",
+      "exact": true,
+      "dimensionsMm": {
+        "width": 63,
+        "height": 125.2,
+        "depth": 113.5
+      },
+      "verified2d": null,
+      "source": {
+        "url": "https://www.meanwell.com/Upload/PDF/NDR-240/NDR-240-SPEC.PDF",
+        "section": "Mechanical specification and terminal assignment",
+        "pinout": "Mechanical specification and terminal assignment"
+      },
+      "pins": {
+        "L": "mains line",
+        "N": "neutral",
+        "FG": "protective chassis",
+        "-V": "DC return",
+        "+V": "DC output"
+      },
+      "macroProfile": {
+        "category": "psu"
+      }
+    },
+    {
+      "orderNumber": "6EP1332-5BA00",
+      "brand": "SIE",
+      "category": "power-supply",
+      "name": "SITOP PSU100C 24 V DC / 2.5 A",
+      "exact": true,
+      "dimensionsMm": {
+        "width": 45,
+        "height": 80,
+        "depth": 100
+      },
+      "verified2d": null,
+      "source": {
+        "url": "https://cache.industry.siemens.com/dl/files/785/55017785/att_919303/v1/A5E41553504-1-XA_OP-INST_SITOP-PSU100C-60W-100W_2017-05-09.pdf",
+        "section": "Technical data housing dimensions (excludes terminal projection)",
+        "additionalUrl": "https://cache.industry.siemens.com/dl/files/808/65647808/att_77988/v1/PSU100C_Handbuch_englisch_en-US.pdf",
+        "pinout": null
+      },
+      "pins": {},
+      "macroProfile": {
+        "category": "psu"
+      }
+    },
+    {
+      "orderNumber": "6EP1332-5BA10",
+      "brand": "SIE",
+      "category": "power-supply",
+      "name": "SITOP PSU100C 24 V DC / 4 A",
+      "exact": true,
+      "dimensionsMm": {
+        "width": 52.5,
+        "height": 80,
+        "depth": 100
+      },
+      "verified2d": null,
+      "source": {
+        "url": "https://cache.industry.siemens.com/dl/files/785/55017785/att_919303/v1/A5E41553504-1-XA_OP-INST_SITOP-PSU100C-60W-100W_2017-05-09.pdf",
+        "section": "Technical data housing dimensions (excludes terminal projection)",
+        "additionalUrl": "https://cache.industry.siemens.com/dl/files/808/65647808/att_77988/v1/PSU100C_Handbuch_englisch_en-US.pdf",
+        "pinout": null
+      },
+      "pins": {},
+      "macroProfile": {
+        "category": "psu"
+      }
+    },
+    {
+      "orderNumber": "6EP1333-2BA20",
+      "brand": "SIE",
+      "category": "power-supply",
+      "name": "SITOP PSU100S 24 V DC / 5 A",
+      "exact": true,
+      "dimensionsMm": {
+        "width": 50,
+        "height": 125,
+        "depth": 120
+      },
+      "verified2d": null,
+      "source": {
+        "url": "https://cache.industry.siemens.com/dl/files/863/109765863/att_981145/v1/SITOP_Orderoverview.pdf#page=2",
+        "section": "SITOP smart ordering table and product dimensions",
+        "pinout": null
+      },
+      "pins": {},
+      "macroProfile": {
+        "category": "psu"
+      }
+    },
+    {
+      "orderNumber": "6ES7214-1AG40-0XB0",
+      "brand": "SIE",
+      "category": "plc",
+      "name": "SIMATIC S7-1200 CPU 1214C DC/DC/DC",
+      "exact": true,
+      "dimensionsMm": {
+        "width": 110,
+        "height": 100,
+        "depth": 75
+      },
+      "verified2d": null,
+      "source": {
+        "url": "https://cache.industry.siemens.com/dl/files/302/109977302/att_1307432/v1/s71200_system_manual_en-US.pdf",
+        "section": "Appendix A CPU 1214C exact variant and connector tables",
+        "pinout": null
+      },
+      "pins": {},
+      "macroProfile": {
+        "category": "plc"
+      }
+    },
+    {
+      "orderNumber": "6ES7214-1AH50-0XB0",
+      "brand": "SIE",
+      "category": "plc",
+      "name": "SIMATIC S7-1200 G2 CPU 1214C DC/DC/DC",
+      "exact": true,
+      "dimensionsMm": {
+        "width": 70,
+        "height": 125,
+        "depth": null
+      },
+      "verified2d": null,
+      "source": {
+        "url": "https://support.industry.siemens.com/cs/attachments/109972011/S71200_G2_system_manual_en-US.pdf",
+        "section": "Technical specifications, CPU 1214C DC/DC/DC, X80 power connector diagram",
+        "pinout": "Technical specifications, CPU 1214C DC/DC/DC, X80 power connector diagram"
+      },
+      "pins": {
+        "X80:1": "DC power L+",
+        "X80:2": "ground",
+        "X80:4": "sensor supply L+",
+        "X80:5": "DC power M",
+        "X80:6": "sensor supply M"
+      },
+      "macroProfile": {
+        "category": "plc"
+      }
+    },
+    {
+      "orderNumber": "6ES7515-2TN03-0AB0",
+      "brand": "SIE",
+      "category": "plc",
+      "name": "SIMATIC S7-1500 CPU 1515T-2 PN",
+      "exact": true,
+      "dimensionsMm": {
+        "width": 70,
+        "height": 147,
+        "depth": 129
+      },
+      "verified2d": null,
+      "source": {
+        "url": "https://cache.industry.siemens.com/dl/files/329/109814329/att_1118824/v3/s71500_cpu_1515t_2_pn_manual_en-US_en-US.pdf",
+        "section": "Terminal assignment and technical specifications",
+        "pinout": "Terminal assignment and technical specifications"
+      },
+      "pins": {
+        "X1 P1 R": "PROFINET IRT",
+        "X1 P2 R": "PROFINET IRT",
+        "X2 P1": "PROFINET RT"
+      },
+      "macroProfile": {
+        "category": "plc"
+      }
+    },
+    {
+      "orderNumber": "6ES7131-6BH01-0BA0",
+      "brand": "SIE",
+      "category": "io-module",
+      "name": "SIMATIC ET 200SP DI 16x24VDC ST",
+      "exact": true,
+      "dimensionsMm": {
+        "width": 15,
+        "height": 73,
+        "depth": 58
+      },
+      "verified2d": null,
+      "source": {
+        "url": "https://support.industry.siemens.com/cs/attachments/59753540/et200sp_di_16x24vdc_st_manual_en-US_en-US.pdf",
+        "section": "Wiring chapter and exact module technical specifications",
+        "pinout": null
+      },
+      "pins": {},
+      "notes": "Terminal assignments depend on the selected compatible BaseUnit and wiring mode.",
+      "macroProfile": {
+        "category": "plc"
+      }
+    },
+    {
+      "orderNumber": "6ES7132-6BH01-0BA0",
+      "brand": "SIE",
+      "category": "io-module",
+      "name": "SIMATIC ET 200SP DQ 16x24VDC/0.5A ST",
+      "exact": true,
+      "dimensionsMm": null,
+      "verified2d": null,
+      "source": {
+        "url": "https://cache.industry.siemens.com/dl/files/564/59753564/att_863743/v2/et200sp_dq_16x24vdc_0_5a_st_manual_en-US_en-US.pdf",
+        "section": "Wiring chapter and exact module technical specifications",
+        "pinout": null
+      },
+      "pins": {},
+      "notes": "Terminal assignments depend on the selected compatible BaseUnit and wiring mode.",
+      "macroProfile": {
+        "category": "plc"
+      }
+    },
+    {
+      "orderNumber": "6ES7134-6HD01-0BA1",
+      "brand": "SIE",
+      "category": "io-module",
+      "name": "SIMATIC ET 200SP AI 4xU/I 2-wire ST",
+      "exact": true,
+      "dimensionsMm": {
+        "width": 15,
+        "height": 73,
+        "depth": 58
+      },
+      "verified2d": null,
+      "source": {
+        "url": "https://cache.industry.siemens.com/dl/files/624/59753624/att_75682/v1/et200sp_ai_4xu_i_2_wire_st_manual_fr-FR_fr-FR.pdf",
+        "section": "Wiring chapter and exact module technical specifications",
+        "pinout": null
+      },
+      "pins": {},
+      "notes": "Terminal assignments depend on the selected compatible BaseUnit and wiring mode.",
+      "macroProfile": {
+        "category": "plc"
+      }
+    },
+    {
+      "orderNumber": "6ES7135-6HD00-0BA1",
+      "brand": "SIE",
+      "category": "io-module",
+      "name": "SIMATIC ET 200SP AQ 4xU/I ST",
+      "exact": true,
+      "dimensionsMm": null,
+      "verified2d": null,
+      "source": {
+        "url": "https://cache.industry.siemens.com/dl/files/612/59753612/att_886744/v1/et200sp_aq_4xu_i_st_manual_en-US_en-US.pdf",
+        "section": "Wiring chapter and exact module technical specifications",
+        "pinout": null
+      },
+      "pins": {},
+      "notes": "Terminal assignments depend on the selected compatible BaseUnit and wiring mode.",
+      "macroProfile": {
+        "category": "plc"
+      }
+    },
+    {
+      "orderNumber": "6GK5005-0BA00-1AB2",
+      "brand": "SIE",
+      "category": "network",
+      "name": "SCALANCE XB005",
+      "exact": true,
+      "dimensionsMm": {
+        "width": 45,
+        "height": 100,
+        "depth": 87
+      },
+      "verified2d": null,
+      "source": {
+        "url": "https://support.industry.siemens.com/cs/attachments/109765561/SIMATIC_NET_IKPI_chap02_PROFINET_IE_English_2015.pdf#page=170",
+        "section": "XB-000 product variants, housing data and five RJ45 interfaces",
+        "pinout": "XB-000 product variants, housing data and five RJ45 interfaces",
+        "additionalUrl": "https://cache.industry.siemens.com/dl/files/419/109747419/att_1119488/v1/Siemens_EGH_Kernsortiment_2023_OK.pdf#page=78"
+      },
+      "pins": {
+        "P1": "RJ45 Ethernet port",
+        "P2": "RJ45 Ethernet port",
+        "P3": "RJ45 Ethernet port",
+        "P4": "RJ45 Ethernet port",
+        "P5": "RJ45 Ethernet port"
+      },
+      "macroProfile": {
+        "category": "switch"
+      }
+    },
+    {
+      "orderNumber": "6GK5004-1BD00-1AB2",
+      "brand": "SIE",
+      "category": "network",
+      "name": "SCALANCE XB004-1 multimode fiber",
+      "exact": true,
+      "dimensionsMm": null,
+      "verified2d": null,
+      "source": {
+        "url": "https://support.industry.siemens.com/cs/attachments/109765561/SIMATIC_NET_IKPI_chap02_PROFINET_IE_English_2015.pdf#page=170",
+        "section": "XB-000 ordering table and copper / fiber variant specifications",
+        "pinout": null
+      },
+      "pins": {},
+      "macroProfile": {
+        "category": "switch"
+      }
+    },
+    {
+      "orderNumber": "MB3170",
+      "brand": "MOXA",
+      "category": "gateway",
+      "name": "MGate MB3170 Modbus TCP/serial gateway",
+      "exact": true,
+      "dimensionsMm": {
+        "width": 29,
+        "height": 89.2,
+        "depth": 118.5
+      },
+      "verified2d": null,
+      "source": {
+        "url": "https://www.moxa.com/en/products/industrial-edge-connectivity/protocol-gateways/modbus-tcp-gateways/mgate-mb3170-mb3270-series/mgate-mb3170",
+        "section": "Downloads: MB3170/MB3270 datasheet, Physical Characteristics, enclosure without mounting ears",
+        "pinoutUrl": "https://www.moxa.com/en/products/industrial-edge-connectivity/protocol-gateways/modbus-tcp-gateways/mgate-mb3170-mb3270-series/mgate-mb3170",
+        "pinout": "Downloads: MB3170/MB3270 Quick Installation Guide v8.2, page 5, RS-232 DB9 and RS-485 2-wire terminal block"
+      },
+      "pins": {
+        "DB9:2": "RS-232 RXD",
+        "DB9:3": "RS-232 TXD",
+        "DB9:5": "RS-232 GND",
+        "RS-485 (2-wire):3": "Data+",
+        "RS-485 (2-wire):4": "Data-",
+        "RS-485 (2-wire):5": "GND"
+      },
+      "macroProfile": {
+        "category": "gateway"
+      }
+    },
+    {
+      "orderNumber": "IMC-21GA-SX-SC",
+      "brand": "MOXA",
+      "category": "fiber-converter",
+      "name": "IMC-21GA Gigabit multimode SC media converter",
+      "exact": true,
+      "dimensionsMm": {
+        "width": 30,
+        "height": 115,
+        "depth": 70
+      },
+      "verified2d": null,
+      "source": {
+        "url": "https://www.moxa.com/en/products/industrial-network-infrastructure/ethernet-media-converters/ethernet-to-fiber-media-converters/imc-21ga-series",
+        "section": "Downloads: IMC-21GA Quick Installation Guide v4.2, Panel Layout and Physical Characteristics",
+        "pinout": "Downloads: IMC-21GA Quick Installation Guide v4.2, Panel Layout and Physical Characteristics"
+      },
+      "pins": {
+        "G1": "RJ45 copper Ethernet",
+        "G2": "SC multimode fiber"
+      },
+      "macroProfile": {
+        "category": "fiber-converter"
+      }
+    },
+    {
+      "orderNumber": "6SL3210-5FE10-4UF0",
+      "brand": "SIE",
+      "category": "servo-drive",
+      "name": "SINAMICS V90 PN 400 V 0.4 kW servo drive",
+      "exact": true,
+      "dimensionsMm": {
+        "width": 60,
+        "height": 180,
+        "depth": 200
+      },
+      "verified2d": null,
+      "source": {
+        "url": "https://support.industry.siemens.com/cs/attachments/109757719/V90_PN_1FL6_op_instr_0418_en-US.pdf",
+        "section": "400 V drive dimensions and connecting section",
+        "pinout": null
+      },
+      "pins": {},
+      "macroProfile": {
+        "category": "servo"
+      }
+    },
+    {
+      "orderNumber": "ATV320U07N4C",
+      "brand": "SE",
+      "category": "vfd",
+      "name": "Altivar Machine ATV320 compact 0.75 kW 3-phase drive",
+      "exact": true,
+      "dimensionsMm": {
+        "width": 105,
+        "height": 142,
+        "depth": 158
+      },
+      "verified2d": null,
+      "source": {
+        "url": "https://iportal.se.com/Contents/docs/SQD-ATV320U07N4C_DATA%20SHEET.PDF",
+        "section": "Product dimensions, Dimensions Drawings and Connections and Schema",
+        "pinout": "Product dimensions, Dimensions Drawings and Connections and Schema"
+      },
+      "pins": {
+        "R/L1": "line phase 1",
+        "S/L2": "line phase 2",
+        "T/L3": "line phase 3",
+        "U/T1": "motor phase U",
+        "V/T2": "motor phase V",
+        "W/T3": "motor phase W",
+        "PE": "protective earth",
+        "STO": "safe torque off input",
+        "P24": "external supply input",
+        "R1A": "relay R1 NO",
+        "R1B": "relay R1 NC",
+        "R1C": "relay R1 common"
+      },
+      "notes": "Height is 188 mm with the EMC plate installed.",
+      "macroProfile": {
+        "category": "vfd"
+      }
+    },
+    {
+      "orderNumber": "3031364",
+      "brand": "PXC",
+      "category": "terminal",
+      "name": "ST 4 feed-through terminal",
+      "exact": true,
+      "dimensionsMm": {
+        "width": 6.2,
+        "height": 56,
+        "depth": 36.5
+      },
+      "verified2d": null,
+      "source": {
+        "url": "https://www.phoenixcontact.com/en-in/products/feed-through-terminal-block-st-4-3031364",
+        "section": "Technical data, dimensions and connection diagram",
+        "pinout": null
+      },
+      "pins": {},
+      "notes": "Two physical spring contacts. Any project terminal numbers label schematic positions, not stamped pin IDs. Mounted depth uses NS 35/7.5.",
+      "macroProfile": {
+        "category": "terminal"
+      }
+    },
+    {
+      "orderNumber": "3031487",
+      "brand": "PXC",
+      "category": "terminal",
+      "name": "ST 6 feed-through terminal",
+      "exact": true,
+      "dimensionsMm": {
+        "width": 8.2,
+        "height": 69.5,
+        "depth": 43.5
+      },
+      "verified2d": null,
+      "source": {
+        "url": "https://www.phoenixcontact.com/en-gb/products/feed-through-terminal-block-st-6-3031487?type=pdf#page=4",
+        "section": "Technical data, dimensions and connection diagram",
+        "pinout": null
+      },
+      "pins": {},
+      "notes": "Two physical spring contacts. Any project terminal numbers label schematic positions, not stamped pin IDs. Mounted depth uses NS 35/7.5.",
+      "macroProfile": {
+        "category": "terminal"
+      }
+    },
+    {
+      "orderNumber": "3031238",
+      "brand": "PXC",
+      "category": "terminal",
+      "name": "ST 2,5-PE protective conductor terminal",
+      "exact": true,
+      "dimensionsMm": {
+        "width": 5.2,
+        "height": 48.5,
+        "depth": 36.5
+      },
+      "verified2d": null,
+      "source": {
+        "url": "https://www.phoenixcontact.com/en-pc/products/spring-cage-ground-terminal-block-st-25-pe-3031238",
+        "section": "Technical data, dimensions and connection diagram",
+        "pinout": null
+      },
+      "pins": {},
+      "notes": "Two physical spring contacts. Any project terminal numbers label schematic positions, not stamped pin IDs. Mounted depth uses NS 35/7.5.",
+      "macroProfile": {
+        "category": "terminal"
+      }
+    },
+    {
+      "orderNumber": "XB2BA31C",
+      "brand": "SE",
+      "category": "operator",
+      "name": "Harmony XB2 green flush NO pushbutton",
+      "exact": true,
+      "dimensionsMm": null,
+      "verified2d": null,
+      "source": {
+        "url": "https://download.se.com/files?p_Doc_Ref=DIA1ED2190901EN&p_File_name=DIA1ED2190901EN.pdf",
+        "section": "Easy Harmony XB2 pushbutton selection and contact block drawings",
+        "pinout": null
+      },
+      "pins": {},
+      "macroProfile": {
+        "category": "operator"
+      }
+    },
+    {
+      "orderNumber": "XB2BA42C",
+      "brand": "SE",
+      "category": "operator",
+      "name": "Harmony XB2 red flush NC pushbutton",
+      "exact": true,
+      "dimensionsMm": null,
+      "verified2d": null,
+      "source": {
+        "url": "https://download.se.com/files?p_Doc_Ref=DIA1ED2190901EN&p_File_name=DIA1ED2190901EN.pdf",
+        "section": "Easy Harmony XB2 pushbutton selection and contact block drawings",
+        "pinout": null
+      },
+      "pins": {},
+      "macroProfile": {
+        "category": "operator"
+      }
+    },
+    {
+      "orderNumber": "E6C2-CWZ6C 1024P/R 2M",
+      "brand": "OMRON",
+      "category": "encoder",
+      "name": "E6C2 incremental encoder, NPN open collector, 1024 pulses/rev",
+      "exact": true,
+      "dimensionsMm": {
+        "width": 50,
+        "height": 50,
+        "depth": null
+      },
+      "verified2d": null,
+      "source": {
+        "url": "https://www.ia.omron.com/data_pdf/cat/e6c2-c_ds_e_6_4_csm493.pdf",
+        "section": "Ordering information and output circuit diagrams; Ø50 housing excludes shaft and cable",
+        "pinout": "Ordering information and output circuit diagrams; Ø50 housing excludes shaft and cable"
+      },
+      "pins": {
+        "Brown": "+Vcc",
+        "Blue": "0 V",
+        "Black": "phase A",
+        "White": "phase B",
+        "Orange": "phase Z"
+      },
+      "macroProfile": {
+        "category": "encoder"
+      }
+    },
+    {
+      "orderNumber": "E2B-M12KS04-WP-B1 2M",
+      "brand": "OMRON",
+      "category": "sensor",
+      "name": "E2B M12 short flush 4 mm PNP NO proximity sensor",
+      "exact": true,
+      "dimensionsMm": null,
+      "verified2d": null,
+      "source": {
+        "url": "https://www.ia.omron.com/products/family/3203/lineup.html",
+        "section": "Pre-wired M12 short body 4 mm lineup and I/O circuit diagrams",
+        "pinout": "Pre-wired DC 3-wire I/O circuit diagrams",
+        "pinoutUrl": "https://www.ia.omron.com/products/family/3203/connection.html"
+      },
+      "pins": {
+        "Brown": "DC +",
+        "Blue": "DC −",
+        "Black": "PNP NO output"
+      },
+      "macroProfile": {
+        "category": "sensor"
+      }
+    },
+    {
+      "orderNumber": "E2B-M12KS04-WP-C1 2M",
+      "brand": "OMRON",
+      "category": "sensor",
+      "name": "E2B M12 short flush 4 mm NPN NO proximity sensor",
+      "exact": true,
+      "dimensionsMm": null,
+      "verified2d": null,
+      "source": {
+        "url": "https://www.ia.omron.com/products/family/3203/lineup.html",
+        "section": "Pre-wired M12 short body 4 mm lineup and I/O circuit diagrams",
+        "pinout": "Pre-wired DC 3-wire I/O circuit diagrams",
+        "pinoutUrl": "https://www.ia.omron.com/products/family/3203/connection.html"
+      },
+      "pins": {
+        "Brown": "DC +",
+        "Blue": "DC −",
+        "Black": "NPN NO output"
+      },
+      "macroProfile": {
+        "category": "sensor"
+      }
+    },
+    {
+      "orderNumber": "D-M9P",
+      "brand": "SMC",
+      "category": "sensor",
+      "name": "D-M9P solid-state cylinder switch, PNP",
+      "exact": true,
+      "dimensionsMm": {
+        "width": 4,
+        "height": 2.8,
+        "depth": 22
+      },
+      "verified2d": null,
+      "source": {
+        "url": "https://ca01.smcworld.com/catalog/BEST-5-4-en/4-p0810-0856-sw_en/spdfdata/4-p0810-0856-sw_en_7sp.htm",
+        "section": "Solid State Auto Switch Direct Mounting Style: switch dimensions and PNP wiring",
+        "pinout": "Solid State Auto Switch Direct Mounting Style: switch dimensions and PNP wiring"
+      },
+      "pins": {
+        "Brown": "DC +",
+        "Blue": "DC −",
+        "Black": "PNP output"
+      },
+      "notes": "In-line sensor body dimensions exclude lead wire and mounting screw.",
+      "macroProfile": {
+        "category": "sensor"
+      }
+    },
+    {
+      "orderNumber": "SY3120-5LZ-M5",
+      "brand": "SMC",
+      "category": "solenoid",
+      "name": "SY3000 24 V DC solenoid valve with L connector",
+      "exact": true,
+      "dimensionsMm": null,
+      "verified2d": null,
+      "source": {
+        "url": "https://www.smcworld.com/webcatalog/s3s/ja-jp/detail/?partNumber=SY3120-5LZ-M5",
+        "section": "Exact valve ordering configuration",
+        "additionalUrl": "https://www.smcworld.com/support/faq/en/s.do?ca_id=702&id=2319&lang=en",
+        "pinout": null
+      },
+      "pins": {},
+      "macroProfile": {
+        "category": "solenoid"
+      }
+    },
+    {
+      "orderNumber": "6GK5216-0BA00-2AB2",
+      "brand": "SIE",
+      "category": "network",
+      "name": "SCALANCE XB216 PROFINET managed 16-port switch",
+      "exact": true,
+      "dimensionsMm": {
+        "width": 80,
+        "height": 117,
+        "depth": 109
+      },
+      "verified2d": null,
+      "source": {
+        "url": "https://cache.industry.siemens.com/dl/files/419/109747419/att_1119488/v1/Siemens_EGH_Kernsortiment_2023_OK.pdf#page=80",
+        "section": "SCALANCE XB200 family comparison; W × H × D",
+        "pinout": "16 copper interfaces and console; exact XB216 product description",
+        "pinoutUrl": "https://sieportal.siemens.com/en-au/products-services/detail/6GK5216-0BA00-2AB2?tree=CatalogTree"
+      },
+      "pins": {
+        "RJ45 × 16": "10/100 Ethernet ports",
+        "Console": "console interface"
+      },
+      "macroProfile": {
+        "category": "switch"
+      },
+      "notes": "Siemens 16-port reference. An exact manufacturer listing for a SCALANCE XB016 was not verified."
     }
   ]
 }

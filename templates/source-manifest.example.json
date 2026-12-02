@@ -1,0 +1,198 @@
+{
+  "schemaVersion": 1,
+  "sourceDocument": {
+    "id": "LINE01-LEGACY",
+    "fileName": "sample-legacy-layout.pdf",
+    "revision": "A",
+    "pageCount": 8,
+    "description": "虚构的旧图清单结构示例。页号为源文档中从 1 起算的顺序。"
+  },
+  "sourcePages": [
+    {
+      "sourcePage": 1,
+      "title": "机械与线缆总览"
+    },
+    {
+      "sourcePage": 2,
+      "title": "交流总进线与远程馈电"
+    },
+    {
+      "sourcePage": 3,
+      "title": "控制与维护供电"
+    },
+    {
+      "sourcePage": 4,
+      "title": "压装与输送驱动"
+    },
+    {
+      "sourcePage": 5,
+      "title": "控制器和网段"
+    },
+    {
+      "sourcePage": 6,
+      "title": "现场 I/O 与阀岛"
+    },
+    {
+      "sourcePage": 7,
+      "title": "急停与操作站"
+    },
+    {
+      "sourcePage": 8,
+      "title": "安装板及门板"
+    }
+  ],
+  "functionBlocks": [
+    {
+      "sourcePage": 1,
+      "functionGroup": "机械布局",
+      "requiredNativePageType": "overviewPages",
+      "targetNativePages": [
+        "=LINE01+c01/1"
+      ],
+      "pendingItems": []
+    },
+    {
+      "sourcePage": 1,
+      "functionGroup": "设备走线",
+      "requiredNativePageType": "overviewPages",
+      "targetNativePages": [
+        "=LINE01+c01/2"
+      ],
+      "pendingItems": []
+    },
+    {
+      "sourcePage": 2,
+      "functionGroup": "三相总进线",
+      "requiredNativePageType": "acPowerPages",
+      "targetNativePages": [
+        "=LINE01+c01/10"
+      ],
+      "pendingItems": []
+    },
+    {
+      "sourcePage": 2,
+      "functionGroup": "多路远程箱馈电",
+      "requiredNativePageType": "acPowerPages",
+      "targetNativePages": [
+        "=LINE01+c01/12"
+      ],
+      "pendingItems": []
+    },
+    {
+      "sourcePage": 3,
+      "functionGroup": "24 V 控制配电",
+      "requiredNativePageType": "powerPages",
+      "targetNativePages": [
+        "=LINE01+c01/20"
+      ],
+      "pendingItems": []
+    },
+    {
+      "sourcePage": 3,
+      "functionGroup": "220 V 辅助配电",
+      "requiredNativePageType": "acPowerPages",
+      "targetNativePages": [
+        "=LINE01+c01/30"
+      ],
+      "pendingItems": []
+    },
+    {
+      "sourcePage": 4,
+      "functionGroup": "伺服动力、编码器与 STO",
+      "requiredNativePageType": "servoPages",
+      "targetNativePages": [
+        "=LINE01+c01/50"
+      ],
+      "pendingItems": [
+        "核对成品编码器线束订货号并回读两端针脚。"
+      ]
+    },
+    {
+      "sourcePage": 4,
+      "functionGroup": "输送变频回路",
+      "requiredNativePageType": "motorPages",
+      "targetNativePages": [
+        "=LINE01+c01/60"
+      ],
+      "pendingItems": []
+    },
+    {
+      "sourcePage": 5,
+      "functionGroup": "PLC 通讯及 IP 表",
+      "requiredNativePageType": "networkPages",
+      "targetNativePages": [
+        "=LINE01+c01/100"
+      ],
+      "pendingItems": []
+    },
+    {
+      "sourcePage": 5,
+      "functionGroup": "交换机拓扑",
+      "requiredNativePageType": "networkPages",
+      "targetNativePages": [
+        "=LINE01+c01/105"
+      ],
+      "pendingItems": [
+        "导入精确宏并测量 P1 至 P4 原生针位。"
+      ]
+    },
+    {
+      "sourcePage": 6,
+      "functionGroup": "集中 PLC I/O",
+      "requiredNativePageType": "plcModulePages",
+      "targetNativePages": [
+        "=LINE01+c01/150"
+      ],
+      "pendingItems": []
+    },
+    {
+      "sourcePage": 6,
+      "functionGroup": "阀岛阵列",
+      "requiredNativePageType": "fieldPages",
+      "targetNativePages": [
+        "=LINE01+c01/200"
+      ],
+      "pendingItems": []
+    },
+    {
+      "sourcePage": 7,
+      "functionGroup": "双通道急停",
+      "requiredNativePageType": "safetyPages",
+      "targetNativePages": [
+        "=LINE01+c01/600"
+      ],
+      "pendingItems": [
+        "按实际选型确认监控复位、反馈与安全验收。"
+      ]
+    },
+    {
+      "sourcePage": 7,
+      "functionGroup": "HMI 操作站",
+      "requiredNativePageType": "operatorPages",
+      "targetNativePages": [
+        "=LINE01+c01/700"
+      ],
+      "pendingItems": []
+    },
+    {
+      "sourcePage": 8,
+      "functionGroup": "安装板",
+      "requiredNativePageType": "panelPages",
+      "targetNativePages": [
+        "=LINE01+c01/800"
+      ],
+      "pendingItems": [
+        "补齐伺服驱动器和插座的安装外形以及 RT=6 宏。"
+      ]
+    },
+    {
+      "sourcePage": 8,
+      "functionGroup": "柜门开孔",
+      "requiredNativePageType": "doorPages",
+      "targetNativePages": [
+        "=LINE01+c01/805"
+      ],
+      "pendingItems": []
+    }
+  ]
+}
