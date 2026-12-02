@@ -114,6 +114,7 @@ namespace EplanEngineering.Runtime
                     area.RequireInside(position);
             drawing.LayoutEvidence = new { mode = "auto", family = drawing.Spec.Section, frame = area.Frame, grid = area.Grid,
                 routes = routeEvidence.ToArray(), valveCables = valves.Length, distributionRails = rails.Count,
+                pendingArticles = PendingArticleIds(drawing, placements),
                 expectedConnections = drawing.ExpectedConnections.Count };
         }
 

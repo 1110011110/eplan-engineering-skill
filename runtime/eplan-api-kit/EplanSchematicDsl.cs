@@ -1,0 +1,354 @@
+
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Text.RegularExpressions;
+using Eplan.EplApi.Base;
+using Eplan.EplApi.DataModel;
+using Eplan.EplApi.DataModel.EObjects;
+using Eplan.EplApi.DataModel.MasterData;
+using G = Eplan.EplApi.DataModel.Graphics;
+
+namespace EplanEngineering.Runtime
+{
+    /// <summary>Native drawing helpers. Coordinates are in page model units.</summary>
+    public static class EplanSchematicDsl
+    {
+        public enum TeeStem { Down, Right, Up, Left }
+        public enum TerminalKind { FeedThrough, ProtectiveEarth, Neutral }
+        public const string PendingArticleText = "待核";
+
+        public static Page CreatePage(Project project, string plant, string location, string counter, string title,
+            DocumentTypeManager.DocumentType type = DocumentTypeManager.DocumentType.Circuit, string frame = null, double scale = 1)
+        {
+            if (!(scale > 0) || Double.IsInfinity(scale)) throw new ArgumentOutOfRangeException("scale");
+            var properties = new PagePropertyList();
+            properties.PAGE_COUNTER = counter;
+            if (!String.IsNullOrWhiteSpace(plant)) properties.DESIGNATION_PLANT = plant;
+            if (!String.IsNullOrWhiteSpace(location)) properties.DESIGNATION_LOCATION = location;
+            var page = new Page();
+            page.Create(project, type, properties);
+            if (!String.IsNullOrWhiteSpace(title)) page.Properties.PAGE_NOMINATIOMN = Localized(title);
+            if (!String.IsNullOrWhiteSpace(frame)) page.Properties.PAGE_FORMPLOT = Path.GetFileNameWithoutExtension(frame);
+            page.Properties.PAGE_SCALE = scale;
+            return page;
+        }
+
+        public static Function PlaceDevice(Page page, string fullTag, string library, string symbol, int variant,
+            PointD origin, string description = null, string partNumber = null, string[] pins = null,
+            bool main = true, string articleVariant = "1", bool pendingArticle = false)
+        {
+            var definition = Variant(page, library, symbol, variant);
+            if (pins != null && (pins.Length != definition.ConnectionPoints.Length || pins.Any(String.IsNullOrWhiteSpace)))
+                throw new ArgumentException("Supply one designation for every native symbol pin.", "pins");
+            var function = (Function)SymbolReference.Create(definition, page);
+            function.Location = origin;
+            function.Name = fullTag;
+            function.IsMainFunction = main;
+            if (description != null) function.Properties.FUNC_TEXT = Localized(description);
+            if (pins != null)
+            {
+                for (int i = 0; i < pins.Length; i++)
+                    function.Properties.FUNC_CONNECTIONDESIGNATION[i + 1] = pins[i];
+                ShowPins(function);
+            }
+            if (main && !String.IsNullOrWhiteSpace(partNumber))
+            {
+                function.AddArticleReference(partNumber, articleVariant, 1);
+                ShowArticlePartNr(function, new PointD(6, -4));
+            }
+            else if (main && pendingArticle)
+                MarkPending(function, description, new PointD(6, -4));
+            return function;
+        }
+
+        public static G.PropertyPlacement ShowArticlePartNr(SymbolReference symbol, PointD offset, double height = 1.6,
+            G.TextBase.JustificationType justification = G.TextBase.JustificationType.TopLeft)
+        {
+            AnyPropertyId property = Properties.Function.FUNC_ARTICLE_PARTNR;
+            property.Index = 1;
+            return ReplaceLabel(symbol, property, offset, height, justification);
+        }
+
+        public static void ArrangeLeftLabels(Function function, double left = -4, double top = 4,
+            double spacing = 2.8, double height = 1.6)
+        {
+            var align = G.TextBase.JustificationType.TopRight;
+            ReplaceLabel(function, Property(20010), new PointD(left, top), height, align);
+            ReplaceLabel(function, Properties.Function.FUNC_TEXT, new PointD(left, top - spacing), height, align);
+            if (function.ArticleReferences.Length != 0)
+                ShowArticlePartNr(function, new PointD(left, top - 2 * spacing), height, align);
+        }
+
+        public static void ShowPins(Function function, double offsetX = -2, double height = 1.6)
+        {
+            function.SwitchLocalPropertyPlacements(true);
+            foreach (var label in function.PropertyPlacements.Where(item => item.DisplayedProperty.AsInt == 20022).ToArray())
+                label.Remove();
+            for (short index = 1; index <= function.Pins.Length; index++)
+            {
+                PointD pin = function.Pins[index - 1].Location;
+                double offsetY = pin.Y >= 0 ? .5 : -.5;
+                var property = Property(20022);
+                property.Index = index;
+                EplanApiToolkit.ShowProperty(function, property, new PointD(pin.X + offsetX, pin.Y + offsetY),
+                    height, pin.Y >= 0 ? G.TextBase.JustificationType.BottomRight : G.TextBase.JustificationType.TopRight);
+            }
+        }
+
+        public static Function AddBreaker(Page page, string fullTag, PointD origin, int poles,
+            string partNumber = null, string description = null, string[] pins = null, int variant = 0,
+            string articleVariant = "1", bool pendingArticle = false)
+        {
+            if (poles < 1 || poles > 3) throw new ArgumentOutOfRangeException("poles");
+            string symbol = "FA" + poles.ToString(CultureInfo.InvariantCulture);
+            return PlaceDevice(page, fullTag, "IEC_symbol", symbol, variant, origin, description, partNumber,
+                pins ?? Enumerable.Range(1, 2 * poles).Select(pin => pin.ToString(CultureInfo.InvariantCulture)).ToArray(),
+                true, articleVariant, pendingArticle);
+        }
+
+        public static TerminalStrip AddTerminalStrip(Page page, string fullTag, PointD origin, string description = null)
+        {
+            var strip = (TerminalStrip)SymbolReference.Create(Variant(page, "SPECIAL", "TDEF", 0), page);
+            strip.Name = fullTag;
+            strip.Location = origin;
+            if (!String.IsNullOrWhiteSpace(description)) strip.Properties.FUNC_TEXT = Localized(description);
+            return strip;
+        }
+
+        /// <summary>Use the verified catalogue function definition for neutral terminals.</summary>
+        public static Terminal AddTerminal(Page page, string stripTag, string designation, PointD origin,
+            TerminalKind kind = TerminalKind.FeedThrough, bool isMainTerminal = true, string description = null,
+            FunctionDefinition functionDefinition = null, string symbol = null, int variant = 0)
+        {
+            if (String.IsNullOrWhiteSpace(designation) || designation.Contains(":"))
+                throw new ArgumentException("Supply a valid terminal designation.", "designation");
+            if (kind == TerminalKind.Neutral && functionDefinition == null)
+                throw new ArgumentException("Supply the verified native N-terminal function definition.", "functionDefinition");
+            if (functionDefinition != null && functionDefinition.FunctionCategory != Eplan.EplApi.Base.Enums.FunctionCategory.Terminal)
+                throw new ArgumentException("The supplied function definition must belong to the Terminal category.", "functionDefinition");
+            symbol = symbol ?? (kind == TerminalKind.ProtectiveEarth ? "X2_PE" : "X2_NB");
+            var terminal = (Terminal)SymbolReference.Create(Variant(page, "IEC_symbol", symbol, variant), page);
+            if (functionDefinition != null) terminal.FunctionDefinition = functionDefinition;
+            terminal.Location = origin;
+            terminal.Name = stripTag + ":" + designation;
+            terminal.IsMainTerminal = isMainTerminal;
+            if (!String.IsNullOrWhiteSpace(description)) terminal.Properties.FUNC_TEXT = Localized(description);
+            return terminal;
+        }
+
+        public static ConnectionDefinitionPoint AddWireNumber(Page page, string designation, PointD origin,
+            string color = null, bool visible = true, int variant = 0)
+        {
+            if (String.IsNullOrWhiteSpace(designation)) throw new ArgumentException("Supply a wire designation.", "designation");
+            var point = (ConnectionDefinitionPoint)PlaceSymbol(page, "CDPNG", variant, origin);
+            point.Properties.CONNECTION_DESIGNATION = designation;
+            color = color ?? StandardWireColor(designation);
+            if (!String.IsNullOrWhiteSpace(color)) point.Properties.CONNECTION_WIRENUMBER = color;
+            point.SwitchLocalPropertyPlacements(true);
+            foreach (var label in point.PropertyPlacements.ToArray()) label.IsVisible = false;
+            if (visible)
+                ReplaceLabel(point, Property(31011), new PointD(-1, 0), 1.45, G.TextBase.JustificationType.MiddleRight);
+            return point;
+        }
+
+        internal static string StandardWireColor(string designation)
+        {
+            const RegexOptions options = RegexOptions.IgnoreCase | RegexOptions.CultureInvariant;
+            if (Regex.IsMatch(designation, @"^(?:[A-Z][0-9]{2})?\d*PE$", options)) return "GNYE";
+            if (Regex.IsMatch(designation, @"^(?:[A-Z][0-9]{2})?N[0-9]*$", options)) return "LBU";
+            if (Regex.IsMatch(designation, @"^(?:[A-Z][0-9]{2})?(?:24|0)V[0-9]*$", options)) return "BU";
+            if (Regex.IsMatch(designation, @"^(?:[A-Z][0-9]{2})?[0-9]*L[1-3]$", options)) return "BK";
+            return null;
+        }
+
+        public static SymbolReference AddCorner(Page page, PointD origin, bool opensRight, bool opensUp)
+        {
+            return PlaceSymbol(page, "CO", opensRight ? (opensUp ? 1 : 0) : (opensUp ? 2 : 3), origin);
+        }
+
+        public static SymbolReference AddTee(Page page, PointD origin, TeeStem stem)
+        {
+            switch (stem)
+            {
+                case TeeStem.Down: return AddTee(page, origin, "TLRU", 0);
+                case TeeStem.Right: return AddTee(page, origin, "TOUR", 0);
+                case TeeStem.Up: return AddTee(page, origin, "TLRU", 2);
+                case TeeStem.Left: return AddTee(page, origin, "TOUR", 2);
+                default: throw new ArgumentOutOfRangeException("stem");
+            }
+        }
+
+        public static SymbolReference AddTee(Page page, PointD origin, string verifiedSymbol, int variant)
+        { return PlaceSymbol(page, verifiedSymbol, variant, origin); }
+
+        // Directions refer to the arrow. The electrical lead approaches from the opposite side.
+        public static InterruptionPoint AddInterruptionUp(Page page, string name, PointD origin, bool isStarSource = false)
+        { return AddInterruption(page, name, origin, "BPIN", 1, isStarSource); }
+
+        public static InterruptionPoint AddInterruptionDown(Page page, string name, PointD origin, bool isStarSource = false)
+        { return AddInterruption(page, name, origin, "BPIN", 3, isStarSource); }
+
+        public static InterruptionPoint AddInterruptionLeft(Page page, string name, PointD origin, bool isStarSource = false)
+        { return AddInterruption(page, name, origin, "BPIN", 2, isStarSource); }
+
+        public static InterruptionPoint AddInterruptionRight(Page page, string name, PointD origin, bool isStarSource = false)
+        { return AddInterruption(page, name, origin, "BP", 0, isStarSource); }
+
+        private static InterruptionPoint AddInterruption(Page page, string name, PointD origin, string symbol, int variant,
+            bool isStarSource)
+        {
+            var point = (InterruptionPoint)PlaceSymbol(page, symbol, variant, origin);
+            point.Name = name;
+            point.IsStarSource = isStarSource;
+            if (isStarSource)
+            {
+                point.Properties.INTERRUPTIONPOINT_SHOWALLCROSSREFERENCES = false;
+                point.Properties.INTERRUPTIONPOINT_SHOWALLCROSSREFERENCEDESTINATIONS = false;
+            }
+            return point;
+        }
+
+        public static Cable AddCableDefinition(Page page, string fullTag, PointD start, PointD end, bool main,
+            string type = null, string length = null, int wireCount = 0, string description = null,
+            string partNumber = null, string articleVariant = "1")
+        {
+            if (main && (String.IsNullOrWhiteSpace(type) || wireCount < 1))
+                throw new ArgumentException("The main cable definition needs a cable type and a positive core count.");
+            var cable = new Cable();
+            cable.Create(page, Variant(page, "SPECIAL", "CABDL", 0), start, end);
+            cable.Name = fullTag;
+            cable.IsMainFunction = main;
+            if (main)
+            {
+                cable.Properties.FUNC_CABLETYPE = type;
+                cable.Properties.FUNC_CABLEWIRECOUNT = wireCount.ToString(CultureInfo.InvariantCulture);
+                if (!String.IsNullOrWhiteSpace(length)) cable.Properties.FUNC_CABLELENGTH = length;
+                if (description != null) cable.Properties.FUNC_TEXT = Localized(description);
+                if (!String.IsNullOrWhiteSpace(partNumber))
+                {
+                    cable.AddArticleReference(partNumber, articleVariant, 1);
+                    ShowArticlePartNr(cable, new PointD(6, 2));
+                }
+            }
+            return cable;
+        }
+
+        public static Cable AddStrandCable(Page page, string fullTag, double top, double bottom, double trunkX,
+            IEnumerable<EplanApiToolkit.Strand> strands, string type, int wireCount, EplanApiToolkit.CableCoreMap cores,
+            string partNumber = null, string articleVariant = "1", string length = null, string description = null)
+        {
+            if (cores == null) throw new ArgumentNullException("cores");
+            return EplanApiToolkit.NativeStrandCable(page.Project, page, fullTag, top, bottom, trunkX, strands, type,
+                partNumber, articleVariant, length, wireCount, description == null ? null : Localized(description), cores);
+        }
+
+        public static LocationBox AddLocationBox(Page page, string plant, string location, PointD bottomLeft, PointD topRight,
+            string label = null)
+        {
+            RequireArea(bottomLeft, topRight);
+            var box = new LocationBox();
+            box.Create(page, Variant(page, "SPECIAL", "SC", 0));
+            box.Location = new PointD(bottomLeft.X, topRight.Y);
+            box.SetLogicalArea(bottomLeft, topRight);
+            box.Name = "=" + plant + "+" + location;
+            ReplaceLabel(box, Property(20010), new PointD(3, -2), 2.1, G.TextBase.JustificationType.TopLeft);
+            if (!String.IsNullOrWhiteSpace(label))
+                AddZoneLabel(page, label, new PointD(bottomLeft.X + 3, topRight.Y - 6), 1.8);
+            return box;
+        }
+
+        public static Function AddPanelPlate(Page page, string fullTag, PointD bottomLeft, PointD topRight, string text = null)
+        {
+            RequireArea(bottomLeft, topRight);
+            var panel = new Function();
+            panel.Create(page, Variant(page, "SPECIAL", "PAN", 0), bottomLeft, topRight);
+            panel.Name = fullTag;
+            if (!String.IsNullOrWhiteSpace(text)) panel.Properties.FUNC_TEXT = Localized(text);
+            return panel;
+        }
+
+        public static G.Rectangle AddWireDuct(Page page, PointD bottomLeft, PointD topRight, string label = "40×60",
+            double labelHeight = 1.6)
+        {
+            RequireArea(bottomLeft, topRight);
+            var body = new G.Rectangle();
+            body.Create(page);
+            body.SetArea(bottomLeft, topRight);
+            body.Pen = new G.Pen(7, 0, 1, .18, body.Pen.LineEndType);
+            if (!String.IsNullOrWhiteSpace(label))
+                AddZoneLabel(page, label, new PointD(bottomLeft.X + labelHeight, topRight.Y - labelHeight), labelHeight);
+            return body;
+        }
+
+        public static G.Line AddDinRail(Page page, PointD start, double length)
+        {
+            RequireArea(start, new PointD(start.X + length, start.Y + 1));
+            var rail = new G.Line();
+            rail.Create(page, start, new PointD(start.X + length, start.Y));
+            rail.Pen = new G.Pen(7, 0, 1, .18, rail.Pen.LineEndType);
+            return rail;
+        }
+
+        public static G.Text AddZoneLabel(Page page, string text, PointD anchor, double height = 1.6)
+        {
+            var label = new G.Text();
+            label.Create(page, Localized(text), height);
+            label.Location = anchor;
+            label.Justification = G.TextBase.JustificationType.TopLeft;
+            return label;
+        }
+
+        internal static void MarkPending(Function function, string description, PointD offset, double height = 1.6)
+        {
+            function.Properties.FUNC_TEXT = Localized(String.IsNullOrWhiteSpace(description) ?
+                PendingArticleText : PendingArticleText + " · " + description);
+            ReplaceLabel(function, Properties.Function.FUNC_TEXT, offset, height, G.TextBase.JustificationType.TopLeft);
+        }
+
+        internal static MultiLangString Localized(string value)
+        {
+            var text = new MultiLangString();
+            text.AddString(ISOCode.Language.L_en_US, value);
+            text.AddString(ISOCode.Language.L_zh_CN, value);
+            return text;
+        }
+
+        private static void RequireArea(PointD bottomLeft, PointD topRight)
+        {
+            if (new[] { bottomLeft.X, bottomLeft.Y, topRight.X, topRight.Y }.Any(
+                value => Double.IsNaN(value) || Double.IsInfinity(value)) ||
+                !(topRight.X > bottomLeft.X && topRight.Y > bottomLeft.Y))
+                throw new ArgumentException("Supply a finite positive width and height.");
+        }
+
+        private static SymbolVariant Variant(Page page, string library, string symbol, int variant)
+        { return EplanApiToolkit.SymbolVariantCache.Get(page.Project, library, symbol, variant); }
+
+        private static SymbolReference PlaceSymbol(Page page, string symbol, int variant, PointD origin)
+        {
+            var placed = SymbolReference.Create(Variant(page, "SPECIAL", symbol, variant), page);
+            placed.Location = origin;
+            return placed;
+        }
+
+        private static AnyPropertyId Property(int id)
+        {
+            var property = new AnyPropertyId();
+            property.AsInt = id;
+            return property;
+        }
+
+        private static G.PropertyPlacement ReplaceLabel(SymbolReference symbol, AnyPropertyId property, PointD offset,
+            double height, G.TextBase.JustificationType align)
+        {
+            symbol.SwitchLocalPropertyPlacements(true);
+            foreach (var existing in symbol.PropertyPlacements.Where(item =>
+                item.DisplayedProperty.AsInt == property.AsInt && item.DisplayedProperty.Index == property.Index).ToArray())
+                existing.Remove();
+            return EplanApiToolkit.ShowProperty(symbol, property, offset, height, align);
+        }
+    }
+}

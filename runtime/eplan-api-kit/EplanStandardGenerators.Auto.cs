@@ -71,26 +71,65 @@ namespace EplanEngineering.Runtime
             var protection = Object(topology, "positiveProtection");
             var protectionIn = Object(protection, "input");
             var protectionOut = Object(protection, "output");
+            var feeds = ReadPowerInputFeeds(topology);
             string minusId = Required(minus, "id"), plusId = Required(plus, "id");
-            string protectorId = Required(protectionIn, "id");
             string supplyId = Required(spec, "supplyId");
-            if ((supplyId != minusId && supplyId != plusId) || protectorId != Required(protectionOut, "id") ||
-                protectorId == minusId || protectorId == plusId || Required(protectionIn, "pin") == Required(protectionOut, "pin"))
-                throw new ArgumentException("Use one placed source and one distinct positive protector with separate input and output pins.");
-            if (minusId != plusId && (Required(rows[minusId], "deviceId") != Required(rows[plusId], "deviceId")))
-                throw new ArgumentException("Both DC source terminals must belong to the same supply device.");
+            string supplyDevice = Required(rows[supplyId], "deviceId");
+            bool hasDcProtection = protection.Count != 0;
+            string protectorId = hasDcProtection ? Required(protectionIn, "id") : null;
+            if ((!hasDcProtection && feeds.Length == 0) ||
+                (hasDcProtection && (protectorId != Required(protectionOut, "id") ||
+                 protectorId == minusId || protectorId == plusId || Required(protectionIn, "pin") == Required(protectionOut, "pin"))))
+                throw new ArgumentException("Declare a distinct DC output protector or a reviewed input breaker feed.");
+            if ((supplyId != minusId && supplyId != plusId) ||
+                new[] { minusId, plusId }.Any(id => Required(rows[id], "deviceId") != supplyDevice))
+                throw new ArgumentException("Both DC source terminals must belong to the designated supply device.");
+            var supplyPorts = feeds.Select(feed => Required(Object(feed, "supplyInput"), "id")).Distinct().ToArray();
+            var macroPorts = new HashSet<string>(new[] { minusId, plusId }.Distinct().SelectMany(id => Table(rows[id], "macroPorts"))
+                .Select(port => Required(port, "id")), StringComparer.Ordinal);
+            if (supplyPorts.Any(id => rows.ContainsKey(id) ? Required(rows[id], "deviceId") != supplyDevice : !macroPorts.Contains(id)))
+                throw new ArgumentException("Each breaker feed must end at the designated supply device or a declared native macro port.");
+            if (rows.Values.Count(row => Name(row, "role") == "supply") > 1)
+                throw new ArgumentException("One 24 V power source is allowed per page.");
             var branches = Table(spec, "branches").OrderBy(row => Integer(row, "number", 0))
                 .ThenBy(row => Integer(row, "segment", 0)).ToArray();
             if (branches.Length == 0)
                 throw new ArgumentException("24 VDC auto layout requires at least one paired branch.");
+            int group = Integer(spec, "group", 0);
+            if (group < 1 || group > 99)
+                throw new ArgumentException("Supply group must explicitly be 01–99.");
+            var branchNames = new HashSet<string>(StringComparer.Ordinal);
             var terminalStrip = new Dictionary<string, IDictionary<string, object>>(StringComparer.Ordinal);
             foreach (var branch in branches)
             {
+                string suffix = PowerBranchSuffix(branch, group);
+                if (!branchNames.Add(suffix))
+                    throw new ArgumentException("Duplicate 24 V branch or transfer segment: " + suffix);
+                bool spare = Boolean(branch, "spare", false);
                 foreach (string polarity in new[] { "return", "positive" })
                 {
                     var terminal = Object(branch, polarity + "Terminal");
+                    string endpointId = Required(branch, polarity);
+                    var row = rows[endpointId];
+                    var fitted = new Dictionary<string, object>(row, StringComparer.Ordinal);
+                    if (spare)
+                    {
+                        if (Name(row, "role") != "terminal" || terminal.Count != 0)
+                            throw new ArgumentException("A spare branch ends at its physical terminals.");
+                        fitted["description"] = "备用";
+                    }
+                    else if (Name(row, "role") == "interruption")
+                    {
+                        if (First(row, "tag", "name").Length == 0 && Name(row, "deviceId").Length == 0)
+                            fitted["tag"] = (polarity == "return" ? "0V" : "24V") + suffix;
+                        if (!Has(row, "endpointCount") && !Boolean(row, "starSource", false))
+                            fitted["endpointCount"] = 2;
+                        if (!Has(row, "variant") && Name(row, "symbol").Length == 0)
+                            fitted["variant"] = 3; // The lead enters the downward arrow from above.
+                    }
+                    rows[endpointId] = fitted;
                     if (terminal.Count == 0) continue;
-                    string terminalId = Required(terminal, "id"), endpointId = Required(branch, polarity);
+                    string terminalId = Required(terminal, "id");
                     Required(terminal, "pinEvidence");
                     if (!rows.ContainsKey(terminalId) || Name(rows[terminalId], "role") != "terminal" ||
                         Name(rows[endpointId], "role") != "interruption" || Integer(branch, "segment", 0) == 0)
@@ -98,8 +137,12 @@ namespace EplanEngineering.Runtime
                     terminalStrip.Add(endpointId, terminal);
                 }
             }
-            string[] used = new[] { minusId, plusId }.Distinct().Concat(new[] { protectorId }).Concat(
-                branches.SelectMany(branch => new[] { Required(branch, "return"), Required(branch, "positive") }))
+            var sourceIds = new[] { minusId, plusId }.Concat(supplyPorts.Where(id => rows.ContainsKey(id))).Distinct();
+            var breakerIds = feeds.Select(feed => Required(Object(feed, "breakerInput"), "id")).Distinct();
+            var infeedIds = feeds.Select(feed => Required(Object(feed, "source"), "id")).Distinct();
+            string[] used = sourceIds.Concat(breakerIds).Concat(infeedIds)
+                .Concat(hasDcProtection ? new[] { protectorId } : new string[0])
+                .Concat(branches.SelectMany(branch => new[] { Required(branch, "return"), Required(branch, "positive") }))
                 .Concat(terminalStrip.Values.Select(row => Required(row, "id"))).ToArray();
             if (used.Distinct().Count() != used.Length || !new HashSet<string>(used, StringComparer.Ordinal).SetEquals(rows.Keys))
                 throw new ArgumentException("Each 24 VDC auto placement must be assigned to exactly one topology role or branch endpoint.");
@@ -108,12 +151,12 @@ namespace EplanEngineering.Runtime
             double width = area.Right - area.Left, height = area.Top - area.Bottom;
             double spacing = Math.Ceiling(Math.Max(14, 3 * area.Grid) / area.Grid) * area.Grid;
             double span = (branches.Length - 1) * spacing;
-            double rowSpacing = Math.Ceiling(Math.Max(30, 6 * area.Grid) / area.Grid) * area.Grid;
+            double rowSpacing = Math.Ceiling(Math.Max(feeds.Length == 0 ? 30 : 8, (feeds.Length == 0 ? 6 : 2) * area.Grid) / area.Grid) * area.Grid;
             double staggerCorrection = Math.Min(2 * area.Grid, (branches.Length - 1) * rowSpacing / 4);
             double middle = area.Left + width / 2 + staggerCorrection;
-            double fromY = area.Snap(area.Bottom + height * .69 + staggerCorrection);
-            double protectY = area.Snap(area.Bottom + height * .53 + staggerCorrection);
-            double terminalY = area.Snap(area.Bottom + height * .32 + (branches.Length - 1) * rowSpacing / 2 + staggerCorrection);
+            double fromY = area.Snap(area.Bottom + height * (feeds.Length == 0 ? .69 : .55) + staggerCorrection);
+            double protectY = area.Snap(area.Bottom + height * (feeds.Length == 0 ? .53 : .40) + staggerCorrection);
+            double terminalY = area.Snap(area.Bottom + height * (feeds.Length == 0 ? .32 : .16) + (branches.Length - 1) * rowSpacing / 2 + staggerCorrection);
             double railY = terminalY + spacing;
             double negativeX = area.Snap(middle - width * .158 - span / 2);
             double positiveX = area.Snap(middle + width * .202 - span / 2);
@@ -122,27 +165,40 @@ namespace EplanEngineering.Runtime
                 sourceLocations[minusId] = new PointD(area.Snap(middle), fromY);
             else
                 sourceLocations.Add(plusId, new PointD(positiveX, fromY));
-            PlacePowerRows(drawing, rows, sourceLocations, area, true);
+            int supplyColumn = 0;
+            foreach (string port in supplyPorts.Where(id => rows.ContainsKey(id) && !sourceLocations.ContainsKey(id)))
+                sourceLocations.Add(port, new PointD(area.Snap(middle) + supplyColumn++ * 2 * area.Grid,
+                    fromY + Math.Max(18, 4 * area.Grid)));
+            PlacePowerRows(drawing, rows, sourceLocations, area, true, feeds.Length != 0);
 
             var returnFeed = ReadPowerPin(drawing, minus, PinBase.Directions.Down);
             var sourcePositive = ReadPowerPin(drawing, plus, PinBase.Directions.Down);
-            PlacePowerRows(drawing, rows, new Dictionary<string, PointD> {
-                { protectorId, new PointD(sourcePositive.Point.X, protectY) } }, area, true);
-            var input = ReadPowerPin(drawing, protectionIn, PinBase.Directions.Up);
-            if (!Near(input.Point.X, sourcePositive.Point.X))
+            PowerPin input = null, positiveFeed = sourcePositive;
+            if (hasDcProtection)
             {
-                if (drawing.InsertedMacros.Contains(input.Id))
-                    throw new ArgumentException("The protection macro's native input does not align with the positive feed lane.");
-                var position = input.Symbol.Location;
-                var moved = new PointD(position.X + sourcePositive.Point.X - input.Point.X, position.Y);
-                area.RequireInside(moved);
-                input.Symbol.Location = moved;
+                PlacePowerRows(drawing, rows, new Dictionary<string, PointD> {
+                    { protectorId, new PointD(sourcePositive.Point.X, protectY) } }, area, true);
                 input = ReadPowerPin(drawing, protectionIn, PinBase.Directions.Up);
+                if (!Near(input.Point.X, sourcePositive.Point.X))
+                {
+                    if (drawing.InsertedMacros.Contains(input.Id))
+                        throw new ArgumentException("The protection macro's native input does not align with the positive feed lane.");
+                    var position = input.Symbol.Location;
+                    var moved = new PointD(position.X + sourcePositive.Point.X - input.Point.X, position.Y);
+                    area.RequireInside(moved);
+                    input.Symbol.Location = moved;
+                    input = ReadPowerPin(drawing, protectionIn, PinBase.Directions.Up);
+                }
+                positiveFeed = ReadPowerPin(drawing, protectionOut, PinBase.Directions.Down);
+                if (input.Index == positiveFeed.Index || sourcePositive.Point.Y <= input.Point.Y || input.Point.Y <= positiveFeed.Point.Y)
+                    throw new ArgumentException("The DC protector needs separate input and output pins along its feed.");
             }
-            var positiveFeed = ReadPowerPin(drawing, protectionOut, PinBase.Directions.Down);
-            if (input.Index == positiveFeed.Index || sourcePositive.Point.Y <= input.Point.Y ||
-                input.Point.Y <= positiveFeed.Point.Y || positiveFeed.Point.Y <= railY || returnFeed.Point.Y <= railY ||
-                returnFeed.Point.X + span + area.Grid >= Math.Min(positiveFeed.Point.X, sourcePositive.Point.X))
+            bool shiftCombs = returnFeed.Point.X + span + area.Grid >= Math.Min(positiveFeed.Point.X, sourcePositive.Point.X);
+            double returnLane = shiftCombs ? Math.Min(negativeX, returnFeed.Point.X) : returnFeed.Point.X;
+            double positiveLane = shiftCombs ? Math.Max(positiveX, positiveFeed.Point.X) : positiveFeed.Point.X;
+            if (positiveFeed.Point.Y <= railY || returnFeed.Point.Y <= railY ||
+                returnFeed.Point.X >= Math.Min(positiveFeed.Point.X, sourcePositive.Point.X) ||
+                returnLane + span + area.Grid >= positiveLane)
                 throw new ArgumentException("Native pins cannot form two separated, downward 24 VDC rail corridors on the fitted frame.");
 
             var terminals = new Dictionary<string, PointD>(StringComparer.Ordinal);
@@ -150,8 +206,8 @@ namespace EplanEngineering.Runtime
             {
                 // Lower branch leads run outside the earlier device boxes on both sides.
                 double y = terminalY - i * rowSpacing;
-                terminals.Add(Required(branches[i], "return"), new PointD(returnFeed.Point.X + (branches.Length - 1 - i) * spacing, y));
-                terminals.Add(Required(branches[i], "positive"), new PointD(positiveFeed.Point.X + i * spacing, y));
+                terminals.Add(Required(branches[i], "return"), new PointD(returnLane + (branches.Length - 1 - i) * spacing, y));
+                terminals.Add(Required(branches[i], "positive"), new PointD(positiveLane + i * spacing, y));
             }
             var stripAnchors = terminalStrip.ToDictionary(pair => Required(pair.Value, "id"),
                 pair => terminals[pair.Key], StringComparer.Ordinal);
@@ -174,16 +230,33 @@ namespace EplanEngineering.Runtime
                 terminals[terminal.Key] = new PointD(lane, area.Snap(outgoing.Point.Y - 4 * area.Grid));
             }
             PlacePowerRows(drawing, rows, terminals, area, false);
-            var pins = new List<PowerPin> { returnFeed, sourcePositive, input, positiveFeed };
+            var pins = new List<PowerPin> { returnFeed, positiveFeed };
             TrackAutoNet(drawing, returnFeed, "return");
-            TrackAutoNet(drawing, sourcePositive, "unprotected");
-            TrackAutoNet(drawing, input, "unprotected");
             TrackAutoNet(drawing, positiveFeed, "positive");
+            if (hasDcProtection)
+            {
+                pins.Add(sourcePositive);
+                pins.Add(input);
+                TrackAutoNet(drawing, sourcePositive, "unprotected");
+                TrackAutoNet(drawing, input, "unprotected");
+            }
             var combBranches = new List<IDictionary<string, object>>();
             foreach (var branch in branches)
             {
                 var fittedBranch = new Dictionary<string, object>(branch, StringComparer.Ordinal);
                 combBranches.Add(fittedBranch);
+                string destination = Boolean(branch, "spare", false) ? "备用" : Name(branch, "destination");
+                if (destination.Length != 0)
+                {
+                    var left = terminals[Required(branch, "return")];
+                    var right = terminals[Required(branch, "positive")];
+                    var caption = EplanSchematicDsl.AddZoneLabel(drawing.Page, destination,
+                        new PointD((left.X + right.X) / 2, Math.Min(left.Y, right.Y) + (feeds.Length == 0 ? 3 : 1) * area.Grid), 1.6);
+                    caption.Justification = Eplan.EplApi.DataModel.Graphics.TextBase.JustificationType.TopCenter;
+                    var bounds = caption.GetBoundingBox();
+                    if (bounds.Any(point => point.X <= left.X + area.Grid || point.X >= right.X - area.Grid))
+                        throw new ArgumentException("Shorten the branch destination caption to fit the space between the two combs.");
+                }
                 foreach (string polarity in new[] { "return", "positive" })
                 {
                     var reference = new Dictionary<string, object> {
@@ -203,6 +276,7 @@ namespace EplanEngineering.Runtime
                         throw new ArgumentException("A native branch pin is outside its assigned comb lane: " + terminal.Id + ".");
                     pins.Add(terminal);
                     TrackAutoNet(drawing, terminal, polarity);
+                    if (shiftCombs) ValidateSupplyLabel(drawing, terminal.Symbol, (polarity == "return" ? "0V" : "24V") + PowerBranchSuffix(branch, group));
                     PowerPin outgoing;
                     if (throughOutputs.TryGetValue(terminal.Id, out outgoing))
                     {
@@ -228,21 +302,175 @@ namespace EplanEngineering.Runtime
                         pin.Id, pin.Name, pin.Point.X, pin.Point.Y, area.Grid));
             }
 
-            int group = Integer(spec, "group", 0);
-            if (group < 1 || group > 99)
-                throw new ArgumentException("Supply group must explicitly be 01–99.");
-            Route(drawing, new Dictionary<string, object> { { "from", sourcePositive.Reference() },
-                { "to", input.Reference() }, { "number", "24V" + group.ToString("00", Invariant) } });
-            Power(drawing, new Dictionary<string, object> { { "railY", railY },
-                { "returnFeed", returnFeed.Reference() }, { "positiveFeed", positiveFeed.Reference() } }, combBranches.ToArray());
+            if (shiftCombs)
+            {
+                PlaceShiftedPowerComb(drawing, area, returnFeed, returnLane, railY, combBranches, "return");
+                PlaceShiftedPowerComb(drawing, area, positiveFeed, positiveLane, railY, combBranches, "positive");
+            }
+            else
+                Power(drawing, new Dictionary<string, object> { { "railY", railY },
+                    { "returnFeed", returnFeed.Reference() }, { "positiveFeed", positiveFeed.Reference() } }, combBranches.ToArray());
+            if (hasDcProtection)
+                Route(drawing, new Dictionary<string, object> { { "from", sourcePositive.Reference() },
+                    { "to", input.Reference() }, { "number", "24V" + group.ToString("00", Invariant) } });
+            PlacePowerInfeed(drawing, area, rows, feeds, railY);
             foreach (var placed in drawing.Page.AllFirstLevelPlacements)
                 foreach (var point in placed.GetBoundingBox())
                     area.RequireInside(point);
             drawing.LayoutEvidence = new { mode = "auto", frame = area.Frame, grid = area.Grid,
-                workingArea = new { left = area.Left, right = area.Right, bottom = area.Bottom, top = area.Top },
+                workingArea = new { left = area.Left, right = area.Right, bottom = area.Bottom, top = area.Top }, shiftedCombs = shiftCombs,
                 pins = pins.Select(pin => new { id = pin.Id, name = pin.Name, index = pin.Index,
-                    x = pin.Point.X, y = pin.Point.Y }).ToArray(), throughTerminals = terminalStrip.Count,
+                    x = pin.Point.X, y = pin.Point.Y }).ToArray(), throughTerminals = terminalStrip.Count, inputFeeds = feeds.Length,
+                spareBranches = branches.Count(branch => Boolean(branch, "spare", false)), pendingArticles = PendingArticleIds(drawing, rows),
                 expectedConnections = drawing.ExpectedConnections.Count };
+        }
+
+        private static void PlaceShiftedPowerComb(Drawing drawing, PowerArea area, PowerPin feed, double lane,
+            double railY, IEnumerable<IDictionary<string, object>> branches, string polarity)
+        {
+            var exits = branches.Select(branch =>
+            {
+                var endpoint = new Dictionary<string, object> {
+                    { "id", Required(branch, polarity) }, { "pin", Required(branch, polarity + "Pin") }
+                };
+                if (Has(branch, polarity + "PinIndex"))
+                    endpoint["pinIndex"] = branch[polarity + "PinIndex"];
+                return ReadPowerPin(drawing, endpoint, PinBase.Directions.Up);
+            }).OrderBy(pin => pin.Point.X).ToArray();
+
+            if (!Near(lane, feed.Point.X))
+            {
+                double bendY = area.Snap((feed.Point.Y + railY) / 2);
+                if (bendY <= railY || bendY >= feed.Point.Y)
+                    throw new ArgumentException("Reserve at least two grid intervals above each offset comb.");
+                NativePath(drawing, new[] { feed.Point, new PointD(feed.Point.X, bendY),
+                    new PointD(lane, bendY), new PointD(lane, railY) });
+            }
+
+            for (int i = 0; i < exits.Length; i++)
+            {
+                var exit = exits[i];
+                var joint = new PointD(exit.Point.X, railY);
+                area.RequireInside(joint);
+                if (exits.Length > 1)
+                {
+                    if (i == 0) EplanSchematicDsl.AddTee(drawing.Page, joint, EplanSchematicDsl.TeeStem.Right);
+                    else if (i == exits.Length - 1) EplanSchematicDsl.AddCorner(drawing.Page, joint, false, false);
+                    else EplanSchematicDsl.AddTee(drawing.Page, joint, EplanSchematicDsl.TeeStem.Down);
+                }
+                Expect(drawing, feed.Symbol, feed.Index, exit.Symbol, exit.Index);
+            }
+        }
+
+        private static IDictionary<string, object>[] ReadPowerInputFeeds(IDictionary<string, object> topology)
+        {
+            var feeds = Table(topology, "inputFeeds").ToArray();
+            foreach (var feed in feeds)
+            {
+                foreach (string key in new[] { "source", "breakerInput", "breakerOutput", "supplyInput" })
+                {
+                    var endpoint = Object(feed, key);
+                    Required(endpoint, "id");
+                    Required(endpoint, "pin");
+                }
+                var input = Object(feed, "breakerInput");
+                var output = Object(feed, "breakerOutput");
+                if (Required(input, "id") != Required(output, "id") || Required(input, "pin") == Required(output, "pin"))
+                    throw new ArgumentException("Each input feed must pass through two distinct pins of the same breaker.");
+            }
+            return feeds;
+        }
+
+        private static bool IsPendingArticle(IDictionary<string, object> row, IDictionary<string, object> device)
+        {
+            return First(device, "partNumber", "partNr", "model").Length == 0 &&
+                (Boolean(row, "pendingArticle", false) || Boolean(device, "pendingArticle", false) ||
+                 String.Equals(Name(row, "status"), "pending", StringComparison.OrdinalIgnoreCase) ||
+                 String.Equals(Name(device, "status"), "pending", StringComparison.OrdinalIgnoreCase));
+        }
+
+        private static string[] PendingArticleIds(Drawing drawing, IEnumerable<KeyValuePair<string, IDictionary<string, object>>> rows)
+        {
+            return rows.Where(entry =>
+            {
+                string deviceId = Name(entry.Value, "deviceId");
+                var device = deviceId.Length == 0 ? entry.Value : Device(drawing, deviceId);
+                string role = Name(entry.Value, "role");
+                return role != "terminal" && role != "interruption" &&
+                    Boolean(entry.Value, "main", role != "auxiliary") && IsPendingArticle(entry.Value, device);
+            }).Select(entry => entry.Key).ToArray();
+        }
+
+        private static void MarkPendingAutoDevice(Drawing drawing, string id, IDictionary<string, object> row)
+        {
+            string deviceId = Name(row, "deviceId");
+            var device = deviceId.Length == 0 ? row : Device(drawing, deviceId);
+            if (!IsPendingArticle(row, device)) return;
+            SymbolReference reference;
+            if (!drawing.Functions.TryGetValue(id, out reference)) return;
+            var function = reference as Function;
+            if (function == null || function is Eplan.EplApi.DataModel.EObjects.Terminal ||
+                !Boolean(row, "main", Name(row, "role") != "auxiliary")) return;
+            if (Name(row, "symbol") == "DCP" && !function.IsMainFunction)
+                function = drawing.Page.Functions.OfType<BoxedDevice>().SingleOrDefault(item => item.Name == function.Name && item.IsMainFunction);
+            if (function == null) return;
+            foreach (var article in function.ArticleReferences.ToArray())
+                function.RemoveArticleReference(article);
+            drawing.Missing.Remove(id + ": exact article number missing.");
+            string description = First(row, "description", "functionText");
+            if (description.Length == 0 && Boolean(row, "inheritDescription", true))
+                description = First(device, "description", "functionText", "name");
+            var label = Object(row, "functionLabel");
+            var offset = label.Count == 0 ? new PointD(6, -4) : Point(label);
+            EplanSchematicDsl.MarkPending(function, description, offset, Number(label, "height", 1.6));
+        }
+
+        private static void PlacePowerInfeed(Drawing drawing, PowerArea area,
+            IDictionary<string, IDictionary<string, object>> rows, IDictionary<string, object>[] feeds, double railY)
+        {
+            if (feeds.Length == 0) return;
+            var inputArea = new PowerArea { Left = area.Left, Right = area.Right, Top = area.Top, Grid = area.Grid,
+                Bottom = railY + area.Grid, Frame = area.Frame };
+            double spacing = Math.Max(8 * area.Grid, 20);
+            double center = area.Snap((area.Left + area.Right) / 2);
+            double sourceY = area.Snap(area.Top - 3 * area.Grid);
+            var used = new HashSet<string>(StringComparer.Ordinal);
+            var supplyPins = feeds.Select(feed => CircuitEndpoint(drawing, Object(feed, "supplyInput"), used)).ToArray();
+            double breakerY = area.Snap((sourceY + supplyPins.Max(pin => pin.Point.Y)) / 2);
+            var sourcePins = new Dictionary<string, PointD>(StringComparer.Ordinal);
+            var breakerPins = new Dictionary<string, PointD>(StringComparer.Ordinal);
+            for (int i = 0; i < feeds.Length; i++)
+            {
+                double x = area.Snap(center + (i - (feeds.Length - 1) / 2.0) * spacing);
+                string source = Required(Object(feeds[i], "source"), "id");
+                string breaker = Required(Object(feeds[i], "breakerInput"), "id");
+                if (!sourcePins.ContainsKey(source)) sourcePins.Add(source, new PointD(x, sourceY));
+                if (!breakerPins.ContainsKey(breaker)) breakerPins.Add(breaker, new PointD(x, breakerY));
+            }
+            PlacePowerRows(drawing, rows, sourcePins, area, true);
+            PlacePowerRows(drawing, rows, breakerPins, area, true);
+            for (int i = 0; i < feeds.Length; i++)
+            {
+                var feed = feeds[i];
+                PowerPin source = CircuitEndpoint(drawing, Object(feed, "source"), used);
+                PowerPin breakerInput = CircuitEndpoint(drawing, Object(feed, "breakerInput"), used);
+                PowerPin breakerOutput = CircuitEndpoint(drawing, Object(feed, "breakerOutput"), used);
+                PlacePowerInfeedLeg(drawing, inputArea, source, breakerInput, Name(feed, "number"));
+                PlacePowerInfeedLeg(drawing, inputArea, breakerOutput, supplyPins[i], Name(feed, "loadNumber"));
+            }
+        }
+
+        private static void PlacePowerInfeedLeg(Drawing drawing, PowerArea area, PowerPin from, PowerPin to, string number)
+        {
+            var vertices = AutoCircuitRoute(drawing, area, from, to);
+            NativePath(drawing, vertices);
+            string net = "input:" + from.Id + ":" + from.Index.ToString(Invariant);
+            TrackAutoNet(drawing, from, net);
+            TrackAutoNet(drawing, to, net);
+            if (number.Length != 0)
+                PlaceWireNumber(drawing, from.Symbol, from.Index, to.Symbol, to.Index, number,
+                    new PointD((vertices[0].X + vertices[1].X) / 2, (vertices[0].Y + vertices[1].Y) / 2));
+            Expect(drawing, from.Symbol, from.Index, to.Symbol, to.Index);
         }
 
         private static PowerPin ReadThroughTerminalPin(Drawing drawing, IDictionary<string, object> row, string role,
@@ -258,7 +486,7 @@ namespace EplanEngineering.Runtime
         }
 
         private static void PlacePowerRows(Drawing drawing, IDictionary<string, IDictionary<string, object>> rows,
-            IDictionary<string, PointD> anchors, PowerArea area, bool pointsDown)
+            IDictionary<string, PointD> anchors, PowerArea area, bool pointsDown, bool mixedDirections = false)
         {
             foreach (var anchor in anchors)
             {
@@ -268,22 +496,26 @@ namespace EplanEngineering.Runtime
                     row["nativeSymbolOnly"] = true;
                 row["x"] = anchor.Value.X;
                 row["y"] = anchor.Value.Y;
+                string deviceId = Name(row, "deviceId");
+                var device = deviceId.Length == 0 ? row : Device(drawing, deviceId);
                 if (Name(row, "symbol") == "DCP" && Boolean(row, "main", Name(row, "role") != "auxiliary") &&
-                    MacroPath(drawing.Project, row, Device(drawing, Required(row, "deviceId")), "schematicMacroPath").Length == 0)
+                    MacroPath(drawing.Project, row, device, "schematicMacroPath").Length == 0)
                 {
-                    var group = anchors.Where(item => Name(rows[item.Key], "deviceId") == Name(row, "deviceId"))
-                        .Select(item => item.Value).ToArray();
-                    if (group.Any(point => !Near(point.Y, anchor.Value.Y)))
+                    var group = anchors.Where(item => item.Key == anchor.Key || deviceId.Length != 0 &&
+                        Name(rows[item.Key], "deviceId") == deviceId).Select(item => item.Value).ToArray();
+                    if (!mixedDirections && group.Any(point => !Near(point.Y, anchor.Value.Y)))
                         throw new ArgumentException("A generated schematic box cannot span several distinct branch rows: " + anchor.Key + ".");
                     double padding = Math.Max(6, 2 * area.Grid), height = Math.Max(18, 4 * area.Grid);
                     double left = group.Min(point => point.X) - padding, right = group.Max(point => point.X) + padding;
-                    double bottom = anchor.Value.Y - (pointsDown ? 0 : height);
+                    double bottom = group.Min(point => point.Y) - (pointsDown ? 0 : height);
+                    if (mixedDirections) height = Math.Max(height, group.Max(point => point.Y) - bottom);
                     row["box"] = new Dictionary<string, object> { { "x", left }, { "y", bottom },
                         { "width", right - left }, { "height", height } };
                     row["partLabel"] = new Dictionary<string, object> { { "x", 4 }, { "y", -7 } };
                     row["functionLabel"] = new Dictionary<string, object> { { "x", 4 }, { "y", -11 } };
                 }
                 Place(drawing, row);
+                MarkPendingAutoDevice(drawing, anchor.Key, row);
             }
         }
 
