@@ -177,7 +177,8 @@ namespace EplanEngineering.Runtime
             var requested = ListOption(options, "--keep-pages");
             var forms = ListOption(options, "--forms");
             ValidateReportFormNames(forms);
-            string frame = ResolveInstalledFrame(Option(options, "--frame"));
+            string requestedFrame = Option(options, "--frame");
+            string frame = PlotFrameFileName(requestedFrame);
             bool applyFrame = options.ContainsKey("--apply-frame");
             if (applyFrame && frame == null)
                 throw new ArgumentException("--apply-frame requires --frame.");
@@ -203,7 +204,7 @@ namespace EplanEngineering.Runtime
                 importedForms = ImportProjectMasterData(project, forms);
                 if (frame != null)
                 {
-                    ImportProjectMasterData(project, new[] { frame });
+                    ImportSeedFrame(project, requestedFrame, frame);
                     SetDefaultPlotFrame(project, frame);
                     if (applyFrame)
                         foreach (var page in keptPages)
@@ -270,20 +271,36 @@ namespace EplanEngineering.Runtime
                 StringComparison.OrdinalIgnoreCase);
         }
 
-        private static string ResolveInstalledFrame(string requested)
+        private static string PlotFrameFileName(string requested)
         {
             if (requested == null) return null;
             string name = Path.GetFileName(requested);
             if (!Regex.IsMatch(name, @"^[^<>:""/\\|?*\x00-\x1f]+\.fn1$", RegexOptions.IgnoreCase))
                 throw new ArgumentException("--frame requires a .fn1 master data file.");
-            if (name == requested) return name;
-            string activeFrames = PathMap.SubstitutePath("$(MD_FRAMES)");
-            string installed = Path.GetFullPath(Path.Combine(activeFrames, name));
-            if (!Path.IsPathRooted(activeFrames) || !File.Exists(installed) ||
-                !String.Equals(Path.GetFullPath(requested), installed, StringComparison.OrdinalIgnoreCase))
-                throw new ArgumentException("EPLAN imports plot frames by name from its configured plot-frame directory. " +
-                    "Use an embedded name or the actual installed .fn1 master data file.");
             return name;
+        }
+
+        private static void ImportSeedFrame(Project project, string requested, string name)
+        {
+            if (String.Equals(requested, name, StringComparison.Ordinal))
+            {
+                ImportProjectMasterData(project, new[] { name });
+                return;
+            }
+
+            string source = Path.GetFullPath(requested);
+            if (!File.Exists(source)) throw new FileNotFoundException("The selected plot frame is unavailable.");
+            // Masterdata imports a local file name from this settings directory only.
+            // Override it in the launcher process for the import, then restore it before closing EPLAN.
+            const string key = "USER.TrDMProject.Masterdata.Pathnames.Frames";
+            var settings = new Settings();
+            string original = settings.GetStringSetting(key, 0);
+            try
+            {
+                settings.SetStringSetting(key, Path.GetDirectoryName(source), 0);
+                ImportProjectMasterData(project, new[] { name }, true);
+            }
+            finally { settings.SetStringSetting(key, original, 0); }
         }
 
         private static int GeneratePages(ProjectManager manager, string input, string specPath, string output,
@@ -331,6 +348,7 @@ namespace EplanEngineering.Runtime
             string projectName = project.ProjectName;
             try
             {
+                ApplyProjectTitleBlock(project, specification);
                 result = EplanStandardGenerators.Generate(project, specification, pages, cabinets, cache);
             }
             finally { project.Close(); }
@@ -339,6 +357,28 @@ namespace EplanEngineering.Runtime
             WriteProjectReport(output, "generate-pages", version, projectName, false,
                 new { passed = result.passed, backup = backupPath, generation = result });
             return result.passed ? 0 : 2;
+        }
+
+        private static void ApplyProjectTitleBlock(Project project, IDictionary<string, object> specification)
+        {
+            var projectSpec = MarkerValue(specification, "project") as IDictionary<string, object>;
+            var title = projectSpec == null ? null : MarkerValue(projectSpec, "titleBlock") as IDictionary<string, object>;
+            if (title == null) return;
+
+            string editor = MarkerValue(title, "editor") as string;
+            string description = MarkerValue(title, "projectDescription") as string;
+            ValidateMacroLabel(editor);
+            ValidateMacroLabel(description);
+            if (!String.IsNullOrWhiteSpace(editor))
+            {
+                // The writable native editor identity is available in newer API hosts.
+                var currentUser = typeof(Project).GetProperty("CurrentUserName");
+                if (currentUser == null || !currentUser.CanWrite)
+                    throw new NotSupportedException("This EPLAN host cannot set the title-block editor identity.");
+                currentUser.SetValue(project, editor, null);
+            }
+            if (description != null)
+                project.Properties.PROJ_INSTALLATIONNAME = EplanSchematicDsl.Localized(description);
         }
 
         private static void NormalizeMacroPaths(object value, string directory)

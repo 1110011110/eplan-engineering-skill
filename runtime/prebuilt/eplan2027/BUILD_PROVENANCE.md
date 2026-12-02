@@ -6,9 +6,9 @@ The release build uses the EPLAN Platform 2027.0.3 API references and .NET SDK 1
 
 The API kit compiler includes the drawing, cache, release, geometry and command partials plus the standard page generator in the same runtime assembly. The native macro command uses the .NET Framework XML library from the local machine. The native merge worker uses the same Framework compiler for the isolated snapshot-and-stage operation. Store generated seeds, project reports and working caches outside the repository package.
 
-Wave 2 was built in two clean output directories. All nine repository-owned files produced identical SHA256 digests, recorded in [checksums.sha256](checksums.sha256). The package contains zero official EPLAN DLLs. The API kit also built with the Windows x64 .NET Framework C# compiler against EPLAN Platform 2025.0.3 and 2027.0.3 with zero compiler errors or warnings.
+The R05 acceptance build ran in two clean output directories. All nine repository-owned files produced identical SHA256 digests, recorded in [checksums.sha256](checksums.sha256). The package contains zero official EPLAN DLLs. The API kit also built with the Windows x64 .NET Framework C# compiler against EPLAN Platform 2025.0.3 and 2027.0.3 with zero compiler errors or warnings.
 
-EPLAN 2027.0.3.27481 was used for read-only reopen of the C# builder project, four RT=6 detailed macro exports, and negative release-gate tests. The native reference project status and reviewed preview images are recorded in the [R05 reference documentation](../../../examples/r05-reference/README.md).
+EPLAN 2027.0.3.27481 was used for read-only reopen of the C# builder project, four RT=6 detailed macro exports, and negative release-gate tests. The 17-page R05 project used the bundled sanitized native IEC A4 plot frame. Native inspection, PDF visual checks and the design-review release gate succeeded. The native reference project status and reviewed preview images are recorded in the [R05 reference documentation](../../../examples/r05-reference/README.md).
 
 From the repository root, rebuild with the same EPLAN build, Framework reference files and .NET SDK:
 

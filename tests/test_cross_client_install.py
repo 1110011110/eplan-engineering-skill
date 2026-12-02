@@ -178,6 +178,7 @@ class InstallerTests(unittest.TestCase):
                 "config/eplan-skill.config.example.json": "{}",
                 "runtime/prebuilt/eplan2027/EplanApiLauncher.exe": "fixture",
                 "scripts/utility.py": "",
+                "templates/frames/STANDARD_IEC_A4_LANDSCAPE.fn1": "public frame fixture",
             }
             private_files = {
                 ".git": "private metadata",
@@ -186,6 +187,8 @@ class InstallerTests(unittest.TestCase):
                 "runtime/local-bin/EplanApiLauncher.exe": "local build",
                 "runtime/prebuilt/eplan2027/other.exe": "unapproved binary",
                 "templates/customer.ema": "private project asset",
+                "templates/customer.fn1": "private plot frame",
+                "templates/STANDARD_IEC_A4_LANDSCAPE.fn1": "lookalike outside the public frame directory",
             }
             for name, content in {**release_files, **private_files}.items():
                 path = source / name

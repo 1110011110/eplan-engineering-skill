@@ -100,6 +100,10 @@ class ReleaseGateTests(unittest.TestCase):
             marker.with_suffix(suffix).touch()
         marker.write_bytes(bytes.fromhex("00000008"))
         self.assertTrue(closed_database_marker(marker))
+        marker.write_bytes(bytes.fromhex("000000cd"))
+        self.assertTrue(closed_database_marker(marker))
+        with marker.with_suffix(".eod").open("rb"):
+            self.assertFalse(closed_database_marker(marker))
         with marker.open("rb"):
             self.assertFalse(closed_database_marker(marker))
         marker.write_bytes(b"unknown")

@@ -71,9 +71,12 @@ $prebuiltNames = @('EplanEngineering.DataPortalBridge.dll', 'EplanApiLauncher.ex
     'EplanApiRuntime.dll', 'NativeLauncher.exe', 'ProductionMergeWorker.dll',
     'MergeOperations.dll', 'BackupActionOperations.dll')
 
+$publicFrame = Get-AbsolutePath (Join-Path $source 'templates/frames/STANDARD_IEC_A4_LANDSCAPE.fn1')
+
 function Copy-DeliveryEntry([IO.FileSystemInfo]$Item, [string]$Destination) {
     if ($Item.Attributes -band [IO.FileAttributes]::ReparsePoint) { return }
-    if ($Item.Name -in $excludedNames -or $Item.Extension -in $excludedExtensions -or
+    if ($Item.Name -in $excludedNames -or
+        ($Item.Extension -in $excludedExtensions -and $Item.FullName -ne $publicFrame) -or
         $Item.Name -like '*.local.*' -or $Item.Name -like '.env*' -or $Item.Name -like '.qa-*') { return }
     if ($Item.PSIsContainer) {
         [void][IO.Directory]::CreateDirectory($Destination)

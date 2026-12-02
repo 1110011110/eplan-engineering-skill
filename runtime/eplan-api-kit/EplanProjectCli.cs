@@ -353,6 +353,8 @@ namespace EplanEngineering.Runtime
                         return !cablePins.Contains(PinKey(item.item, 0));
                     if (item.item.Pins.Length == 1 && symbol == "PLCCP")
                         return !pinSet.Contains(PinKey(item.item, 0));
+                    if (symbol == "X2_NB" && item.item.Pins.Length >= 2 && item.nativeBridges.GetValueOrDefault() > 0)
+                        return !pinSet.Contains(PinKey(item.item, 0)) || !pinSet.Contains(PinKey(item.item, 1));
                     return item.internalCount == 0 || item.externalCount == 0;
                 })
                 .Select(item => new { device = Device(item.item), item.internalCount, item.externalCount, item.nativeBridges }).ToArray();

@@ -10,7 +10,7 @@ from scripts import compile_intake_to_spec, privacy_audit, query_catalog
 
 ROOT = Path(__file__).resolve().parents[1]
 PAGE_NUMBERS = {
-    "overviewPages": {1, 2}, "acPowerPages": {10, 12, 30}, "powerPages": {20},
+    "overviewPages": {1, 2}, "acPowerPages": {10, 11, 12, 30}, "powerPages": {20},
     "servoPages": {50}, "motorPages": {60}, "networkPages": {100, 105},
     "plcModulePages": {150}, "fieldPages": {200}, "safetyPages": {600},
     "operatorPages": {700}, "panelPages": {800}, "doorPages": {805},
@@ -38,7 +38,7 @@ class R05CatalogAndReferenceTests(unittest.TestCase):
         }
 
     def test_catalog_part_keys_and_evidence(self):
-        self.assertTrue(60 <= len(self.parts) <= 80)
+        self.assertTrue(len(self.parts) >= 80)
         self.assertGreaterEqual(sum(row["exact"] for row in self.parts.values()), 60)
         for key, row in self.parts.items():
             with self.subTest(key=key):
@@ -77,7 +77,7 @@ class R05CatalogAndReferenceTests(unittest.TestCase):
         self.assertEqual(self.spec["schemaVersion"], 1)
         self.assertEqual(set(PAGE_NUMBERS), set(compile_intake_to_spec.PAGE_KINDS))
         self.assertEqual(len(self.devices), len(self.spec["devices"]))
-        self.assertEqual(len(self.pages), 16)
+        self.assertEqual(len(self.pages), 17)
         cabinets = {row["id"]: row["function"] for row in self.spec["cabinets"]}
         for section, numbers in PAGE_NUMBERS.items():
             pages = self.spec[section]
@@ -89,7 +89,7 @@ class R05CatalogAndReferenceTests(unittest.TestCase):
                     self.assertIn(page["layoutMode"], {"auto", "explicit"})
                     self.assert_page_endpoints(page)
         self.assertTrue(self.spec["overviewPages"][0]["dxfPath"].endswith(".dxf"))
-        self.assertEqual(len(self.spec["acPowerPages"][1]["feeders"]), 2)
+        self.assertEqual(len(self.spec["acPowerPages"][2]["feeders"]), 2)
 
     def assert_page_endpoints(self, page):
         placements = page.get("placements", [])

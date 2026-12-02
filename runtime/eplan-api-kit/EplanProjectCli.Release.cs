@@ -247,14 +247,14 @@ namespace EplanEngineering.Runtime
             throw new InvalidOperationException("The report page band 900–999 has no free page in " + prefix + ".");
         }
 
-        private static string[] ImportProjectMasterData(Project project, IEnumerable<string> files)
+        private static string[] ImportProjectMasterData(Project project, IEnumerable<string> files, bool refresh = false)
         {
             var requested = files.ToArray();
             if (requested.Length == 0)
                 return requested;
             var masterdata = new Masterdata();
             var available = ProjectFormNames(masterdata, project);
-            var missing = requested.Where(file => !available.Contains(file)).ToArray();
+            var missing = requested.Where(file => refresh || !available.Contains(file)).ToArray();
             if (missing.Length == 0)
                 return missing;
             var names = new StringCollection();

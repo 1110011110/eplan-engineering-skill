@@ -89,8 +89,8 @@ def frame_box(pdf, paper, drawings, spec):
             if abs(a.x - b.x) < 1 and abs(b.y-a.y) > paper.height * .72:
                 vertical.append((a.x, min(a.y,b.y), max(a.y,b.y)))
     for x0, y0, y1 in vertical:
-        for x1, a, b in vertical:
-            if x1-x0 < paper.width*.72 or max(abs(y0-a),abs(y1-b)) > 4:
+        for x1, right_start, right_end in vertical:
+            if x1-x0 < paper.width*.72 or max(abs(y0-right_start),abs(y1-right_end)) > 4:
                 continue
             # Plot-frame verticals may stop one grid band short of the title-block separator.
             top = [(t,l,r) for t,l,r in horizontal if abs(t-y0) < 4]
@@ -98,7 +98,8 @@ def frame_box(pdf, paper, drawings, spec):
             for t, left, right in top:
                 for b, bottom_left, bottom_right in bottom:
                     if max(abs(x0-left), abs(x1-right), abs(x0-bottom_left), abs(x1-bottom_right)) < 4:
-                        candidates.append(pdf.Rect(x0,t,x1,b))
+                        # A gap below both rails is reserved for native footer navigation.
+                        candidates.append(pdf.Rect(x0, t, x1, min(b, max(y1, right_end))))
     candidates = [r for r in candidates if r.width > .72 * paper.width and r.height > .72 * paper.height
                   and paper.contains(r)]
     if not candidates:
@@ -170,6 +171,27 @@ def jumps(pdf, page, page_xrefs, names):
         else:
             invalid_links += 1
 
+    def native_object_highlight(action):
+        # EPLAN buttons can focus an object on the current page using a chained highlight.
+        # These controls do not provide evidence of navigation to another page.
+        if not re.search(r"/D\s*\[\s*\d+\s+\d+\s+R\s*/Fit\s*\]", action):
+            return False
+        chain = re.search(r"/Next\s+(\d+)\s+\d+\s+R\b", action)
+        if not chain:
+            return False
+        xref = int(chain[1])
+        if not 0 < xref < document.xref_length() or document.xref_get_key(xref, "S") != ("name", "/JavaScript"):
+            return False
+        kind, script = document.xref_get_key(xref, "JS")
+        if kind != "string" or not (highlight := re.fullmatch(
+                r"\s*highlight\(this\.pageNum, *\[([\d., ]+)\]\);\s*", script)):
+            return False
+        try:
+            left, bottom, right, top = map(float, highlight[1].split(","))
+        except ValueError:
+            return False
+        return 0 <= left < right <= page.rect.width and 0 <= bottom < top <= page.rect.height
+
     def has_destination(kind, action):
         if kind == "xref":
             action = document.xref_object(int(action.split()[0]))
@@ -177,7 +199,10 @@ def jumps(pdf, page, page_xrefs, names):
             return None
         target = re.search(r"/D\s*\[\s*(\d+)\s+\d+\s+R\b", action)
         if target:
-            return valid(page_xrefs.get(int(target[1]), -1))
+            destination = page_xrefs.get(int(target[1]), -1)
+            if destination == page.number and native_object_highlight(action):
+                return None
+            return valid(destination)
         named = re.search(r"/D\s*(?:/([^\s<>\[\]()]+)|\(([^()]*)\))", action)
         return bool(named and valid(named_target(named[1] or named[2])))
 

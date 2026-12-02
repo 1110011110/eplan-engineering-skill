@@ -87,9 +87,12 @@ namespace EplanEngineering.Runtime
                 EplanApiToolkit.RenderDxfGeometry(drawing.Page, route, new PointD(0, 0), 1);
                 lanes[kind] = ordinal + 1;
             }
-            foreach (var kind in lanes.Keys.OrderBy(item => item, StringComparer.Ordinal).Select((value, index) => new { value, index }))
-                Label(drawing.Page, kind.value == "power" ? "Power route" : "Control and network route",
-                    new PointD(area.Left + 2 * area.Grid, area.Bottom + area.Grid * (kind.index + 2)), 1.8);
+            double legendCenter = (area.Left + area.Right) / 2;
+            double legendY = anchors.Values.Min(point => point.Y) - Math.Max(18, 5 * area.Grid);
+            if (lanes.ContainsKey("control"))
+                Label(drawing.Page, "Control and network route", new PointD(legendCenter - 31, legendY), 1.8);
+            if (lanes.ContainsKey("power"))
+                Label(drawing.Page, "Power route", new PointD(legendCenter + 10, legendY), 1.8);
             drawing.LayoutEvidence = new { mode = auto ? "auto" : "explicit", family = drawing.Spec.Section,
                 kind = "equipment-route-overview", devices = devices.Length, paths = paths.Length };
         }

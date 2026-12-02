@@ -13,6 +13,7 @@ import re
 import subprocess
 import unicodedata
 from urllib.parse import unquote, urlsplit
+from xml.etree import ElementTree
 from zlib import crc32
 
 if __package__:
@@ -58,6 +59,7 @@ PREBUILT = {
 REFERENCE_PREVIEW = re.compile(r"examples/r05-reference/page-(?:010|020|050|105|150|800)\.png")
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 MAX_PREVIEW_SIZE = 512 * 1024
+PUBLIC_FRAME = "templates/frames/STANDARD_IEC_A4_LANDSCAPE.fn1"
 
 TEXT_SUFFIXES = {
     ".md", ".py", ".txt", ".json", ".yaml", ".yml", ".xml", ".toml", ".ini", ".csv", ".ps1", ".cs",
@@ -79,6 +81,18 @@ LINK_DEFINITION = re.compile(r"^ {0,3}\[[^][]+\]:[ \t]*(.*)$")
 DEFINITION_TARGET = re.compile(r"^\s*(<[^>\n]+>|\S+)")
 HTML_LINK = re.compile(r"""<(?:a|img)\b[^>]*\s(?:href|src)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))""", re.IGNORECASE)
 HTML_ANCHOR = re.compile(r"""<\w+\b[^>]*\b(?:id|name)=["']([^"']+)["']""", re.IGNORECASE)
+
+
+def validate_public_frame(content):
+    if content is None or re.search(r"<!DOCTYPE|<!ENTITY", content, re.IGNORECASE):
+        raise ValueError("Expected a standalone native plot-frame XML asset")
+    root = ElementTree.fromstring(content)
+    name = "STANDARD_IEC_A4_LANDSCAPE"
+    frame = root.find("O21")
+    if (root.tag != "EplanPxfRoot" or root.get("Type") != "Frame" or root.get("Name") != name
+            or root.get("Source") or root.get("SourceProject")
+            or frame is None or frame.get("A902") != name):
+        raise ValueError("The public plot frame has unexpected identity or source metadata")
 
 
 def scan_text(path: Path) -> str | None:
@@ -389,7 +403,7 @@ def audit(root: Path, extra_terms=(), *, respect_gitignore: bool = False) -> dic
                 except (OSError, ValueError) as error:
                     findings.append({"path": shown, "kind": "invalid-reference-preview", "reason": str(error)})
                 continue
-            if path.suffix.lower() in BLOCKED and path not in permitted_binaries:
+            if path.suffix.lower() in BLOCKED and path not in permitted_binaries and shown != PUBLIC_FRAME:
                 findings.append({"path": shown, "kind": "blocked-file"})
                 if name in folders:
                     folders.remove(name)
@@ -408,7 +422,9 @@ def audit(root: Path, extra_terms=(), *, respect_gitignore: bool = False) -> dic
                 continue
             try:
                 content = scan_text(path)
-            except (OSError, ValueError) as error:
+                if shown == PUBLIC_FRAME:
+                    validate_public_frame(content)
+            except (OSError, ValueError, ElementTree.ParseError) as error:
                 findings.append({"path": shown, "kind": "unreadable", "reason": str(error)})
                 continue
             if content is None:

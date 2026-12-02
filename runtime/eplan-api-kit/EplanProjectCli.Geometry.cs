@@ -256,7 +256,7 @@ namespace EplanEngineering.Runtime
                 throw new InvalidDataException("variant must be an integer between 0 and 15.");
             if (variant != null) geometry.Variant = (int)variant;
             if (geometry.Width <= 0 || geometry.Height <= 0 || String.IsNullOrWhiteSpace(geometry.Label))
-                throw new InvalidDataException("Macro width, height and a visible label are required.");
+                throw new InvalidDataException("Macro width, height and a description are required.");
             ValidateMacroLabel(geometry.Label);
             var ports = MarkerValue(source, "ports");
             if (ports == null)
@@ -316,9 +316,10 @@ namespace EplanEngineering.Runtime
         {
             var result = new List<EplanApiToolkit.DxfEntity>();
             AddMacroOutline(result, 0, 0, geometry.Width, geometry.Height);
-            AddMacroLabel(result, geometry.Label, 0, geometry.Height, geometry.Width, geometry.Height / 5);
             if (geometry.Style == "detailed")
                 AddMacroDetails(geometry, result);
+            else
+                AddMacroLabel(result, geometry.Label, 0, geometry.Height, geometry.Width, geometry.Height / 5);
             foreach (var port in geometry.Ports)
             {
                 if (port.Kind == "indicator")

@@ -36,6 +36,7 @@ merge.lock
 *.[eE][dD][bB]
 *.[zZ][wW][169]
 *.[fF][nN]1
+!/templates/frames/STANDARD_IEC_A4_LANDSCAPE.fn1
 *.[eE][mM][aApP]
 *.[fF]18
 *.[sS][dD][bB]

@@ -51,7 +51,8 @@
       "sourcePage": "S02",
       "title": "三相总进线",
       "targetPages": [
-        "=LINE01+c01/10"
+        "=LINE01+c01/10",
+        "=LINE01+c01/11"
       ]
     },
     {

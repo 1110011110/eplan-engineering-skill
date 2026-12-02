@@ -2073,6 +2073,53 @@
         "category": "switch"
       },
       "notes": "Siemens 16-port reference. An exact manufacturer listing for a SCALANCE XB016 was not verified."
+    },
+    {
+      "orderNumber": "LGY410028",
+      "brand": "SE",
+      "category": "power-distribution",
+      "name": "Linergy DS 4P 100 A distribution block",
+      "exact": true,
+      "dimensionsMm": {
+        "width": 71,
+        "height": 100,
+        "depth": 50.5
+      },
+      "verified2d": null,
+      "source": {
+        "url": "https://www.se.com/uk/en/product/LGY410028/linergy-ds-screw-distribution-block-4p-100a-28-holes/",
+        "section": "Linergy DS, 4 poles, 7 terminals per pole, 100 A",
+        "dimensionsUrl": "https://shop.se.com/pro/ae/en/product/lgy410028-linergy-ds-screw-distribution-block-4p-100a-28-holes/",
+        "pinout": null
+      },
+      "pins": {},
+      "macroProfile": {
+        "category": "terminal"
+      }
+    },
+    {
+      "orderNumber": "LVS04202",
+      "brand": "SE",
+      "category": "protective-earth",
+      "name": "Linergy TB 200 mm protective-earth bar",
+      "exact": true,
+      "dimensionsMm": {
+        "width": 200,
+        "height": 12,
+        "depth": 3
+      },
+      "verified2d": null,
+      "source": {
+        "url": "https://www.se.com/ie/en/product/LVS04202/bar-linergy-tb-with-20-jumpers-and-a-terminal-16-to-35mm%C2%B2-l200mm/",
+        "section": "Linergy TB 20 taps with one 16–35 mm² incoming terminal",
+        "dimensionsUrl": "https://download.se.com/files?p_Doc_Ref=DESW025EN",
+        "dimensionsEvidence": "Bare copper bar section, 200 x 12 x 3 mm. Allow for terminals and wire bends during installation.",
+        "pinout": null
+      },
+      "pins": {},
+      "macroProfile": {
+        "category": "terminal"
+      }
     }
   ]
 }

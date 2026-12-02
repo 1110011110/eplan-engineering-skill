@@ -529,7 +529,8 @@ namespace EplanEngineering.Runtime
                 item.RemoveArticleReference(reference);
             if (!item.ArticleReferences.Any(reference => reference.PartNr == part && reference.VariantNr == variant))
                 item.AddArticleReference(part, variant, 1);
-            if (Name(drawing.Spec.Value, "layoutMode") == "auto" && item.VisibleName.Length == 0)
+            var tagLabel = Object(row, "tagLabel");
+            if ((Name(drawing.Spec.Value, "layoutMode") == "auto" || tagLabel.Count != 0) && item.VisibleName.Length == 0)
             {
                 string fullName = item.Name;
                 int location = fullName.IndexOf('+');
@@ -539,8 +540,10 @@ namespace EplanEngineering.Runtime
                 item.SwitchLocalPropertyPlacements(true);
                 foreach (var placement in item.PropertyPlacements.Where(value => value.DisplayedProperty.AsInt == 20010).ToArray())
                     placement.Remove();
-                EplanApiToolkit.ShowProperty(item, Property(20010), item is BoxedDevice
-                    ? new PointD(4, -3) : new PointD(6, 1), 1.6, G.TextBase.JustificationType.TopLeft);
+                var tagOffset = tagLabel.Count != 0 ? Point(tagLabel) :
+                    item is BoxedDevice ? new PointD(4, -3) : new PointD(6, 1);
+                EplanApiToolkit.ShowProperty(item, Property(20010), tagOffset, Number(tagLabel, "height", 1.6),
+                    G.TextBase.JustificationType.TopLeft);
             }
             var partLabel = Object(row, "partLabel");
             var partOffset = partLabel.Count == 0 ? new PointD(6, -4) : Point(partLabel);
@@ -811,6 +814,7 @@ namespace EplanEngineering.Runtime
                 NativeNetworkCable(drawing, link, drawing.Tag(tag), type, vertices);
                 Expect(drawing, source, 0, target, 0);
             }
+            HideRepeatedNetworkBusCaptions(drawing);
         }
 
         private static Function Port(Drawing drawing, IDictionary<string, object> link, string id, string pin, string side)
@@ -1303,15 +1307,17 @@ namespace EplanEngineering.Runtime
             string number = Name(route, "number");
             if (number.Length != 0)
                 PlaceWireNumber(drawing, a, p, b, q, number,
-                    new PointD((vertices[0].X + vertices[1].X) / 2, (vertices[0].Y + vertices[1].Y) / 2));
+                    new PointD((vertices[0].X + vertices[1].X) / 2, (vertices[0].Y + vertices[1].Y) / 2), Name(route, "color"));
             Expect(drawing, a, p, b, q);
         }
 
         private static void PlaceWireNumber(Drawing drawing, SymbolReference a, int p, SymbolReference b, int q,
-            string number, PointD point)
+            string number, PointD point, string color = "")
         {
             var definition = (ConnectionDefinitionPoint)SymbolReference.Create(Variant(drawing, "SPECIAL", "CDPNG", 0), drawing.Page);
             definition.Location = point;
+            if (color.Length != 0)
+                definition.Properties.CONNECTION_WIRENUMBER = color;
             bool assigned = false;
             try { definition.Properties.CDP_CON_DESIGNATION = number; assigned = true; }
             catch (BaseException) { }

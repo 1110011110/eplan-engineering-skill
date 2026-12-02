@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+from contextlib import ExitStack
 import json
 import os
 from pathlib import Path
@@ -28,12 +29,10 @@ class GateFailure(RuntimeError):
     pass
 
 
-IDLE_NATIVE_MARKERS = {bytes.fromhex(code) for code in ("00000005", "00000008", "0000000e", "00000011")}
-
-
 def closed_database_marker(path):
-    """Read the database sentinel under an exclusive Windows share mode."""
-    if os.name != "nt" or not all(path.with_suffix(suffix).is_file() for suffix in (".eod", ".eox")):
+    """Confirm exclusive access to each native database file and its four-byte sentinel."""
+    files = (path, path.with_suffix(".eod"), path.with_suffix(".eox"))
+    if os.name != "nt" or any(p.is_symlink() or not p.is_file() for p in files):
         return False
     import ctypes
     from ctypes import wintypes
@@ -44,16 +43,24 @@ def closed_database_marker(path):
     open_file.argtypes = (wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, ctypes.c_void_p,
                          wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE)
     open_file.restype = wintypes.HANDLE
-    handle = open_file(str(path), 0x80000000, 0, None, 3, 0x80, None)
-    if handle == ctypes.c_void_p(-1).value:
-        return False
-    try:
-        descriptor = msvcrt.open_osfhandle(handle, os.O_RDONLY | os.O_BINARY)
-    except OSError:
-        kernel.CloseHandle(wintypes.HANDLE(handle))
-        raise
-    with os.fdopen(descriptor, "rb") as stream:
-        return stream.read(5) in IDLE_NATIVE_MARKERS
+    kernel.CloseHandle.argtypes = (wintypes.HANDLE,)
+    kernel.CloseHandle.restype = wintypes.BOOL
+    streams = []
+    with ExitStack() as handles:
+        for database_file in files:
+            handle = open_file(str(database_file), 0x80000000, 0, None, 3, 0x80, None)
+            if handle == ctypes.c_void_p(-1).value:
+                return False
+            try:
+                descriptor = msvcrt.open_osfhandle(handle, os.O_RDONLY | os.O_BINARY)
+            except OSError:
+                kernel.CloseHandle(handle)
+                raise
+            streams.append(handles.enter_context(os.fdopen(descriptor, "rb")))
+        # EPLAN changes the counter as the database is regenerated. Its value does not
+        # establish exclusivity, which must be checked on the marker and both data files.
+        marker = streams[0].read(5)
+        return len(marker) == 4 and int.from_bytes(marker, "big") > 0
 
 
 def copy_closed_database(source, destination):

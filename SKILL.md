@@ -74,6 +74,8 @@ R05 级多页标杆包由 `templates/project-spec.r05-reference.json`、`example
 
 ## 运行脚本与项目配置
 
+有企业母版的电脑优先使用私有配置中的 `.fn1` 与 `.zw9`。新电脑可直接将[随附 IEC A4 横向图框](templates/frames/STANDARD_IEC_A4_LANDSCAPE.fn1)交给 `create-seed --frame … --apply-frame`。原生导入保留 0–9 / A–F 坐标格与动态标题栏，图框随项目保存。
+
 新 Windows 电脑从技能发布目录运行 [安装脚本](install-skill.ps1)。先预览，再安装并探测本机 EPLAN 2025/2026/2027。可选安装 Codex、Claude Code 或 Gemini / Antigravity。默认配置使用开源 R05 制图规则，企业母版、图框和部件库通过 [本机配置初始化](scripts/init_local_config.py) 显式指定。
 
 ~~~powershell

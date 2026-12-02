@@ -51,6 +51,22 @@ class PdfVisualTests(unittest.TestCase):
         self.assertEqual(report["pages"][0]["contentAreaPt"], [20, 65, 822, 510])
         self.assertEqual(report["outOfFrameItems"], 0)
 
+    def test_native_frame_rails_exclude_footer_navigation_band(self):
+        page = self.doc.new_page(width=842, height=595)
+        for x in (20, 822):
+            page.draw_line((x, 20), (x, 550), width=.5)
+        for y in (20, 564):
+            page.draw_line((20, y), (822, y), width=.5)
+        page.insert_text((395, 276), "DEVICE", fontsize=12)
+        page.draw_line((390, 300), (453, 300), width=.5)
+        page.insert_text((22, 562), "7", fontsize=5)
+        page.insert_text((815, 562), "9", fontsize=5)
+
+        report = qa.evaluate(self.pdf, self.doc, self.policy, jump_check=False)
+        self.assertTrue(report["passed"], report)
+        self.assertEqual(report["pages"][0]["contentAreaPt"], [20, 20, 822, 550])
+        self.assertEqual(report["outOfFrameItems"], 0)
+
     def test_detects_clip_overlap_stroke_draft_and_missing_jump(self):
         page = self.page()
         page.insert_text((14, 100), "left overflow")
@@ -208,6 +224,19 @@ class PdfVisualTests(unittest.TestCase):
         self.assertEqual(checked["issues"]["invalidClickableJump"], 1)
         self.assertTrue(qa.evaluate(self.pdf, self.doc, self.policy, jump_check=False)["jumpCheckSkipped"])
 
+
+    def test_eplan_same_page_object_highlight_is_neutral(self):
+        page = self.page()
+        widget = self.pdf.Widget()
+        widget.field_name = "EplanObject"
+        widget.field_type = self.pdf.PDF_WIDGET_TYPE_BUTTON
+        widget.rect = self.pdf.Rect(390, 320, 450, 350)
+        page.add_widget(widget)
+        reference = next(page.widgets()).xref
+        highlight = self.doc.get_new_xref()
+        self.doc.update_object(highlight, "<< /S /JavaScript /JS (highlight\\(this.pageNum, [390, 280, 450, 300]\\);) >>")
+        self.doc.xref_set_key(reference, "A", f"<< /S /GoTo /Next {highlight} 0 R /D [{page.xref} 0 R /Fit] >>")
+        self.assertEqual(qa.jumps(self.pdf, page, {page.xref: page.number}, {}), (0, 0, 0))
 
     def test_identifies_each_page_missing_a_jump_when_it_is_required(self):
         self.page().insert_text((395, 295), "Page one")

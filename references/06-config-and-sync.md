@@ -35,6 +35,8 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\install-skill.ps1 -Cli
 
 ### 可选企业母版、图框与部件库
 
+优先使用本机已配置的企业 `.fn1` 和 `.zw9`。没有企业母版时，使用[随仓 IEC A4 横向图框](../templates/frames/STANDARD_IEC_A4_LANDSCAPE.fn1)。将文件路径直接传给 `create-seed --frame`，再加 `--apply-frame`。EPLAN 把图框嵌入隔离工程，并保留原生 0–9 / A–F 坐标与动态页标题。
+
 [本机配置工具](../scripts/init_local_config.py)默认在技能目录的 `config/eplan-skill.config.json` 写入私有配置，该文件已纳入 Git 忽略规则。新电脑可直接使用 `--auto`，混装时以 `--eplan-version 2025`、`2026`、`2027` 或小版本前缀限制范围。`--dry-run` 只输出配置预览和探测提示。`--output` 可另选输出，已存在的配置请手动调整或生成到新位置后核对。
 
 ~~~powershell

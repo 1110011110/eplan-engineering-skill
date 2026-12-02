@@ -89,6 +89,8 @@ EplanApiLauncher.exe run-builder examples/r05-builder-example.cs working.elk bui
 
 ### 细节宏回退
 
+详细宏的 `label` 用于宏说明，2D 本体保留核实的工业细节、端口标识和外形。自动安装板以原生 `20450` 项号对应四列清单。
+
 缺精确原厂 RT=6 宏时，从实际图纸、已验证尺寸和特征生成详细原生宏。先查看当前 CLI 帮助确认 `--style` 可用，再在已授权的独立种子内运行。
 
 ~~~powershell

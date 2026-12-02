@@ -30,12 +30,20 @@
           "item": "按示例尺寸准备 RT=6 外形和四列嵌入式表格。分别回读安装件、端子排变体、图面比例和清单列。"
         },
         {
-          "page": "/10, /12, /20, /30, /150, /200 and /700",
-          "item": "核对柜间与页间供电中断点。外部总进线、部分直流负载和柜间中断点由配套页补齐；标为备用的端子保持空余，开口按预期边界审查。"
+          "page": "/11",
+          "item": "四极配电块与接地排采用独立接线位置。核对项目端子位置编号、短路耐受及实际线径。"
+        },
+        {
+          "page": "/10, /12",
+          "item": "演示工程以 5 极设备进线接口界定外部接线范围。根据变压器和外部电缆实际配置复核持续电流、短路耐受、保护级配及接地。"
         }
       ]
     },
-    "plotFrame": "DEMO_A4_L_R01"
+    "plotFrame": "STANDARD_IEC_A4_LANDSCAPE",
+    "titleBlock": {
+      "projectDescription": "LINE01 示范模组压装工作站",
+      "editor": "R05 DEMO"
+    }
   },
   "cabinets": [
     {
@@ -52,6 +60,11 @@
       "id": "f02",
       "function": "LINE01",
       "name": "阀岛接线箱"
+    },
+    {
+      "id": "e01",
+      "function": "LINE01",
+      "name": "上游现场配电"
     }
   ],
   "devices": [
@@ -655,6 +668,74 @@
       "mounting": "door",
       "variant": "1",
       "mountingFace": "柜门"
+    },
+    {
+      "id": "distribution",
+      "tag": "11XD1",
+      "partNumber": "SE.LGY410028",
+      "orderNumber": "LGY410028",
+      "brand": "SE",
+      "name": "四极配电块",
+      "cabinet": "c01",
+      "mounting": "panel",
+      "variant": "1",
+      "dimensionsMm": {
+        "width": 71,
+        "height": 100,
+        "depth": 50.5
+      }
+    },
+    {
+      "id": "earth-bar",
+      "tag": "11XE1",
+      "partNumber": "SE.LVS04202",
+      "orderNumber": "LVS04202",
+      "brand": "SE",
+      "name": "保护接地排",
+      "cabinet": "c01",
+      "mounting": "panel",
+      "variant": "1",
+      "dimensionsMm": {
+        "width": 200,
+        "height": 12,
+        "depth": 3
+      }
+    },
+    {
+      "id": "service-inlet",
+      "tag": "=LINE01+e01-10XS1",
+      "orderNumber": "ME5100R6W-L",
+      "partNumber": "MEN.ME5100R6W-L",
+      "brand": "MEN",
+      "name": "现场电源接口",
+      "cabinet": "e01",
+      "mounting": "field",
+      "mountingFace": "设备现场",
+      "variant": "1"
+    },
+    {
+      "id": "f01-inlet",
+      "tag": "=LINE01+f01-12XP1",
+      "orderNumber": "400",
+      "partNumber": "MEN.400",
+      "brand": "MEN",
+      "name": "F01 柜外馈电接口",
+      "cabinet": "f01",
+      "mounting": "enclosure-wall",
+      "mountingFace": "enclosure-wall",
+      "variant": "1"
+    },
+    {
+      "id": "f02-inlet",
+      "tag": "=LINE01+f02-12XP1",
+      "orderNumber": "400",
+      "partNumber": "MEN.400",
+      "brand": "MEN",
+      "name": "F02 柜外馈电接口",
+      "cabinet": "f02",
+      "mounting": "enclosure-wall",
+      "mountingFace": "enclosure-wall",
+      "variant": "1"
     }
   ],
   "overviewPages": [
@@ -744,15 +825,39 @@
       "placements": [
         {
           "id": "in-L1",
-          "role": "interruption",
+          "role": "main",
+          "deviceId": "service-inlet",
           "library": "SPECIAL",
-          "symbol": "BPIN",
-          "variant": 1,
-          "tag": "SUPPLY-L1",
-          "endpointCount": 2,
-          "x": 76,
-          "y": 176,
-          "description": "外部进线"
+          "symbol": "DCP",
+          "variant": 2,
+          "pins": [
+            "L1"
+          ],
+          "pinEvidence": "MENNEKES ME 5100R6W-L, upstream 3-phase 4-pole 5-wire 100 A receptacle with 6 h PE. https://www.mennekes.com/products/wiring-devices/me-5100r6w-l/",
+          "x": 164,
+          "y": 211,
+          "inheritDescription": true,
+          "box": {
+            "x": 156,
+            "y": 211,
+            "width": 130,
+            "height": 18
+          },
+          "tagLabel": {
+            "x": 4,
+            "y": -3,
+            "height": 1.5
+          },
+          "partLabel": {
+            "x": 51,
+            "y": -3,
+            "height": 1.45
+          },
+          "functionLabel": {
+            "x": 4,
+            "y": -9,
+            "height": 1.45
+          }
         },
         {
           "id": "out-L1",
@@ -760,12 +865,10 @@
           "library": "SPECIAL",
           "symbol": "BPIN",
           "variant": 3,
-          "tag": "MAIN-L1",
-          "endpointCount": 5,
-          "x": 76,
-          "y": 72,
-          "description": "主控柜配电",
-          "starSource": true
+          "tag": "11-L1",
+          "endpointCount": 2,
+          "x": 164,
+          "y": 116
         },
         {
           "id": "p-L1",
@@ -780,21 +883,34 @@
             "2"
           ],
           "pinEvidence": "C11B3TM100L 原厂资料中的端子或接口标识",
-          "inheritDescription": true,
-          "x": 76,
-          "y": 124
+          "inheritDescription": false,
+          "x": 164,
+          "y": 168,
+          "tagLabel": {
+            "x": -31,
+            "y": 8,
+            "height": 1.6
+          },
+          "partLabel": {
+            "x": -31,
+            "y": -6,
+            "height": 1.4
+          }
         },
         {
           "id": "in-L2",
-          "role": "interruption",
+          "role": "auxiliary",
+          "deviceId": "service-inlet",
           "library": "SPECIAL",
-          "symbol": "BPIN",
-          "variant": 1,
-          "tag": "SUPPLY-L2",
-          "endpointCount": 2,
-          "x": 108,
-          "y": 176,
-          "description": "外部进线"
+          "symbol": "DCP",
+          "variant": 2,
+          "pins": [
+            "L2"
+          ],
+          "pinEvidence": "MENNEKES ME 5100R6W-L, upstream 3-phase 4-pole 5-wire 100 A receptacle with 6 h PE. https://www.mennekes.com/products/wiring-devices/me-5100r6w-l/",
+          "x": 192,
+          "y": 211,
+          "inheritDescription": false
         },
         {
           "id": "out-L2",
@@ -802,12 +918,10 @@
           "library": "SPECIAL",
           "symbol": "BPIN",
           "variant": 3,
-          "tag": "MAIN-L2",
-          "endpointCount": 4,
-          "x": 108,
-          "y": 72,
-          "description": "主控柜配电",
-          "starSource": true
+          "tag": "11-L2",
+          "endpointCount": 2,
+          "x": 192,
+          "y": 116
         },
         {
           "id": "p-L2",
@@ -823,20 +937,23 @@
           ],
           "pinEvidence": "C11B3TM100L 原厂资料中的端子或接口标识",
           "inheritDescription": false,
-          "x": 108,
-          "y": 124
+          "x": 192,
+          "y": 168
         },
         {
           "id": "in-L3",
-          "role": "interruption",
+          "role": "auxiliary",
+          "deviceId": "service-inlet",
           "library": "SPECIAL",
-          "symbol": "BPIN",
-          "variant": 1,
-          "tag": "SUPPLY-L3",
-          "endpointCount": 2,
-          "x": 140,
-          "y": 176,
-          "description": "外部进线"
+          "symbol": "DCP",
+          "variant": 2,
+          "pins": [
+            "L3"
+          ],
+          "pinEvidence": "MENNEKES ME 5100R6W-L, upstream 3-phase 4-pole 5-wire 100 A receptacle with 6 h PE. https://www.mennekes.com/products/wiring-devices/me-5100r6w-l/",
+          "x": 220,
+          "y": 211,
+          "inheritDescription": false
         },
         {
           "id": "out-L3",
@@ -844,12 +961,10 @@
           "library": "SPECIAL",
           "symbol": "BPIN",
           "variant": 3,
-          "tag": "MAIN-L3",
-          "endpointCount": 4,
-          "x": 140,
-          "y": 72,
-          "description": "主控柜配电",
-          "starSource": true
+          "tag": "11-L3",
+          "endpointCount": 2,
+          "x": 220,
+          "y": 116
         },
         {
           "id": "p-L3",
@@ -865,20 +980,23 @@
           ],
           "pinEvidence": "C11B3TM100L 原厂资料中的端子或接口标识",
           "inheritDescription": false,
-          "x": 140,
-          "y": 124
+          "x": 220,
+          "y": 168
         },
         {
           "id": "in-N",
-          "role": "interruption",
+          "role": "auxiliary",
+          "deviceId": "service-inlet",
           "library": "SPECIAL",
-          "symbol": "BPIN",
-          "variant": 1,
-          "tag": "SUPPLY-N",
-          "endpointCount": 2,
-          "x": 172,
-          "y": 176,
-          "description": "外部进线"
+          "symbol": "DCP",
+          "variant": 2,
+          "pins": [
+            "N"
+          ],
+          "pinEvidence": "MENNEKES ME 5100R6W-L, upstream 3-phase 4-pole 5-wire 100 A receptacle with 6 h PE. https://www.mennekes.com/products/wiring-devices/me-5100r6w-l/",
+          "x": 248,
+          "y": 211,
+          "inheritDescription": false
         },
         {
           "id": "out-N",
@@ -886,24 +1004,25 @@
           "library": "SPECIAL",
           "symbol": "BPIN",
           "variant": 3,
-          "tag": "MAIN-N",
-          "endpointCount": 4,
-          "x": 172,
-          "y": 72,
-          "description": "主控柜配电",
-          "starSource": true
+          "tag": "11-N",
+          "endpointCount": 2,
+          "x": 248,
+          "y": 116
         },
         {
           "id": "in-PE",
-          "role": "interruption",
+          "role": "auxiliary",
+          "deviceId": "service-inlet",
           "library": "SPECIAL",
-          "symbol": "BPIN",
-          "variant": 1,
-          "tag": "SUPPLY-PE",
-          "endpointCount": 2,
-          "x": 204,
-          "y": 176,
-          "description": "外部进线"
+          "symbol": "DCP",
+          "variant": 2,
+          "pins": [
+            "PE"
+          ],
+          "pinEvidence": "MENNEKES ME 5100R6W-L, upstream 3-phase 4-pole 5-wire 100 A receptacle with 6 h PE. https://www.mennekes.com/products/wiring-devices/me-5100r6w-l/",
+          "x": 276,
+          "y": 211,
+          "inheritDescription": false
         },
         {
           "id": "out-PE",
@@ -911,12 +1030,10 @@
           "library": "SPECIAL",
           "symbol": "BPIN",
           "variant": 3,
-          "tag": "MAIN-PE",
-          "endpointCount": 8,
-          "x": 204,
-          "y": 72,
-          "description": "主控柜配电",
-          "starSource": true
+          "tag": "11-PE",
+          "endpointCount": 2,
+          "x": 276,
+          "y": 116
         }
       ],
       "wireRoutes": [
@@ -987,7 +1104,8 @@
           "to": {
             "id": "out-N"
           },
-          "number": "10-N"
+          "number": "10-N",
+          "color": "LBU"
         },
         {
           "from": {
@@ -996,7 +1114,937 @@
           "to": {
             "id": "out-PE"
           },
-          "number": "10-PE"
+          "number": "10-PE",
+          "color": "GNYE"
+        }
+      ]
+    },
+    {
+      "id": "line01:11",
+      "page": "=LINE01+c01/11",
+      "cabinet": "c01",
+      "function": "LINE01",
+      "title": "主配电 · 分配块与保护接地排",
+      "layoutMode": "explicit",
+      "placements": [
+        {
+          "id": "source-L1",
+          "role": "interruption",
+          "library": "SPECIAL",
+          "symbol": "BPIN",
+          "variant": 1,
+          "tag": "11-L1",
+          "endpointCount": 2,
+          "x": 129,
+          "y": 222
+        },
+        {
+          "id": "inlet-L1",
+          "role": "main",
+          "deviceId": "distribution",
+          "library": "SPECIAL",
+          "symbol": "DCP",
+          "variant": 0,
+          "pins": [
+            "L1:0"
+          ],
+          "pinEvidence": "Schneider Linergy DS LGY410028, 4 poles with 7 screw terminals per pole. Pole/position numbers are LINE01 designations. https://www.se.com/uk/en/product/LGY410028/",
+          "inheritDescription": true,
+          "x": 129,
+          "y": 190,
+          "box": {
+            "x": 121,
+            "y": 103,
+            "width": 164,
+            "height": 87
+          },
+          "tagLabel": {
+            "x": 4,
+            "y": -1,
+            "height": 1.35
+          },
+          "partLabel": {
+            "x": 21,
+            "y": -1,
+            "height": 1.35
+          }
+        },
+        {
+          "id": "outlet-L1-1",
+          "role": "auxiliary",
+          "deviceId": "distribution",
+          "library": "SPECIAL",
+          "symbol": "DCP",
+          "variant": 1,
+          "pins": [
+            "L1:1"
+          ],
+          "pinEvidence": "Schneider Linergy DS LGY410028, 4 poles with 7 screw terminals per pole. Pole/position numbers are LINE01 designations. https://www.se.com/uk/en/product/LGY410028/",
+          "inheritDescription": false,
+          "x": 121,
+          "y": 172
+        },
+        {
+          "id": "next-L1-1",
+          "role": "interruption",
+          "library": "SPECIAL",
+          "symbol": "BPIN",
+          "variant": 2,
+          "tag": "L1-1",
+          "endpointCount": 2,
+          "x": 102,
+          "y": 172
+        },
+        {
+          "id": "outlet-L1-2",
+          "role": "auxiliary",
+          "deviceId": "distribution",
+          "library": "SPECIAL",
+          "symbol": "DCP",
+          "variant": 1,
+          "pins": [
+            "L1:2"
+          ],
+          "pinEvidence": "Schneider Linergy DS LGY410028, 4 poles with 7 screw terminals per pole. Pole/position numbers are LINE01 designations. https://www.se.com/uk/en/product/LGY410028/",
+          "inheritDescription": false,
+          "x": 121,
+          "y": 162
+        },
+        {
+          "id": "next-L1-2",
+          "role": "interruption",
+          "library": "SPECIAL",
+          "symbol": "BPIN",
+          "variant": 2,
+          "tag": "L1-2",
+          "endpointCount": 2,
+          "x": 102,
+          "y": 162
+        },
+        {
+          "id": "outlet-L1-3",
+          "role": "auxiliary",
+          "deviceId": "distribution",
+          "library": "SPECIAL",
+          "symbol": "DCP",
+          "variant": 1,
+          "pins": [
+            "L1:3"
+          ],
+          "pinEvidence": "Schneider Linergy DS LGY410028, 4 poles with 7 screw terminals per pole. Pole/position numbers are LINE01 designations. https://www.se.com/uk/en/product/LGY410028/",
+          "inheritDescription": false,
+          "x": 121,
+          "y": 152
+        },
+        {
+          "id": "next-L1-3",
+          "role": "interruption",
+          "library": "SPECIAL",
+          "symbol": "BPIN",
+          "variant": 2,
+          "tag": "L1-3",
+          "endpointCount": 2,
+          "x": 102,
+          "y": 152
+        },
+        {
+          "id": "outlet-L1-4",
+          "role": "auxiliary",
+          "deviceId": "distribution",
+          "library": "SPECIAL",
+          "symbol": "DCP",
+          "variant": 1,
+          "pins": [
+            "L1:4"
+          ],
+          "pinEvidence": "Schneider Linergy DS LGY410028, 4 poles with 7 screw terminals per pole. Pole/position numbers are LINE01 designations. https://www.se.com/uk/en/product/LGY410028/",
+          "inheritDescription": false,
+          "x": 121,
+          "y": 142
+        },
+        {
+          "id": "next-L1-4",
+          "role": "interruption",
+          "library": "SPECIAL",
+          "symbol": "BPIN",
+          "variant": 2,
+          "tag": "L1-4",
+          "endpointCount": 2,
+          "x": 102,
+          "y": 142
+        },
+        {
+          "id": "source-L2",
+          "role": "interruption",
+          "library": "SPECIAL",
+          "symbol": "BPIN",
+          "variant": 1,
+          "tag": "11-L2",
+          "endpointCount": 2,
+          "x": 178,
+          "y": 222
+        },
+        {
+          "id": "inlet-L2",
+          "role": "auxiliary",
+          "deviceId": "distribution",
+          "library": "SPECIAL",
+          "symbol": "DCP",
+          "variant": 0,
+          "pins": [
+            "L2:0"
+          ],
+          "pinEvidence": "Schneider Linergy DS LGY410028, 4 poles with 7 screw terminals per pole. Pole/position numbers are LINE01 designations. https://www.se.com/uk/en/product/LGY410028/",
+          "inheritDescription": false,
+          "x": 178,
+          "y": 190
+        },
+        {
+          "id": "outlet-L2-1",
+          "role": "auxiliary",
+          "deviceId": "distribution",
+          "library": "SPECIAL",
+          "symbol": "DCP",
+          "variant": 1,
+          "pins": [
+            "L2:1"
+          ],
+          "pinEvidence": "Schneider Linergy DS LGY410028, 4 poles with 7 screw terminals per pole. Pole/position numbers are LINE01 designations. https://www.se.com/uk/en/product/LGY410028/",
+          "inheritDescription": false,
+          "x": 170,
+          "y": 172
+        },
+        {
+          "id": "next-L2-1",
+          "role": "interruption",
+          "library": "SPECIAL",
+          "symbol": "BPIN",
+          "variant": 2,
+          "tag": "L2-1",
+          "endpointCount": 2,
+          "x": 151,
+          "y": 172
+        },
+        {
+          "id": "outlet-L2-2",
+          "role": "auxiliary",
+          "deviceId": "distribution",
+          "library": "SPECIAL",
+          "symbol": "DCP",
+          "variant": 1,
+          "pins": [
+            "L2:2"
+          ],
+          "pinEvidence": "Schneider Linergy DS LGY410028, 4 poles with 7 screw terminals per pole. Pole/position numbers are LINE01 designations. https://www.se.com/uk/en/product/LGY410028/",
+          "inheritDescription": false,
+          "x": 170,
+          "y": 162
+        },
+        {
+          "id": "next-L2-2",
+          "role": "interruption",
+          "library": "SPECIAL",
+          "symbol": "BPIN",
+          "variant": 2,
+          "tag": "L2-2",
+          "endpointCount": 2,
+          "x": 151,
+          "y": 162
+        },
+        {
+          "id": "outlet-L2-3",
+          "role": "auxiliary",
+          "deviceId": "distribution",
+          "library": "SPECIAL",
+          "symbol": "DCP",
+          "variant": 1,
+          "pins": [
+            "L2:3"
+          ],
+          "pinEvidence": "Schneider Linergy DS LGY410028, 4 poles with 7 screw terminals per pole. Pole/position numbers are LINE01 designations. https://www.se.com/uk/en/product/LGY410028/",
+          "inheritDescription": false,
+          "x": 170,
+          "y": 152
+        },
+        {
+          "id": "next-L2-3",
+          "role": "interruption",
+          "library": "SPECIAL",
+          "symbol": "BPIN",
+          "variant": 2,
+          "tag": "L2-3",
+          "endpointCount": 2,
+          "x": 151,
+          "y": 152
+        },
+        {
+          "id": "source-L3",
+          "role": "interruption",
+          "library": "SPECIAL",
+          "symbol": "BPIN",
+          "variant": 1,
+          "tag": "11-L3",
+          "endpointCount": 2,
+          "x": 227,
+          "y": 222
+        },
+        {
+          "id": "inlet-L3",
+          "role": "auxiliary",
+          "deviceId": "distribution",
+          "library": "SPECIAL",
+          "symbol": "DCP",
+          "variant": 0,
+          "pins": [
+            "L3:0"
+          ],
+          "pinEvidence": "Schneider Linergy DS LGY410028, 4 poles with 7 screw terminals per pole. Pole/position numbers are LINE01 designations. https://www.se.com/uk/en/product/LGY410028/",
+          "inheritDescription": false,
+          "x": 227,
+          "y": 190
+        },
+        {
+          "id": "outlet-L3-1",
+          "role": "auxiliary",
+          "deviceId": "distribution",
+          "library": "SPECIAL",
+          "symbol": "DCP",
+          "variant": 1,
+          "pins": [
+            "L3:1"
+          ],
+          "pinEvidence": "Schneider Linergy DS LGY410028, 4 poles with 7 screw terminals per pole. Pole/position numbers are LINE01 designations. https://www.se.com/uk/en/product/LGY410028/",
+          "inheritDescription": false,
+          "x": 219,
+          "y": 172
+        },
+        {
+          "id": "next-L3-1",
+          "role": "interruption",
+          "library": "SPECIAL",
+          "symbol": "BPIN",
+          "variant": 2,
+          "tag": "L3-1",
+          "endpointCount": 2,
+          "x": 200,
+          "y": 172
+        },
+        {
+          "id": "outlet-L3-2",
+          "role": "auxiliary",
+          "deviceId": "distribution",
+          "library": "SPECIAL",
+          "symbol": "DCP",
+          "variant": 1,
+          "pins": [
+            "L3:2"
+          ],
+          "pinEvidence": "Schneider Linergy DS LGY410028, 4 poles with 7 screw terminals per pole. Pole/position numbers are LINE01 designations. https://www.se.com/uk/en/product/LGY410028/",
+          "inheritDescription": false,
+          "x": 219,
+          "y": 162
+        },
+        {
+          "id": "next-L3-2",
+          "role": "interruption",
+          "library": "SPECIAL",
+          "symbol": "BPIN",
+          "variant": 2,
+          "tag": "L3-2",
+          "endpointCount": 2,
+          "x": 200,
+          "y": 162
+        },
+        {
+          "id": "outlet-L3-3",
+          "role": "auxiliary",
+          "deviceId": "distribution",
+          "library": "SPECIAL",
+          "symbol": "DCP",
+          "variant": 1,
+          "pins": [
+            "L3:3"
+          ],
+          "pinEvidence": "Schneider Linergy DS LGY410028, 4 poles with 7 screw terminals per pole. Pole/position numbers are LINE01 designations. https://www.se.com/uk/en/product/LGY410028/",
+          "inheritDescription": false,
+          "x": 219,
+          "y": 152
+        },
+        {
+          "id": "next-L3-3",
+          "role": "interruption",
+          "library": "SPECIAL",
+          "symbol": "BPIN",
+          "variant": 2,
+          "tag": "L3-3",
+          "endpointCount": 2,
+          "x": 200,
+          "y": 152
+        },
+        {
+          "id": "source-N",
+          "role": "interruption",
+          "library": "SPECIAL",
+          "symbol": "BPIN",
+          "variant": 1,
+          "tag": "11-N",
+          "endpointCount": 2,
+          "x": 276,
+          "y": 222
+        },
+        {
+          "id": "inlet-N",
+          "role": "auxiliary",
+          "deviceId": "distribution",
+          "library": "SPECIAL",
+          "symbol": "DCP",
+          "variant": 0,
+          "pins": [
+            "N:0"
+          ],
+          "pinEvidence": "Schneider Linergy DS LGY410028, 4 poles with 7 screw terminals per pole. Pole/position numbers are LINE01 designations. https://www.se.com/uk/en/product/LGY410028/",
+          "inheritDescription": false,
+          "x": 276,
+          "y": 190
+        },
+        {
+          "id": "outlet-N-1",
+          "role": "auxiliary",
+          "deviceId": "distribution",
+          "library": "SPECIAL",
+          "symbol": "DCP",
+          "variant": 1,
+          "pins": [
+            "N:1"
+          ],
+          "pinEvidence": "Schneider Linergy DS LGY410028, 4 poles with 7 screw terminals per pole. Pole/position numbers are LINE01 designations. https://www.se.com/uk/en/product/LGY410028/",
+          "inheritDescription": false,
+          "x": 268,
+          "y": 172
+        },
+        {
+          "id": "next-N-1",
+          "role": "interruption",
+          "library": "SPECIAL",
+          "symbol": "BPIN",
+          "variant": 2,
+          "tag": "N-1",
+          "endpointCount": 2,
+          "x": 249,
+          "y": 172
+        },
+        {
+          "id": "outlet-N-2",
+          "role": "auxiliary",
+          "deviceId": "distribution",
+          "library": "SPECIAL",
+          "symbol": "DCP",
+          "variant": 1,
+          "pins": [
+            "N:2"
+          ],
+          "pinEvidence": "Schneider Linergy DS LGY410028, 4 poles with 7 screw terminals per pole. Pole/position numbers are LINE01 designations. https://www.se.com/uk/en/product/LGY410028/",
+          "inheritDescription": false,
+          "x": 268,
+          "y": 162
+        },
+        {
+          "id": "next-N-2",
+          "role": "interruption",
+          "library": "SPECIAL",
+          "symbol": "BPIN",
+          "variant": 2,
+          "tag": "N-2",
+          "endpointCount": 2,
+          "x": 249,
+          "y": 162
+        },
+        {
+          "id": "outlet-N-3",
+          "role": "auxiliary",
+          "deviceId": "distribution",
+          "library": "SPECIAL",
+          "symbol": "DCP",
+          "variant": 1,
+          "pins": [
+            "N:3"
+          ],
+          "pinEvidence": "Schneider Linergy DS LGY410028, 4 poles with 7 screw terminals per pole. Pole/position numbers are LINE01 designations. https://www.se.com/uk/en/product/LGY410028/",
+          "inheritDescription": false,
+          "x": 268,
+          "y": 152
+        },
+        {
+          "id": "next-N-3",
+          "role": "interruption",
+          "library": "SPECIAL",
+          "symbol": "BPIN",
+          "variant": 2,
+          "tag": "N-3",
+          "endpointCount": 2,
+          "x": 249,
+          "y": 152
+        },
+        {
+          "id": "source-PE",
+          "role": "interruption",
+          "library": "SPECIAL",
+          "symbol": "BPIN",
+          "variant": 1,
+          "tag": "11-PE",
+          "endpointCount": 2,
+          "x": 324,
+          "y": 222
+        },
+        {
+          "id": "inlet-PE",
+          "role": "main",
+          "deviceId": "earth-bar",
+          "library": "SPECIAL",
+          "symbol": "DCP",
+          "variant": 0,
+          "pins": [
+            "PE:0"
+          ],
+          "pinEvidence": "Schneider Linergy LVS04202, copper earth bar with 20 taps and one 16–35 mm² incoming terminal. Terminal positions are LINE01 designations. https://www.se.com/ie/en/product/LVS04202/bar-linergy-tb-with-20-jumpers-and-a-terminal-16-to-35mm%C2%B2-l200mm/",
+          "inheritDescription": true,
+          "x": 324,
+          "y": 190,
+          "box": {
+            "x": 314,
+            "y": 103,
+            "width": 20,
+            "height": 87
+          },
+          "tagLabel": {
+            "x": -1,
+            "y": -1,
+            "height": 1.35
+          },
+          "partLabel": {
+            "x": -1,
+            "y": -5,
+            "height": 1.35
+          }
+        },
+        {
+          "id": "outlet-PE-1",
+          "role": "auxiliary",
+          "deviceId": "earth-bar",
+          "library": "SPECIAL",
+          "symbol": "DCP",
+          "variant": 1,
+          "pins": [
+            "PE:1"
+          ],
+          "pinEvidence": "Schneider Linergy LVS04202, copper earth bar with 20 taps and one 16–35 mm² incoming terminal. Terminal positions are LINE01 designations. https://www.se.com/ie/en/product/LVS04202/bar-linergy-tb-with-20-jumpers-and-a-terminal-16-to-35mm%C2%B2-l200mm/",
+          "inheritDescription": false,
+          "x": 316,
+          "y": 172
+        },
+        {
+          "id": "next-PE-1",
+          "role": "interruption",
+          "library": "SPECIAL",
+          "symbol": "BPIN",
+          "variant": 2,
+          "tag": "PE-1",
+          "endpointCount": 2,
+          "x": 297,
+          "y": 172
+        },
+        {
+          "id": "outlet-PE-2",
+          "role": "auxiliary",
+          "deviceId": "earth-bar",
+          "library": "SPECIAL",
+          "symbol": "DCP",
+          "variant": 1,
+          "pins": [
+            "PE:2"
+          ],
+          "pinEvidence": "Schneider Linergy LVS04202, copper earth bar with 20 taps and one 16–35 mm² incoming terminal. Terminal positions are LINE01 designations. https://www.se.com/ie/en/product/LVS04202/bar-linergy-tb-with-20-jumpers-and-a-terminal-16-to-35mm%C2%B2-l200mm/",
+          "inheritDescription": false,
+          "x": 316,
+          "y": 162
+        },
+        {
+          "id": "next-PE-2",
+          "role": "interruption",
+          "library": "SPECIAL",
+          "symbol": "BPIN",
+          "variant": 2,
+          "tag": "PE-2",
+          "endpointCount": 2,
+          "x": 297,
+          "y": 162
+        },
+        {
+          "id": "outlet-PE-3",
+          "role": "auxiliary",
+          "deviceId": "earth-bar",
+          "library": "SPECIAL",
+          "symbol": "DCP",
+          "variant": 1,
+          "pins": [
+            "PE:3"
+          ],
+          "pinEvidence": "Schneider Linergy LVS04202, copper earth bar with 20 taps and one 16–35 mm² incoming terminal. Terminal positions are LINE01 designations. https://www.se.com/ie/en/product/LVS04202/bar-linergy-tb-with-20-jumpers-and-a-terminal-16-to-35mm%C2%B2-l200mm/",
+          "inheritDescription": false,
+          "x": 316,
+          "y": 152
+        },
+        {
+          "id": "next-PE-3",
+          "role": "interruption",
+          "library": "SPECIAL",
+          "symbol": "BPIN",
+          "variant": 2,
+          "tag": "PE-3",
+          "endpointCount": 2,
+          "x": 297,
+          "y": 152
+        },
+        {
+          "id": "outlet-PE-4",
+          "role": "auxiliary",
+          "deviceId": "earth-bar",
+          "library": "SPECIAL",
+          "symbol": "DCP",
+          "variant": 1,
+          "pins": [
+            "PE:4"
+          ],
+          "pinEvidence": "Schneider Linergy LVS04202, copper earth bar with 20 taps and one 16–35 mm² incoming terminal. Terminal positions are LINE01 designations. https://www.se.com/ie/en/product/LVS04202/bar-linergy-tb-with-20-jumpers-and-a-terminal-16-to-35mm%C2%B2-l200mm/",
+          "inheritDescription": false,
+          "x": 316,
+          "y": 142
+        },
+        {
+          "id": "next-PE-4",
+          "role": "interruption",
+          "library": "SPECIAL",
+          "symbol": "BPIN",
+          "variant": 2,
+          "tag": "PE-4",
+          "endpointCount": 2,
+          "x": 297,
+          "y": 142
+        },
+        {
+          "id": "outlet-PE-5",
+          "role": "auxiliary",
+          "deviceId": "earth-bar",
+          "library": "SPECIAL",
+          "symbol": "DCP",
+          "variant": 1,
+          "pins": [
+            "PE:5"
+          ],
+          "pinEvidence": "Schneider Linergy LVS04202, copper earth bar with 20 taps and one 16–35 mm² incoming terminal. Terminal positions are LINE01 designations. https://www.se.com/ie/en/product/LVS04202/bar-linergy-tb-with-20-jumpers-and-a-terminal-16-to-35mm%C2%B2-l200mm/",
+          "inheritDescription": false,
+          "x": 316,
+          "y": 132
+        },
+        {
+          "id": "next-PE-5",
+          "role": "interruption",
+          "library": "SPECIAL",
+          "symbol": "BPIN",
+          "variant": 2,
+          "tag": "PE-5",
+          "endpointCount": 2,
+          "x": 297,
+          "y": 132
+        },
+        {
+          "id": "outlet-PE-6",
+          "role": "auxiliary",
+          "deviceId": "earth-bar",
+          "library": "SPECIAL",
+          "symbol": "DCP",
+          "variant": 1,
+          "pins": [
+            "PE:6"
+          ],
+          "pinEvidence": "Schneider Linergy LVS04202, copper earth bar with 20 taps and one 16–35 mm² incoming terminal. Terminal positions are LINE01 designations. https://www.se.com/ie/en/product/LVS04202/bar-linergy-tb-with-20-jumpers-and-a-terminal-16-to-35mm%C2%B2-l200mm/",
+          "inheritDescription": false,
+          "x": 316,
+          "y": 122
+        },
+        {
+          "id": "next-PE-6",
+          "role": "interruption",
+          "library": "SPECIAL",
+          "symbol": "BPIN",
+          "variant": 2,
+          "tag": "PE-6",
+          "endpointCount": 2,
+          "x": 297,
+          "y": 122
+        },
+        {
+          "id": "outlet-PE-7",
+          "role": "auxiliary",
+          "deviceId": "earth-bar",
+          "library": "SPECIAL",
+          "symbol": "DCP",
+          "variant": 1,
+          "pins": [
+            "PE:7"
+          ],
+          "pinEvidence": "Schneider Linergy LVS04202, copper earth bar with 20 taps and one 16–35 mm² incoming terminal. Terminal positions are LINE01 designations. https://www.se.com/ie/en/product/LVS04202/bar-linergy-tb-with-20-jumpers-and-a-terminal-16-to-35mm%C2%B2-l200mm/",
+          "inheritDescription": false,
+          "x": 316,
+          "y": 112
+        },
+        {
+          "id": "next-PE-7",
+          "role": "interruption",
+          "library": "SPECIAL",
+          "symbol": "BPIN",
+          "variant": 2,
+          "tag": "PE-7",
+          "endpointCount": 2,
+          "x": 297,
+          "y": 112
+        }
+      ],
+      "wireRoutes": [
+        {
+          "from": {
+            "id": "source-L1"
+          },
+          "to": {
+            "id": "inlet-L1"
+          },
+          "number": "11-L1"
+        },
+        {
+          "from": {
+            "id": "outlet-L1-1"
+          },
+          "to": {
+            "id": "next-L1-1"
+          },
+          "number": "L1-1"
+        },
+        {
+          "from": {
+            "id": "outlet-L1-2"
+          },
+          "to": {
+            "id": "next-L1-2"
+          },
+          "number": "L1-2"
+        },
+        {
+          "from": {
+            "id": "outlet-L1-3"
+          },
+          "to": {
+            "id": "next-L1-3"
+          },
+          "number": "L1-3"
+        },
+        {
+          "from": {
+            "id": "outlet-L1-4"
+          },
+          "to": {
+            "id": "next-L1-4"
+          },
+          "number": "L1-4"
+        },
+        {
+          "from": {
+            "id": "source-L2"
+          },
+          "to": {
+            "id": "inlet-L2"
+          },
+          "number": "11-L2"
+        },
+        {
+          "from": {
+            "id": "outlet-L2-1"
+          },
+          "to": {
+            "id": "next-L2-1"
+          },
+          "number": "L2-1"
+        },
+        {
+          "from": {
+            "id": "outlet-L2-2"
+          },
+          "to": {
+            "id": "next-L2-2"
+          },
+          "number": "L2-2"
+        },
+        {
+          "from": {
+            "id": "outlet-L2-3"
+          },
+          "to": {
+            "id": "next-L2-3"
+          },
+          "number": "L2-3"
+        },
+        {
+          "from": {
+            "id": "source-L3"
+          },
+          "to": {
+            "id": "inlet-L3"
+          },
+          "number": "11-L3"
+        },
+        {
+          "from": {
+            "id": "outlet-L3-1"
+          },
+          "to": {
+            "id": "next-L3-1"
+          },
+          "number": "L3-1"
+        },
+        {
+          "from": {
+            "id": "outlet-L3-2"
+          },
+          "to": {
+            "id": "next-L3-2"
+          },
+          "number": "L3-2"
+        },
+        {
+          "from": {
+            "id": "outlet-L3-3"
+          },
+          "to": {
+            "id": "next-L3-3"
+          },
+          "number": "L3-3"
+        },
+        {
+          "from": {
+            "id": "source-N"
+          },
+          "to": {
+            "id": "inlet-N"
+          },
+          "number": "11-N"
+        },
+        {
+          "from": {
+            "id": "outlet-N-1"
+          },
+          "to": {
+            "id": "next-N-1"
+          },
+          "number": "N-1",
+          "color": "LBU"
+        },
+        {
+          "from": {
+            "id": "outlet-N-2"
+          },
+          "to": {
+            "id": "next-N-2"
+          },
+          "number": "N-2",
+          "color": "LBU"
+        },
+        {
+          "from": {
+            "id": "outlet-N-3"
+          },
+          "to": {
+            "id": "next-N-3"
+          },
+          "number": "N-3",
+          "color": "LBU"
+        },
+        {
+          "from": {
+            "id": "source-PE"
+          },
+          "to": {
+            "id": "inlet-PE"
+          },
+          "number": "11-PE"
+        },
+        {
+          "from": {
+            "id": "outlet-PE-1"
+          },
+          "to": {
+            "id": "next-PE-1"
+          },
+          "number": "PE-1",
+          "color": "GNYE"
+        },
+        {
+          "from": {
+            "id": "outlet-PE-2"
+          },
+          "to": {
+            "id": "next-PE-2"
+          },
+          "number": "PE-2",
+          "color": "GNYE"
+        },
+        {
+          "from": {
+            "id": "outlet-PE-3"
+          },
+          "to": {
+            "id": "next-PE-3"
+          },
+          "number": "PE-3",
+          "color": "GNYE"
+        },
+        {
+          "from": {
+            "id": "outlet-PE-4"
+          },
+          "to": {
+            "id": "next-PE-4"
+          },
+          "number": "PE-4",
+          "color": "GNYE"
+        },
+        {
+          "from": {
+            "id": "outlet-PE-5"
+          },
+          "to": {
+            "id": "next-PE-5"
+          },
+          "number": "PE-5",
+          "color": "GNYE"
+        },
+        {
+          "from": {
+            "id": "outlet-PE-6"
+          },
+          "to": {
+            "id": "next-PE-6"
+          },
+          "number": "PE-6",
+          "color": "GNYE"
+        },
+        {
+          "from": {
+            "id": "outlet-PE-7"
+          },
+          "to": {
+            "id": "next-PE-7"
+          },
+          "number": "PE-7",
+          "color": "GNYE"
         }
       ]
     },
@@ -1014,21 +2062,46 @@
           "library": "SPECIAL",
           "symbol": "BPIN",
           "variant": 1,
-          "tag": "MAIN-L1",
-          "endpointCount": 5,
-          "x": 48,
-          "y": 165
+          "tag": "L1-1",
+          "endpointCount": 2,
+          "x": 124,
+          "y": 215
         },
         {
           "id": "feed1-out-L1",
-          "role": "interruption",
+          "role": "main",
+          "deviceId": "f01-inlet",
           "library": "SPECIAL",
-          "symbol": "BPIN",
-          "variant": 3,
-          "tag": "F01-L1",
-          "endpointCount": 2,
-          "x": 48,
-          "y": 52
+          "symbol": "DCP",
+          "variant": 0,
+          "pins": [
+            "L1"
+          ],
+          "pinEvidence": "MENNEKES 400, 16 A, 400 V, 6 h, 5-pole inlet. https://www.mennekes.org/industry/product-details/400/",
+          "x": 124,
+          "y": 111,
+          "inheritDescription": true,
+          "box": {
+            "x": 118,
+            "y": 93,
+            "width": 96,
+            "height": 18
+          },
+          "tagLabel": {
+            "x": 4,
+            "y": -3,
+            "height": 1.5
+          },
+          "partLabel": {
+            "x": 51,
+            "y": -3,
+            "height": 1.45
+          },
+          "functionLabel": {
+            "x": 4,
+            "y": -9,
+            "height": 1.45
+          }
         },
         {
           "id": "feed1-pole-L1",
@@ -1043,9 +2116,14 @@
             "2"
           ],
           "pinEvidence": "A9F74316 原厂资料中的端子或接口标识",
-          "inheritDescription": true,
-          "x": 48,
-          "y": 114
+          "inheritDescription": false,
+          "x": 124,
+          "y": 164,
+          "partLabel": {
+            "x": 6,
+            "y": -8,
+            "height": 1.5
+          }
         },
         {
           "id": "feed1-in-L2",
@@ -1053,21 +2131,25 @@
           "library": "SPECIAL",
           "symbol": "BPIN",
           "variant": 1,
-          "tag": "MAIN-L2",
-          "endpointCount": 4,
-          "x": 69,
-          "y": 165
+          "tag": "L2-1",
+          "endpointCount": 2,
+          "x": 145,
+          "y": 215
         },
         {
           "id": "feed1-out-L2",
-          "role": "interruption",
+          "role": "auxiliary",
+          "deviceId": "f01-inlet",
           "library": "SPECIAL",
-          "symbol": "BPIN",
-          "variant": 3,
-          "tag": "F01-L2",
-          "endpointCount": 2,
-          "x": 69,
-          "y": 52
+          "symbol": "DCP",
+          "variant": 0,
+          "pins": [
+            "L2"
+          ],
+          "pinEvidence": "MENNEKES 400, 16 A, 400 V, 6 h, 5-pole inlet. https://www.mennekes.org/industry/product-details/400/",
+          "x": 145,
+          "y": 111,
+          "inheritDescription": false
         },
         {
           "id": "feed1-pole-L2",
@@ -1083,8 +2165,8 @@
           ],
           "pinEvidence": "A9F74316 原厂资料中的端子或接口标识",
           "inheritDescription": false,
-          "x": 69,
-          "y": 114
+          "x": 145,
+          "y": 164
         },
         {
           "id": "feed1-in-L3",
@@ -1092,21 +2174,25 @@
           "library": "SPECIAL",
           "symbol": "BPIN",
           "variant": 1,
-          "tag": "MAIN-L3",
-          "endpointCount": 4,
-          "x": 90,
-          "y": 165
+          "tag": "L3-1",
+          "endpointCount": 2,
+          "x": 166,
+          "y": 215
         },
         {
           "id": "feed1-out-L3",
-          "role": "interruption",
+          "role": "auxiliary",
+          "deviceId": "f01-inlet",
           "library": "SPECIAL",
-          "symbol": "BPIN",
-          "variant": 3,
-          "tag": "F01-L3",
-          "endpointCount": 2,
-          "x": 90,
-          "y": 52
+          "symbol": "DCP",
+          "variant": 0,
+          "pins": [
+            "L3"
+          ],
+          "pinEvidence": "MENNEKES 400, 16 A, 400 V, 6 h, 5-pole inlet. https://www.mennekes.org/industry/product-details/400/",
+          "x": 166,
+          "y": 111,
+          "inheritDescription": false
         },
         {
           "id": "feed1-pole-L3",
@@ -1122,8 +2208,8 @@
           ],
           "pinEvidence": "A9F74316 原厂资料中的端子或接口标识",
           "inheritDescription": false,
-          "x": 90,
-          "y": 114
+          "x": 166,
+          "y": 164
         },
         {
           "id": "feed1-in-N",
@@ -1131,21 +2217,25 @@
           "library": "SPECIAL",
           "symbol": "BPIN",
           "variant": 1,
-          "tag": "MAIN-N",
-          "endpointCount": 4,
-          "x": 111,
-          "y": 165
+          "tag": "N-1",
+          "endpointCount": 2,
+          "x": 187,
+          "y": 215
         },
         {
           "id": "feed1-out-N",
-          "role": "interruption",
+          "role": "auxiliary",
+          "deviceId": "f01-inlet",
           "library": "SPECIAL",
-          "symbol": "BPIN",
-          "variant": 3,
-          "tag": "F01-N",
-          "endpointCount": 2,
-          "x": 111,
-          "y": 52
+          "symbol": "DCP",
+          "variant": 0,
+          "pins": [
+            "N"
+          ],
+          "pinEvidence": "MENNEKES 400, 16 A, 400 V, 6 h, 5-pole inlet. https://www.mennekes.org/industry/product-details/400/",
+          "x": 187,
+          "y": 111,
+          "inheritDescription": false
         },
         {
           "id": "feed1-in-PE",
@@ -1153,21 +2243,25 @@
           "library": "SPECIAL",
           "symbol": "BPIN",
           "variant": 1,
-          "tag": "MAIN-PE",
-          "endpointCount": 7,
-          "x": 132,
-          "y": 165
+          "tag": "PE-1",
+          "endpointCount": 2,
+          "x": 208,
+          "y": 215
         },
         {
           "id": "feed1-out-PE",
-          "role": "interruption",
+          "role": "auxiliary",
+          "deviceId": "f01-inlet",
           "library": "SPECIAL",
-          "symbol": "BPIN",
-          "variant": 3,
-          "tag": "F01-PE",
-          "endpointCount": 2,
-          "x": 132,
-          "y": 52
+          "symbol": "DCP",
+          "variant": 0,
+          "pins": [
+            "PE"
+          ],
+          "pinEvidence": "MENNEKES 400, 16 A, 400 V, 6 h, 5-pole inlet. https://www.mennekes.org/industry/product-details/400/",
+          "x": 208,
+          "y": 111,
+          "inheritDescription": false
         },
         {
           "id": "feed2-in-L1",
@@ -1175,21 +2269,46 @@
           "library": "SPECIAL",
           "symbol": "BPIN",
           "variant": 1,
-          "tag": "MAIN-L1",
-          "endpointCount": 5,
-          "x": 164,
-          "y": 165
+          "tag": "L1-2",
+          "endpointCount": 2,
+          "x": 240,
+          "y": 215
         },
         {
           "id": "feed2-out-L1",
-          "role": "interruption",
+          "role": "main",
+          "deviceId": "f02-inlet",
           "library": "SPECIAL",
-          "symbol": "BPIN",
-          "variant": 3,
-          "tag": "F02-L1",
-          "endpointCount": 2,
-          "x": 164,
-          "y": 52
+          "symbol": "DCP",
+          "variant": 0,
+          "pins": [
+            "L1"
+          ],
+          "pinEvidence": "MENNEKES 400, 16 A, 400 V, 6 h, 5-pole inlet. https://www.mennekes.org/industry/product-details/400/",
+          "x": 240,
+          "y": 111,
+          "inheritDescription": true,
+          "box": {
+            "x": 234,
+            "y": 93,
+            "width": 96,
+            "height": 18
+          },
+          "tagLabel": {
+            "x": 4,
+            "y": -3,
+            "height": 1.5
+          },
+          "partLabel": {
+            "x": 51,
+            "y": -3,
+            "height": 1.45
+          },
+          "functionLabel": {
+            "x": 4,
+            "y": -9,
+            "height": 1.45
+          }
         },
         {
           "id": "feed2-pole-L1",
@@ -1204,9 +2323,14 @@
             "2"
           ],
           "pinEvidence": "A9F74310 原厂资料中的端子或接口标识",
-          "inheritDescription": true,
-          "x": 164,
-          "y": 114
+          "inheritDescription": false,
+          "x": 240,
+          "y": 164,
+          "partLabel": {
+            "x": 6,
+            "y": -8,
+            "height": 1.5
+          }
         },
         {
           "id": "feed2-in-L2",
@@ -1214,21 +2338,25 @@
           "library": "SPECIAL",
           "symbol": "BPIN",
           "variant": 1,
-          "tag": "MAIN-L2",
-          "endpointCount": 4,
-          "x": 185,
-          "y": 165
+          "tag": "L2-2",
+          "endpointCount": 2,
+          "x": 261,
+          "y": 215
         },
         {
           "id": "feed2-out-L2",
-          "role": "interruption",
+          "role": "auxiliary",
+          "deviceId": "f02-inlet",
           "library": "SPECIAL",
-          "symbol": "BPIN",
-          "variant": 3,
-          "tag": "F02-L2",
-          "endpointCount": 2,
-          "x": 185,
-          "y": 52
+          "symbol": "DCP",
+          "variant": 0,
+          "pins": [
+            "L2"
+          ],
+          "pinEvidence": "MENNEKES 400, 16 A, 400 V, 6 h, 5-pole inlet. https://www.mennekes.org/industry/product-details/400/",
+          "x": 261,
+          "y": 111,
+          "inheritDescription": false
         },
         {
           "id": "feed2-pole-L2",
@@ -1244,8 +2372,8 @@
           ],
           "pinEvidence": "A9F74310 原厂资料中的端子或接口标识",
           "inheritDescription": false,
-          "x": 185,
-          "y": 114
+          "x": 261,
+          "y": 164
         },
         {
           "id": "feed2-in-L3",
@@ -1253,21 +2381,25 @@
           "library": "SPECIAL",
           "symbol": "BPIN",
           "variant": 1,
-          "tag": "MAIN-L3",
-          "endpointCount": 4,
-          "x": 206,
-          "y": 165
+          "tag": "L3-2",
+          "endpointCount": 2,
+          "x": 282,
+          "y": 215
         },
         {
           "id": "feed2-out-L3",
-          "role": "interruption",
+          "role": "auxiliary",
+          "deviceId": "f02-inlet",
           "library": "SPECIAL",
-          "symbol": "BPIN",
-          "variant": 3,
-          "tag": "F02-L3",
-          "endpointCount": 2,
-          "x": 206,
-          "y": 52
+          "symbol": "DCP",
+          "variant": 0,
+          "pins": [
+            "L3"
+          ],
+          "pinEvidence": "MENNEKES 400, 16 A, 400 V, 6 h, 5-pole inlet. https://www.mennekes.org/industry/product-details/400/",
+          "x": 282,
+          "y": 111,
+          "inheritDescription": false
         },
         {
           "id": "feed2-pole-L3",
@@ -1283,8 +2415,8 @@
           ],
           "pinEvidence": "A9F74310 原厂资料中的端子或接口标识",
           "inheritDescription": false,
-          "x": 206,
-          "y": 114
+          "x": 282,
+          "y": 164
         },
         {
           "id": "feed2-in-N",
@@ -1292,21 +2424,25 @@
           "library": "SPECIAL",
           "symbol": "BPIN",
           "variant": 1,
-          "tag": "MAIN-N",
-          "endpointCount": 4,
-          "x": 227,
-          "y": 165
+          "tag": "N-2",
+          "endpointCount": 2,
+          "x": 303,
+          "y": 215
         },
         {
           "id": "feed2-out-N",
-          "role": "interruption",
+          "role": "auxiliary",
+          "deviceId": "f02-inlet",
           "library": "SPECIAL",
-          "symbol": "BPIN",
-          "variant": 3,
-          "tag": "F02-N",
-          "endpointCount": 2,
-          "x": 227,
-          "y": 52
+          "symbol": "DCP",
+          "variant": 0,
+          "pins": [
+            "N"
+          ],
+          "pinEvidence": "MENNEKES 400, 16 A, 400 V, 6 h, 5-pole inlet. https://www.mennekes.org/industry/product-details/400/",
+          "x": 303,
+          "y": 111,
+          "inheritDescription": false
         },
         {
           "id": "feed2-in-PE",
@@ -1314,21 +2450,25 @@
           "library": "SPECIAL",
           "symbol": "BPIN",
           "variant": 1,
-          "tag": "MAIN-PE",
-          "endpointCount": 7,
-          "x": 248,
-          "y": 165
+          "tag": "PE-2",
+          "endpointCount": 2,
+          "x": 324,
+          "y": 215
         },
         {
           "id": "feed2-out-PE",
-          "role": "interruption",
+          "role": "auxiliary",
+          "deviceId": "f02-inlet",
           "library": "SPECIAL",
-          "symbol": "BPIN",
-          "variant": 3,
-          "tag": "F02-PE",
-          "endpointCount": 2,
-          "x": 248,
-          "y": 52
+          "symbol": "DCP",
+          "variant": 0,
+          "pins": [
+            "PE"
+          ],
+          "pinEvidence": "MENNEKES 400, 16 A, 400 V, 6 h, 5-pole inlet. https://www.mennekes.org/industry/product-details/400/",
+          "x": 324,
+          "y": 111,
+          "inheritDescription": false
         }
       ],
       "wireRoutes": [
@@ -1399,7 +2539,8 @@
           "to": {
             "id": "feed1-out-N"
           },
-          "number": "12-1N"
+          "number": "12-1N",
+          "color": "LBU"
         },
         {
           "from": {
@@ -1408,7 +2549,8 @@
           "to": {
             "id": "feed1-out-PE"
           },
-          "number": "12-1PE"
+          "number": "12-1PE",
+          "color": "GNYE"
         },
         {
           "from": {
@@ -1477,7 +2619,8 @@
           "to": {
             "id": "feed2-out-N"
           },
-          "number": "12-2N"
+          "number": "12-2N",
+          "color": "LBU"
         },
         {
           "from": {
@@ -1486,7 +2629,8 @@
           "to": {
             "id": "feed2-out-PE"
           },
-          "number": "12-2PE"
+          "number": "12-2PE",
+          "color": "GNYE"
         }
       ],
       "feeders": [
@@ -1535,11 +2679,11 @@
           ],
           "pinEvidence": "EA9XN5210 原厂资料中的端子或接口标识",
           "inheritDescription": true,
-          "x": 100,
-          "y": 58,
+          "x": 185,
+          "y": 108,
           "box": {
-            "x": 94,
-            "y": 40,
+            "x": 179,
+            "y": 90,
             "width": 86,
             "height": 18
           },
@@ -1565,8 +2709,8 @@
           ],
           "pinEvidence": "EA9XN5210 原厂资料中的端子或接口标识",
           "inheritDescription": false,
-          "x": 136,
-          "y": 58
+          "x": 221,
+          "y": 108
         },
         {
           "id": "socket-3",
@@ -1581,8 +2725,8 @@
           ],
           "pinEvidence": "EA9XN5210 原厂资料中的端子或接口标识",
           "inheritDescription": false,
-          "x": 172,
-          "y": 58
+          "x": 257,
+          "y": 108
         },
         {
           "id": "ac-L",
@@ -1590,10 +2734,10 @@
           "library": "SPECIAL",
           "symbol": "BPIN",
           "variant": 1,
-          "tag": "MAIN-L1",
-          "endpointCount": 5,
-          "x": 100,
-          "y": 166
+          "tag": "L1-3",
+          "endpointCount": 2,
+          "x": 185,
+          "y": 216
         },
         {
           "id": "aux-L",
@@ -1609,8 +2753,8 @@
           ],
           "pinEvidence": "A9F74206 原厂资料中的端子或接口标识",
           "inheritDescription": true,
-          "x": 100,
-          "y": 108
+          "x": 185,
+          "y": 158
         },
         {
           "id": "ac-N",
@@ -1618,10 +2762,10 @@
           "library": "SPECIAL",
           "symbol": "BPIN",
           "variant": 1,
-          "tag": "MAIN-N",
-          "endpointCount": 4,
-          "x": 136,
-          "y": 166
+          "tag": "N-3",
+          "endpointCount": 2,
+          "x": 221,
+          "y": 216
         },
         {
           "id": "aux-N",
@@ -1637,8 +2781,8 @@
           ],
           "pinEvidence": "A9F74206 原厂资料中的端子或接口标识",
           "inheritDescription": false,
-          "x": 136,
-          "y": 108
+          "x": 221,
+          "y": 158
         },
         {
           "id": "ac-PE",
@@ -1646,10 +2790,10 @@
           "library": "SPECIAL",
           "symbol": "BPIN",
           "variant": 1,
-          "tag": "MAIN-PE",
-          "endpointCount": 7,
-          "x": 172,
-          "y": 166
+          "tag": "PE-3",
+          "endpointCount": 2,
+          "x": 257,
+          "y": 216
         }
       ],
       "wireRoutes": [
@@ -1732,11 +2876,11 @@
           ],
           "pinEvidence": "NDR-120-24 原厂资料中的端子或接口标识",
           "inheritDescription": true,
-          "x": 54,
-          "y": 153,
+          "x": 130,
+          "y": 203,
           "box": {
-            "x": 48,
-            "y": 153,
+            "x": 124,
+            "y": 203,
             "width": 122,
             "height": 18
           },
@@ -1762,8 +2906,8 @@
           ],
           "pinEvidence": "NDR-120-24 原厂资料中的端子或接口标识",
           "inheritDescription": false,
-          "x": 158,
-          "y": 153
+          "x": 234,
+          "y": 203
         },
         {
           "id": "dc-protection",
@@ -1779,8 +2923,8 @@
           ],
           "pinEvidence": "A9F74106 原厂资料中的端子或接口标识",
           "inheritDescription": true,
-          "x": 158,
-          "y": 125
+          "x": 234,
+          "y": 175
         },
         {
           "id": "rt1",
@@ -1791,8 +2935,8 @@
           "variant": 0,
           "nativeSymbolOnly": true,
           "number": "1",
-          "x": 54,
-          "y": 86,
+          "x": 130,
+          "y": 136,
           "inheritDescription": false
         },
         {
@@ -1804,8 +2948,8 @@
           "variant": 0,
           "nativeSymbolOnly": true,
           "number": "8",
-          "x": 158,
-          "y": 86,
+          "x": 234,
+          "y": 136,
           "inheritDescription": false,
           "description": "PLC/I/O"
         },
@@ -1817,8 +2961,8 @@
           "variant": 3,
           "tag": "0V010101",
           "endpointCount": 2,
-          "x": 54,
-          "y": 76
+          "x": 130,
+          "y": 126
         },
         {
           "id": "pos1",
@@ -1828,8 +2972,8 @@
           "variant": 3,
           "tag": "24V010101",
           "endpointCount": 2,
-          "x": 158,
-          "y": 76
+          "x": 234,
+          "y": 126
         },
         {
           "id": "rt2",
@@ -1840,8 +2984,8 @@
           "variant": 0,
           "nativeSymbolOnly": true,
           "number": "2",
-          "x": 68,
-          "y": 86,
+          "x": 144,
+          "y": 136,
           "inheritDescription": false
         },
         {
@@ -1853,8 +2997,8 @@
           "variant": 0,
           "nativeSymbolOnly": true,
           "number": "9",
-          "x": 172,
-          "y": 86,
+          "x": 248,
+          "y": 136,
           "inheritDescription": false,
           "description": "HMI"
         },
@@ -1866,8 +3010,8 @@
           "variant": 3,
           "tag": "0V010201",
           "endpointCount": 2,
-          "x": 68,
-          "y": 76
+          "x": 144,
+          "y": 126
         },
         {
           "id": "pos2",
@@ -1877,8 +3021,8 @@
           "variant": 3,
           "tag": "24V010201",
           "endpointCount": 2,
-          "x": 172,
-          "y": 76
+          "x": 248,
+          "y": 126
         },
         {
           "id": "rt3",
@@ -1889,8 +3033,8 @@
           "variant": 0,
           "nativeSymbolOnly": true,
           "number": "3",
-          "x": 82,
-          "y": 86,
+          "x": 158,
+          "y": 136,
           "inheritDescription": false
         },
         {
@@ -1902,8 +3046,8 @@
           "variant": 0,
           "nativeSymbolOnly": true,
           "number": "10",
-          "x": 186,
-          "y": 86,
+          "x": 262,
+          "y": 136,
           "inheritDescription": false,
           "description": "交换机"
         },
@@ -1915,8 +3059,8 @@
           "variant": 3,
           "tag": "0V010301",
           "endpointCount": 2,
-          "x": 82,
-          "y": 76
+          "x": 158,
+          "y": 126
         },
         {
           "id": "pos3",
@@ -1926,8 +3070,8 @@
           "variant": 3,
           "tag": "24V010301",
           "endpointCount": 2,
-          "x": 186,
-          "y": 76
+          "x": 262,
+          "y": 126
         },
         {
           "id": "rt4",
@@ -1938,8 +3082,8 @@
           "variant": 0,
           "nativeSymbolOnly": true,
           "number": "4",
-          "x": 96,
-          "y": 86,
+          "x": 172,
+          "y": 136,
           "inheritDescription": false
         },
         {
@@ -1951,8 +3095,8 @@
           "variant": 0,
           "nativeSymbolOnly": true,
           "number": "11",
-          "x": 200,
-          "y": 86,
+          "x": 276,
+          "y": 136,
           "inheritDescription": false,
           "description": "安全"
         },
@@ -1964,8 +3108,8 @@
           "variant": 3,
           "tag": "0V010401",
           "endpointCount": 2,
-          "x": 96,
-          "y": 76,
+          "x": 172,
+          "y": 126,
           "starSource": false
         },
         {
@@ -1976,8 +3120,8 @@
           "variant": 3,
           "tag": "24V010401",
           "endpointCount": 2,
-          "x": 200,
-          "y": 76,
+          "x": 276,
+          "y": 126,
           "starSource": false
         },
         {
@@ -1989,8 +3133,8 @@
           "variant": 0,
           "nativeSymbolOnly": true,
           "number": "5",
-          "x": 110,
-          "y": 86,
+          "x": 186,
+          "y": 136,
           "inheritDescription": false
         },
         {
@@ -2002,8 +3146,8 @@
           "variant": 0,
           "nativeSymbolOnly": true,
           "number": "12",
-          "x": 214,
-          "y": 86,
+          "x": 290,
+          "y": 136,
           "inheritDescription": false,
           "description": "阀岛"
         },
@@ -2015,8 +3159,8 @@
           "variant": 3,
           "tag": "0V010501",
           "endpointCount": 9,
-          "x": 110,
-          "y": 76,
+          "x": 186,
+          "y": 126,
           "starSource": true
         },
         {
@@ -2027,8 +3171,8 @@
           "variant": 3,
           "tag": "24V010501",
           "endpointCount": 5,
-          "x": 214,
-          "y": 76,
+          "x": 290,
+          "y": 126,
           "starSource": true
         },
         {
@@ -2040,8 +3184,8 @@
           "variant": 0,
           "nativeSymbolOnly": true,
           "number": "6",
-          "x": 124,
-          "y": 86,
+          "x": 200,
+          "y": 136,
           "inheritDescription": false
         },
         {
@@ -2053,8 +3197,8 @@
           "variant": 0,
           "nativeSymbolOnly": true,
           "number": "13",
-          "x": 228,
-          "y": 86,
+          "x": 304,
+          "y": 136,
           "inheritDescription": false,
           "description": "传感器"
         },
@@ -2066,8 +3210,8 @@
           "variant": 3,
           "tag": "0V010601",
           "endpointCount": 3,
-          "x": 124,
-          "y": 76,
+          "x": 200,
+          "y": 126,
           "starSource": true
         },
         {
@@ -2078,8 +3222,8 @@
           "variant": 3,
           "tag": "24V010601",
           "endpointCount": 3,
-          "x": 228,
-          "y": 76,
+          "x": 304,
+          "y": 126,
           "starSource": true
         },
         {
@@ -2091,8 +3235,8 @@
           "variant": 0,
           "nativeSymbolOnly": true,
           "number": "7",
-          "x": 138,
-          "y": 86,
+          "x": 214,
+          "y": 136,
           "inheritDescription": false,
           "description": "备用"
         },
@@ -2105,8 +3249,8 @@
           "variant": 0,
           "nativeSymbolOnly": true,
           "number": "14",
-          "x": 242,
-          "y": 86,
+          "x": 318,
+          "y": 136,
           "inheritDescription": false,
           "description": "备用"
         }
@@ -2310,7 +3454,7 @@
         }
       ],
       "distribution": {
-        "railY": 100,
+        "railY": 150,
         "returnFeed": {
           "id": "supply-return",
           "pin": "-V"
@@ -2337,8 +3481,8 @@
         {
           "id": "drive",
           "deviceId": "drive",
-          "x": 126,
-          "y": 156,
+          "x": 172,
+          "y": 200,
           "variant": 2,
           "library": "SPECIAL",
           "symbol": "DCP",
@@ -2348,9 +3492,9 @@
           "pinEvidence": "SV660F B01 output terminal diagram",
           "role": "main",
           "box": {
-            "x": 121,
-            "y": 156,
-            "width": 112,
+            "x": 167,
+            "y": 200,
+            "width": 147,
             "height": 25
           },
           "partLabel": {
@@ -2365,8 +3509,8 @@
         {
           "id": "motor",
           "deviceId": "motor",
-          "x": 126,
-          "y": 76,
+          "x": 172,
+          "y": 120,
           "variant": 0,
           "library": "SPECIAL",
           "symbol": "DCP",
@@ -2376,8 +3520,8 @@
           "pinEvidence": "MS1-R A03 table 5-1",
           "role": "main",
           "box": {
-            "x": 118,
-            "y": 52,
+            "x": 164,
+            "y": 96,
             "width": 112,
             "height": 24
           },
@@ -2394,8 +3538,8 @@
         {
           "id": "d-V",
           "deviceId": "drive",
-          "x": 142,
-          "y": 156,
+          "x": 188,
+          "y": 200,
           "variant": 2,
           "library": "SPECIAL",
           "symbol": "DCP",
@@ -2409,8 +3553,8 @@
         {
           "id": "m-V",
           "deviceId": "motor",
-          "x": 142,
-          "y": 76,
+          "x": 188,
+          "y": 120,
           "variant": 0,
           "library": "SPECIAL",
           "symbol": "DCP",
@@ -2424,8 +3568,8 @@
         {
           "id": "d-W",
           "deviceId": "drive",
-          "x": 158,
-          "y": 156,
+          "x": 204,
+          "y": 200,
           "variant": 2,
           "library": "SPECIAL",
           "symbol": "DCP",
@@ -2439,8 +3583,8 @@
         {
           "id": "m-W",
           "deviceId": "motor",
-          "x": 158,
-          "y": 76,
+          "x": 204,
+          "y": 120,
           "variant": 0,
           "library": "SPECIAL",
           "symbol": "DCP",
@@ -2454,8 +3598,8 @@
         {
           "id": "d-PE",
           "deviceId": "drive",
-          "x": 174,
-          "y": 156,
+          "x": 220,
+          "y": 200,
           "variant": 2,
           "library": "SPECIAL",
           "symbol": "DCP",
@@ -2469,8 +3613,8 @@
         {
           "id": "m-PE",
           "deviceId": "motor",
-          "x": 174,
-          "y": 76,
+          "x": 220,
+          "y": 120,
           "variant": 0,
           "library": "SPECIAL",
           "symbol": "DCP",
@@ -2484,8 +3628,8 @@
         {
           "id": "brake",
           "deviceId": "brake",
-          "x": 86,
-          "y": 152,
+          "x": 132,
+          "y": 196,
           "variant": 2,
           "library": "SPECIAL",
           "symbol": "DCP",
@@ -2495,8 +3639,8 @@
           "pinEvidence": "Schneider RXG12BD data sheet, changeover pins 11/12/14, coil A1/A2.",
           "role": "main",
           "box": {
-            "x": 79,
-            "y": 152,
+            "x": 125,
+            "y": 196,
             "width": 22,
             "height": 10
           },
@@ -2510,16 +3654,17 @@
           },
           "inheritDescription": false,
           "pinLabel": {
-            "x": -6,
-            "y": -3
+            "x": 3,
+            "y": -2,
+            "height": 1.35
           }
         },
         {
           "id": "sto0",
           "deviceId": "drive",
-          "x": 236,
-          "y": 86,
-          "variant": 0,
+          "x": 286,
+          "y": 200,
+          "variant": 2,
           "library": "SPECIAL",
           "symbol": "DCP",
           "pins": [
@@ -2532,9 +3677,9 @@
         {
           "id": "sto1",
           "deviceId": "drive",
-          "x": 260,
-          "y": 86,
-          "variant": 0,
+          "x": 306,
+          "y": 200,
+          "variant": 2,
           "library": "SPECIAL",
           "symbol": "DCP",
           "pins": [
@@ -2546,8 +3691,8 @@
         },
         {
           "id": "brake-feed",
-          "x": 86,
-          "y": 174,
+          "x": 132,
+          "y": 218,
           "variant": 2,
           "library": "SPECIAL",
           "symbol": "DCP",
@@ -2558,24 +3703,26 @@
           "role": "main",
           "deviceId": "brake-supply",
           "box": {
-            "x": 79,
-            "y": 174,
+            "x": 125,
+            "y": 218,
             "width": 41,
             "height": 8
           },
           "partLabel": {
-            "x": 4,
-            "y": 2
+            "x": 22,
+            "y": 2.5,
+            "height": 1.35
           },
           "functionLabel": {
             "x": 4,
-            "y": 5
+            "y": 6.5,
+            "height": 1.35
           }
         },
         {
           "id": "brake-return",
-          "x": 106,
-          "y": 156,
+          "x": 152,
+          "y": 200,
           "variant": 2,
           "library": "SPECIAL",
           "symbol": "DCP",
@@ -2589,8 +3736,8 @@
         },
         {
           "id": "brake-common",
-          "x": 86,
-          "y": 164,
+          "x": 132,
+          "y": 208,
           "variant": 0,
           "library": "SPECIAL",
           "symbol": "DCP",
@@ -2602,14 +3749,15 @@
           "deviceId": "brake",
           "inheritDescription": false,
           "pinLabel": {
-            "x": -6,
-            "y": 4
+            "x": -7,
+            "y": 2,
+            "height": 1.35
           }
         },
         {
           "id": "m-bk5",
-          "x": 86,
-          "y": 76,
+          "x": 132,
+          "y": 120,
           "variant": 0,
           "library": "SPECIAL",
           "symbol": "DCP",
@@ -2623,8 +3771,8 @@
         },
         {
           "id": "m-bk6",
-          "x": 106,
-          "y": 76,
+          "x": 152,
+          "y": 120,
           "variant": 0,
           "library": "SPECIAL",
           "symbol": "DCP",
@@ -2641,22 +3789,22 @@
           "role": "interruption",
           "library": "SPECIAL",
           "symbol": "BPIN",
-          "variant": 1,
+          "variant": 3,
           "tag": "STO-CH1",
           "endpointCount": 2,
-          "x": 236,
-          "y": 168
+          "x": 286,
+          "y": 156
         },
         {
           "id": "sto-source1",
           "role": "interruption",
           "library": "SPECIAL",
           "symbol": "BPIN",
-          "variant": 1,
+          "variant": 3,
           "tag": "STO-CH2",
           "endpointCount": 2,
-          "x": 260,
-          "y": 168
+          "x": 306,
+          "y": 156
         },
         {
           "id": "enc-d1",
@@ -2671,8 +3819,8 @@
           ],
           "pinEvidence": "SV660F B01 CN2；+5V",
           "inheritDescription": false,
-          "x": 188,
-          "y": 156
+          "x": 234,
+          "y": 200
         },
         {
           "id": "enc-m1",
@@ -2687,8 +3835,8 @@
           ],
           "pinEvidence": "接口信号名称，电机侧实体针号待核",
           "inheritDescription": false,
-          "x": 188,
-          "y": 76
+          "x": 234,
+          "y": 120
         },
         {
           "id": "enc-d2",
@@ -2703,8 +3851,8 @@
           ],
           "pinEvidence": "SV660F B01 CN2；GND",
           "inheritDescription": false,
-          "x": 200,
-          "y": 156
+          "x": 246,
+          "y": 200
         },
         {
           "id": "enc-m2",
@@ -2719,8 +3867,8 @@
           ],
           "pinEvidence": "接口信号名称，电机侧实体针号待核",
           "inheritDescription": false,
-          "x": 200,
-          "y": 76
+          "x": 246,
+          "y": 120
         },
         {
           "id": "enc-d5",
@@ -2735,8 +3883,8 @@
           ],
           "pinEvidence": "SV660F B01 CN2；PS+",
           "inheritDescription": false,
-          "x": 212,
-          "y": 156
+          "x": 258,
+          "y": 200
         },
         {
           "id": "enc-m5",
@@ -2751,8 +3899,8 @@
           ],
           "pinEvidence": "接口信号名称，电机侧实体针号待核",
           "inheritDescription": false,
-          "x": 212,
-          "y": 76
+          "x": 258,
+          "y": 120
         },
         {
           "id": "enc-d6",
@@ -2767,8 +3915,8 @@
           ],
           "pinEvidence": "SV660F B01 CN2；PS-",
           "inheritDescription": false,
-          "x": 224,
-          "y": 156
+          "x": 270,
+          "y": 200
         },
         {
           "id": "enc-m6",
@@ -2783,8 +3931,35 @@
           ],
           "pinEvidence": "接口信号名称，电机侧实体针号待核",
           "inheritDescription": false,
-          "x": 224,
-          "y": 76
+          "x": 270,
+          "y": 120
+        },
+        {
+          "id": "drive-sto-power",
+          "role": "auxiliary",
+          "deviceId": "drive",
+          "library": "SPECIAL",
+          "symbol": "DCP",
+          "variant": 0,
+          "pins": [
+            "CN6:2"
+          ],
+          "pinEvidence": "Inovance SV660F Hardware Guide B01, CN6:2 = internal +24 V supply for STO.",
+          "x": 284,
+          "y": 218,
+          "inheritDescription": false
+        },
+        {
+          "id": "drive-sto-power-bus",
+          "role": "interruption",
+          "library": "SPECIAL",
+          "symbol": "BPIN",
+          "variant": 1,
+          "tag": "24VSTO",
+          "endpointCount": 3,
+          "x": 284,
+          "y": 227,
+          "starSource": true
         }
       ],
       "harnesses": [
@@ -2794,13 +3969,13 @@
           "cableType": "S6-L-B107-3.0-T",
           "lengthMeters": 3,
           "wireCount": 6,
-          "topY": 124,
-          "bottomY": 84,
-          "trunkX": 116,
+          "topY": 168,
+          "bottomY": 128,
+          "trunkX": 162,
           "pinEvidence": "Inovance MS1-R PS00019892 A03 Table 5-1, page 152. Pins 5 brown and 6 blue, observe the encoder-specific orientation note on page 153. U/V/W/PE and both holding-brake conductors are modeled. Brown/blue wire identifiers do not assert brake polarity.",
           "strands": [
             {
-              "x": 86,
+              "x": 132,
               "designation": "BK5",
               "core": "5",
               "from": {
@@ -2813,7 +3988,7 @@
               }
             },
             {
-              "x": 106,
+              "x": 152,
               "designation": "BK6",
               "core": "6",
               "from": {
@@ -2826,7 +4001,7 @@
               }
             },
             {
-              "x": 126,
+              "x": 172,
               "designation": "U",
               "core": "U",
               "from": {
@@ -2839,7 +4014,7 @@
               }
             },
             {
-              "x": 142,
+              "x": 188,
               "designation": "V",
               "core": "V",
               "from": {
@@ -2852,7 +4027,7 @@
               }
             },
             {
-              "x": 158,
+              "x": 204,
               "designation": "W",
               "core": "W",
               "from": {
@@ -2865,7 +4040,7 @@
               }
             },
             {
-              "x": 174,
+              "x": 220,
               "designation": "PE",
               "core": "PE",
               "from": {
@@ -2885,14 +4060,14 @@
           "cableType": "编码器 2 对屏蔽线束",
           "lengthMeters": 3,
           "wireCount": 4,
-          "topY": 124,
-          "bottomY": 84,
-          "trunkX": 204,
+          "topY": 168,
+          "bottomY": 128,
+          "trunkX": 250,
           "functionText": "编码器信号束",
           "pinEvidence": "驱动侧见 SV660F B01 CN2。电机侧用接口信号标识，实体针号和线束订货号待核。",
           "strands": [
             {
-              "x": 188,
+              "x": 234,
               "designation": "+5V",
               "core": "+5V",
               "from": {
@@ -2905,7 +4080,7 @@
               }
             },
             {
-              "x": 200,
+              "x": 246,
               "designation": "GND",
               "core": "GND",
               "from": {
@@ -2918,7 +4093,7 @@
               }
             },
             {
-              "x": 212,
+              "x": 258,
               "designation": "PS+",
               "core": "PS+",
               "from": {
@@ -2931,7 +4106,7 @@
               }
             },
             {
-              "x": 224,
+              "x": 270,
               "designation": "PS-",
               "core": "PS-",
               "from": {
@@ -2976,6 +4151,15 @@
           "to": {
             "id": "brake-common"
           }
+        },
+        {
+          "from": {
+            "id": "drive-sto-power-bus"
+          },
+          "to": {
+            "id": "drive-sto-power"
+          },
+          "number": "50-24VSTO"
         }
       ],
       "stoEvidence": "SV660F B01 CN6 STO1/STO2 与 /600 独立输出。按各自手册核定安全供电与复位。"
@@ -3003,11 +4187,11 @@
           ],
           "pinEvidence": "ATV320U07N4C 原厂资料中的端子或接口标识",
           "inheritDescription": true,
-          "x": 62,
-          "y": 128,
+          "x": 142,
+          "y": 175,
           "box": {
-            "x": 56,
-            "y": 110,
+            "x": 136,
+            "y": 157,
             "width": 134,
             "height": 18
           },
@@ -3033,8 +4217,8 @@
           ],
           "pinEvidence": "ATV320U07N4C 原厂资料中的端子或接口标识",
           "inheritDescription": false,
-          "x": 102,
-          "y": 128
+          "x": 182,
+          "y": 175
         },
         {
           "id": "vfd-in-3",
@@ -3049,8 +4233,8 @@
           ],
           "pinEvidence": "ATV320U07N4C 原厂资料中的端子或接口标识",
           "inheritDescription": false,
-          "x": 142,
-          "y": 128
+          "x": 222,
+          "y": 175
         },
         {
           "id": "vfd-in-4",
@@ -3065,8 +4249,8 @@
           ],
           "pinEvidence": "ATV320U07N4C 原厂资料中的端子或接口标识",
           "inheritDescription": false,
-          "x": 182,
-          "y": 128
+          "x": 262,
+          "y": 175
         },
         {
           "id": "vfd-out-1",
@@ -3081,8 +4265,8 @@
           ],
           "pinEvidence": "ATV320U07N4C 原厂资料中的端子或接口标识",
           "inheritDescription": false,
-          "x": 62,
-          "y": 110
+          "x": 142,
+          "y": 157
         },
         {
           "id": "vfd-out-2",
@@ -3097,8 +4281,8 @@
           ],
           "pinEvidence": "ATV320U07N4C 原厂资料中的端子或接口标识",
           "inheritDescription": false,
-          "x": 102,
-          "y": 110
+          "x": 182,
+          "y": 157
         },
         {
           "id": "vfd-out-3",
@@ -3113,8 +4297,8 @@
           ],
           "pinEvidence": "ATV320U07N4C 原厂资料中的端子或接口标识",
           "inheritDescription": false,
-          "x": 142,
-          "y": 110
+          "x": 222,
+          "y": 157
         },
         {
           "id": "am-1",
@@ -3129,11 +4313,11 @@
           ],
           "pinEvidence": "1LE1001-0DA22-2AA4 原厂资料中的端子或接口标识",
           "inheritDescription": true,
-          "x": 62,
-          "y": 56,
+          "x": 142,
+          "y": 103,
           "box": {
-            "x": 56,
-            "y": 43,
+            "x": 136,
+            "y": 90,
             "width": 174,
             "height": 13
           },
@@ -3159,8 +4343,8 @@
           ],
           "pinEvidence": "1LE1001-0DA22-2AA4 原厂资料中的端子或接口标识",
           "inheritDescription": false,
-          "x": 102,
-          "y": 56
+          "x": 182,
+          "y": 103
         },
         {
           "id": "am-3",
@@ -3175,8 +4359,8 @@
           ],
           "pinEvidence": "1LE1001-0DA22-2AA4 原厂资料中的端子或接口标识",
           "inheritDescription": false,
-          "x": 142,
-          "y": 56
+          "x": 222,
+          "y": 103
         },
         {
           "id": "am-4",
@@ -3191,8 +4375,8 @@
           ],
           "pinEvidence": "1LE1001-0DA22-2AA4 原厂资料中的端子或接口标识",
           "inheritDescription": false,
-          "x": 222,
-          "y": 56
+          "x": 302,
+          "y": 103
         },
         {
           "id": "mains-L1",
@@ -3200,10 +4384,10 @@
           "library": "SPECIAL",
           "symbol": "BPIN",
           "variant": 1,
-          "tag": "MAIN-L1",
-          "endpointCount": 5,
-          "x": 62,
-          "y": 180
+          "tag": "L1-4",
+          "endpointCount": 2,
+          "x": 142,
+          "y": 227
         },
         {
           "id": "motor-qf0",
@@ -3219,8 +4403,8 @@
           ],
           "pinEvidence": "A9F74310 原厂资料中的端子或接口标识",
           "inheritDescription": true,
-          "x": 62,
-          "y": 155
+          "x": 142,
+          "y": 202
         },
         {
           "id": "mains-L2",
@@ -3228,10 +4412,10 @@
           "library": "SPECIAL",
           "symbol": "BPIN",
           "variant": 1,
-          "tag": "MAIN-L2",
-          "endpointCount": 4,
-          "x": 102,
-          "y": 180
+          "tag": "L2-3",
+          "endpointCount": 2,
+          "x": 182,
+          "y": 227
         },
         {
           "id": "motor-qf1",
@@ -3247,8 +4431,8 @@
           ],
           "pinEvidence": "A9F74310 原厂资料中的端子或接口标识",
           "inheritDescription": false,
-          "x": 102,
-          "y": 155
+          "x": 182,
+          "y": 202
         },
         {
           "id": "mains-L3",
@@ -3256,10 +4440,10 @@
           "library": "SPECIAL",
           "symbol": "BPIN",
           "variant": 1,
-          "tag": "MAIN-L3",
-          "endpointCount": 4,
-          "x": 142,
-          "y": 180
+          "tag": "L3-3",
+          "endpointCount": 2,
+          "x": 222,
+          "y": 227
         },
         {
           "id": "motor-qf2",
@@ -3275,8 +4459,8 @@
           ],
           "pinEvidence": "A9F74310 原厂资料中的端子或接口标识",
           "inheritDescription": false,
-          "x": 142,
-          "y": 155
+          "x": 222,
+          "y": 202
         },
         {
           "id": "mains-PE",
@@ -3284,10 +4468,10 @@
           "library": "SPECIAL",
           "symbol": "BPIN",
           "variant": 1,
-          "tag": "MAIN-PE",
-          "endpointCount": 7,
-          "x": 182,
-          "y": 180
+          "tag": "PE-4",
+          "endpointCount": 2,
+          "x": 262,
+          "y": 227
         },
         {
           "id": "motor-pe",
@@ -3295,10 +4479,10 @@
           "library": "SPECIAL",
           "symbol": "BPIN",
           "variant": 1,
-          "tag": "MAIN-PE",
-          "endpointCount": 7,
-          "x": 222,
-          "y": 180
+          "tag": "PE-5",
+          "endpointCount": 2,
+          "x": 302,
+          "y": 227
         }
       ],
       "wireRoutes": [
@@ -3428,7 +4612,7 @@
       "cabinet": "c01",
       "function": "LINE01",
       "title": "PLC 通讯总览 · IP 地址表与接口",
-      "layoutMode": "auto",
+      "layoutMode": "explicit",
       "ipTable": [
         {
           "deviceId": "controller",
@@ -3466,31 +4650,6 @@
           "role": "本地 I/O 控制器"
         }
       ],
-      "endpointCards": [
-        {
-          "deviceId": "controller",
-          "widthMm": 52,
-          "heightMm": 22,
-          "main": true
-        },
-        {
-          "deviceId": "gateway",
-          "widthMm": 52,
-          "heightMm": 22,
-          "main": true
-        },
-        {
-          "deviceId": "module-cpu",
-          "widthMm": 52,
-          "heightMm": 22,
-          "main": true
-        },
-        {
-          "deviceId": "hmi",
-          "widthMm": 52,
-          "heightMm": 22
-        }
-      ],
       "links": [
         {
           "sourceDeviceId": "controller",
@@ -3505,7 +4664,27 @@
           "portEvidence": "CPU 1515T-2 PN X2 和 MB3170 铜口。",
           "partNumber": "SIE.6XV1870-4BH30",
           "sourceIp": "192.0.2.10",
-          "targetIp": "192.0.2.40"
+          "targetIp": "192.0.2.40",
+          "sourceX": 201,
+          "sourceY": 182,
+          "sourceVariant": 3,
+          "targetX": 258,
+          "targetY": 182,
+          "targetVariant": 1,
+          "sourceCard": {
+            "x": 149,
+            "y": 171,
+            "width": 52,
+            "height": 22,
+            "main": true
+          },
+          "targetCard": {
+            "x": 258,
+            "y": 171,
+            "width": 52,
+            "height": 22,
+            "main": true
+          }
         },
         {
           "sourceDeviceId": "module-cpu",
@@ -3520,7 +4699,27 @@
           "portEvidence": "S7-200 SMART 与 Unified Comfort 面板独立接口。",
           "partNumber": "SIE.6XV1870-4BH30",
           "sourceIp": "192.0.2.50",
-          "targetIp": "192.0.2.30"
+          "targetIp": "192.0.2.30",
+          "sourceX": 201,
+          "sourceY": 142,
+          "sourceVariant": 3,
+          "targetX": 258,
+          "targetY": 142,
+          "targetVariant": 1,
+          "sourceCard": {
+            "x": 149,
+            "y": 131,
+            "width": 52,
+            "height": 22,
+            "main": true
+          },
+          "targetCard": {
+            "x": 258,
+            "y": 131,
+            "width": 52,
+            "height": 22,
+            "main": false
+          }
         }
       ]
     },
@@ -3544,21 +4743,43 @@
             {
               "id": "xb-power-1",
               "pin": "1",
-              "symbol": "PLCCP"
+              "symbol": "PLCCP",
+              "annotationOffset": {
+                "x": 0.65,
+                "y": -6.6
+              }
             },
             {
               "id": "xb-power-2",
               "pin": "2",
-              "symbol": "PLCCP"
+              "symbol": "PLCCP",
+              "annotationOffset": {
+                "x": 0.65,
+                "y": -6.6
+              }
             },
             {
               "id": "xb-power-3",
               "pin": "3",
-              "symbol": "PLCCP"
+              "symbol": "PLCCP",
+              "annotationOffset": {
+                "x": 0.65,
+                "y": -6.6
+              }
             }
           ],
-          "x": 144,
-          "y": 176
+          "x": 238,
+          "y": 234,
+          "omitMacroText": [
+            "SCALANCE",
+            "P1",
+            "P2",
+            "P3",
+            "P4",
+            "L",
+            "+",
+            "M"
+          ]
         },
         {
           "id": "xb-power-feed-1",
@@ -3566,10 +4787,10 @@
           "library": "SPECIAL",
           "symbol": "BPIN",
           "variant": 3,
-          "tag": "MAIN-PE",
-          "endpointCount": 8,
-          "x": 180,
-          "y": 45
+          "tag": "PE-6",
+          "endpointCount": 2,
+          "x": 256,
+          "y": 110
         },
         {
           "id": "xb-power-feed-2",
@@ -3579,8 +4800,8 @@
           "variant": 3,
           "tag": "0V010301",
           "endpointCount": 2,
-          "x": 184,
-          "y": 45
+          "x": 278,
+          "y": 110
         },
         {
           "id": "xb-power-feed-3",
@@ -3590,8 +4811,8 @@
           "variant": 3,
           "tag": "24V010301",
           "endpointCount": 2,
-          "x": 188,
-          "y": 45
+          "x": 300,
+          "y": 110
         }
       ],
       "endpointCards": [
@@ -3630,15 +4851,15 @@
           "portEvidence": "SCALANCE XB008 RT=1 variant F; measured P1 overlay on the physical jack row; peer X1 P1 R.",
           "partNumber": "SIE.6XV1870-4BH30",
           "targetIp": "192.0.2.10",
-          "sourceX": 154,
-          "sourceY": 150,
+          "sourceX": 248,
+          "sourceY": 208,
           "sourceVariant": 1,
-          "targetX": 102,
-          "targetY": 150,
+          "targetX": 196,
+          "targetY": 208,
           "targetVariant": 3,
           "targetCard": {
-            "x": 52,
-            "y": 142.5,
+            "x": 146,
+            "y": 200.5,
             "width": 50,
             "height": 15
           }
@@ -3656,15 +4877,15 @@
           "portEvidence": "SCALANCE XB008 RT=1 variant F; measured P2 overlay on the physical jack row; peer P1.",
           "partNumber": "SIE.6XV1870-4BH30",
           "targetIp": "192.0.2.20",
-          "sourceX": 154,
-          "sourceY": 130.9,
+          "sourceX": 248,
+          "sourceY": 188.9,
           "sourceVariant": 1,
-          "targetX": 102,
-          "targetY": 130.9,
+          "targetX": 196,
+          "targetY": 188.9,
           "targetVariant": 3,
           "targetCard": {
-            "x": 52,
-            "y": 123.4,
+            "x": 146,
+            "y": 181.4,
             "width": 50,
             "height": 15,
             "main": true
@@ -3683,15 +4904,15 @@
           "portEvidence": "SCALANCE XB008 RT=1 variant F; measured P3 overlay on the physical jack row; peer X1 P1.",
           "partNumber": "SIE.6XV1870-4BH30",
           "targetIp": "192.0.2.30",
-          "sourceX": 154,
-          "sourceY": 111.8,
+          "sourceX": 248,
+          "sourceY": 169.8,
           "sourceVariant": 1,
-          "targetX": 102,
-          "targetY": 111.8,
+          "targetX": 196,
+          "targetY": 169.8,
           "targetVariant": 3,
           "targetCard": {
-            "x": 52,
-            "y": 104.3,
+            "x": 146,
+            "y": 162.3,
             "width": 50,
             "height": 15
           }
@@ -3709,15 +4930,15 @@
           "portEvidence": "SCALANCE XB008 RT=1 variant F; measured P4 overlay on the physical jack row; peer Ethernet 1.",
           "partNumber": "SIE.6XV1870-4BH30",
           "targetIp": "192.0.2.40",
-          "sourceX": 154,
-          "sourceY": 92.7,
+          "sourceX": 248,
+          "sourceY": 150.7,
           "sourceVariant": 1,
-          "targetX": 102,
-          "targetY": 92.7,
+          "targetX": 196,
+          "targetY": 150.7,
           "targetVariant": 3,
           "targetCard": {
-            "x": 52,
-            "y": 85.2,
+            "x": 146,
+            "y": 143.2,
             "width": 50,
             "height": 15
           }
@@ -3730,7 +4951,17 @@
           },
           "to": {
             "id": "xb-power-feed-1"
-          }
+          },
+          "corners": [
+            {
+              "x": 274,
+              "y": 114
+            },
+            {
+              "x": 256,
+              "y": 114
+            }
+          ]
         },
         {
           "from": {
@@ -3746,7 +4977,17 @@
           },
           "to": {
             "id": "xb-power-feed-3"
-          }
+          },
+          "corners": [
+            {
+              "x": 282,
+              "y": 114
+            },
+            {
+              "x": 300,
+              "y": 114
+            }
+          ]
         }
       ]
     }
@@ -3760,10 +5001,10 @@
       "title": "集中 DI/DO · 按钮、传感器与阀岛接口",
       "layoutMode": "explicit",
       "moduleId": "module",
-      "left": 43,
-      "right": 247,
-      "bottom": 93,
-      "top": 115,
+      "left": 108,
+      "right": 312,
+      "bottom": 148,
+      "top": 161,
       "points": [
         {
           "id": "di0",
@@ -3775,8 +5016,8 @@
           "definitionId": 2,
           "polarity": "PNP",
           "pinEvidence": "S7-200 SMART V2.8 Table A-90, EM DT16; I 地址为示范配置。",
-          "x": 75,
-          "y": 86
+          "x": 140,
+          "y": 131
         },
         {
           "id": "di1",
@@ -3788,8 +5029,8 @@
           "definitionId": 2,
           "polarity": "PNP",
           "pinEvidence": "S7-200 SMART V2.8 Table A-90, EM DT16; I 地址为示范配置。",
-          "x": 118,
-          "y": 86
+          "x": 183,
+          "y": 131
         },
         {
           "id": "di2",
@@ -3801,8 +5042,8 @@
           "definitionId": 2,
           "polarity": "PNP",
           "pinEvidence": "S7-200 SMART V2.8 Table A-90, EM DT16; I 地址为示范配置。",
-          "x": 161,
-          "y": 86
+          "x": 226,
+          "y": 131
         },
         {
           "id": "di3",
@@ -3814,8 +5055,8 @@
           "definitionId": 2,
           "polarity": "PNP",
           "pinEvidence": "S7-200 SMART V2.8 Table A-90, EM DT16; I 地址为示范配置。",
-          "x": 204,
-          "y": 86
+          "x": 269,
+          "y": 131
         },
         {
           "id": "do0",
@@ -3827,8 +5068,8 @@
           "definitionId": 3,
           "polarity": "PNP",
           "pinEvidence": "S7-200 SMART V2.8 Table A-90, EM DT16; Q 地址为示范配置。",
-          "x": 75,
-          "y": 123
+          "x": 140,
+          "y": 176
         },
         {
           "id": "do1",
@@ -3840,8 +5081,8 @@
           "definitionId": 3,
           "polarity": "PNP",
           "pinEvidence": "S7-200 SMART V2.8 Table A-90, EM DT16; Q 地址为示范配置。",
-          "x": 118,
-          "y": 123
+          "x": 183,
+          "y": 176
         },
         {
           "id": "do2",
@@ -3853,8 +5094,8 @@
           "definitionId": 3,
           "polarity": "PNP",
           "pinEvidence": "S7-200 SMART V2.8 Table A-90, EM DT16; Q 地址为示范配置。",
-          "x": 161,
-          "y": 123
+          "x": 226,
+          "y": 176
         },
         {
           "id": "do3",
@@ -3866,8 +5107,8 @@
           "definitionId": 3,
           "polarity": "PNP",
           "pinEvidence": "S7-200 SMART V2.8 Table A-90, EM DT16; Q 地址为示范配置。",
-          "x": 204,
-          "y": 123
+          "x": 269,
+          "y": 176
         }
       ],
       "placements": [
@@ -3880,8 +5121,8 @@
           "variant": 0,
           "nativeSymbolOnly": true,
           "number": "1",
-          "x": 75,
-          "y": 67,
+          "x": 140,
+          "y": 117,
           "inheritDescription": false
         },
         {
@@ -3897,11 +5138,11 @@
           ],
           "pinEvidence": "XB2BA31C 原厂资料中的端子或接口标识",
           "inheritDescription": true,
-          "x": 75,
-          "y": 58,
+          "x": 140,
+          "y": 108,
           "box": {
-            "x": 69,
-            "y": 44,
+            "x": 134,
+            "y": 94,
             "width": 24,
             "height": 14
           },
@@ -3910,8 +5151,9 @@
             "y": -6
           },
           "functionLabel": {
-            "x": 3,
-            "y": -10
+            "x": 11,
+            "y": -11,
+            "height": 1.35
           },
           "description": "复位"
         },
@@ -3924,8 +5166,8 @@
           "variant": 0,
           "nativeSymbolOnly": true,
           "number": "2",
-          "x": 118,
-          "y": 67,
+          "x": 183,
+          "y": 117,
           "inheritDescription": false
         },
         {
@@ -3940,24 +5182,19 @@
             "Black"
           ],
           "pinEvidence": "E2B-M12KS04-WP-B1 2M 原厂资料中的端子或接口标识",
-          "inheritDescription": true,
-          "x": 118,
-          "y": 58,
+          "inheritDescription": false,
+          "x": 183,
+          "y": 108,
           "box": {
-            "x": 112,
-            "y": 44,
-            "width": 24,
+            "x": 177,
+            "y": 94,
+            "width": 37,
             "height": 14
           },
           "partLabel": {
             "x": 3,
             "y": -6
-          },
-          "functionLabel": {
-            "x": 3,
-            "y": -10
-          },
-          "description": "入料位 PNP"
+          }
         },
         {
           "id": "xt-di2",
@@ -3968,8 +5205,8 @@
           "variant": 0,
           "nativeSymbolOnly": true,
           "number": "3",
-          "x": 161,
-          "y": 67,
+          "x": 226,
+          "y": 117,
           "inheritDescription": false
         },
         {
@@ -3984,24 +5221,19 @@
             "Black"
           ],
           "pinEvidence": "D-M9P 原厂资料中的端子或接口标识",
-          "inheritDescription": true,
-          "x": 161,
-          "y": 58,
+          "inheritDescription": false,
+          "x": 226,
+          "y": 108,
           "box": {
-            "x": 155,
-            "y": 44,
-            "width": 24,
+            "x": 220,
+            "y": 94,
+            "width": 37,
             "height": 14
           },
           "partLabel": {
             "x": 3,
             "y": -6
-          },
-          "functionLabel": {
-            "x": 3,
-            "y": -10
-          },
-          "description": "压头原位"
+          }
         },
         {
           "id": "xt-di3",
@@ -4012,8 +5244,8 @@
           "variant": 0,
           "nativeSymbolOnly": true,
           "number": "4",
-          "x": 204,
-          "y": 67,
+          "x": 269,
+          "y": 117,
           "inheritDescription": false
         },
         {
@@ -4024,8 +5256,8 @@
           "variant": 3,
           "tag": "SAFETY-STATUS",
           "endpointCount": 2,
-          "x": 204,
-          "y": 58
+          "x": 269,
+          "y": 108
         },
         {
           "id": "xt-do0",
@@ -4036,8 +5268,8 @@
           "variant": 0,
           "nativeSymbolOnly": true,
           "number": "5",
-          "x": 75,
-          "y": 145,
+          "x": 140,
+          "y": 195,
           "inheritDescription": false
         },
         {
@@ -4048,8 +5280,8 @@
           "variant": 1,
           "tag": "VALVE-CMD1",
           "endpointCount": 2,
-          "x": 75,
-          "y": 166
+          "x": 140,
+          "y": 216
         },
         {
           "id": "xt-do1",
@@ -4060,8 +5292,8 @@
           "variant": 0,
           "nativeSymbolOnly": true,
           "number": "6",
-          "x": 118,
-          "y": 145,
+          "x": 183,
+          "y": 195,
           "inheritDescription": false
         },
         {
@@ -4072,8 +5304,8 @@
           "variant": 1,
           "tag": "VALVE-CMD2",
           "endpointCount": 2,
-          "x": 118,
-          "y": 166
+          "x": 183,
+          "y": 216
         },
         {
           "id": "xt-do2",
@@ -4084,8 +5316,8 @@
           "variant": 0,
           "nativeSymbolOnly": true,
           "number": "7",
-          "x": 161,
-          "y": 145,
+          "x": 226,
+          "y": 195,
           "inheritDescription": false
         },
         {
@@ -4096,8 +5328,8 @@
           "variant": 1,
           "tag": "VALVE-CMD3",
           "endpointCount": 2,
-          "x": 161,
-          "y": 166
+          "x": 226,
+          "y": 216
         },
         {
           "id": "xt-do3",
@@ -4108,8 +5340,8 @@
           "variant": 0,
           "nativeSymbolOnly": true,
           "number": "8",
-          "x": 204,
-          "y": 145,
+          "x": 269,
+          "y": 195,
           "inheritDescription": false
         },
         {
@@ -4120,8 +5352,8 @@
           "variant": 1,
           "tag": "VALVE-CMD4",
           "endpointCount": 2,
-          "x": 204,
-          "y": 166
+          "x": 269,
+          "y": 216
         },
         {
           "id": "sensor-plus1",
@@ -4131,8 +5363,8 @@
           "variant": 1,
           "tag": "24V010601",
           "endpointCount": 3,
-          "x": 130,
-          "y": 75
+          "x": 195,
+          "y": 129
         },
         {
           "id": "sensor-minus1",
@@ -4142,8 +5374,8 @@
           "variant": 1,
           "tag": "0V010601",
           "endpointCount": 3,
-          "x": 142,
-          "y": 75
+          "x": 207,
+          "y": 129
         },
         {
           "id": "sensor-v1",
@@ -4158,8 +5390,8 @@
           ],
           "pinEvidence": "E2B-M12KS04-WP-B1 2M 原厂资料中的端子或接口标识",
           "inheritDescription": false,
-          "x": 130,
-          "y": 58
+          "x": 195,
+          "y": 108
         },
         {
           "id": "sensor-01",
@@ -4174,8 +5406,8 @@
           ],
           "pinEvidence": "E2B-M12KS04-WP-B1 2M 原厂资料中的端子或接口标识",
           "inheritDescription": false,
-          "x": 142,
-          "y": 58
+          "x": 207,
+          "y": 108
         },
         {
           "id": "sensor-plus2",
@@ -4185,8 +5417,8 @@
           "variant": 1,
           "tag": "24V010601",
           "endpointCount": 3,
-          "x": 173,
-          "y": 75
+          "x": 238,
+          "y": 129
         },
         {
           "id": "sensor-minus2",
@@ -4196,8 +5428,8 @@
           "variant": 1,
           "tag": "0V010601",
           "endpointCount": 3,
-          "x": 185,
-          "y": 75
+          "x": 250,
+          "y": 129
         },
         {
           "id": "sensor-v2",
@@ -4212,8 +5444,8 @@
           ],
           "pinEvidence": "D-M9P 原厂资料中的端子或接口标识",
           "inheritDescription": false,
-          "x": 173,
-          "y": 58
+          "x": 238,
+          "y": 108
         },
         {
           "id": "sensor-02",
@@ -4228,8 +5460,60 @@
           ],
           "pinEvidence": "D-M9P 原厂资料中的端子或接口标识",
           "inheritDescription": false,
-          "x": 185,
-          "y": 58
+          "x": 250,
+          "y": 108
+        },
+        {
+          "id": "cpu-feed-1",
+          "role": "auxiliary",
+          "deviceId": "controller",
+          "library": "SPECIAL",
+          "symbol": "DCP",
+          "variant": 0,
+          "pins": [
+            "X80:1"
+          ],
+          "pinEvidence": "Siemens CPU 1515T-2 PN 6ES7515-2TN03-0AB0, X80 Table 4-1: X80:1 = 1L+, X80:2 = 1M. https://cache.industry.siemens.com/dl/files/232/109977232/att_1306814/v1/s71500_cpu_1515t_2_pn_manual_en-US_en-US.pdf#page=37",
+          "x": 303,
+          "y": 185,
+          "inheritDescription": false
+        },
+        {
+          "id": "cpu-bus-1",
+          "role": "interruption",
+          "library": "SPECIAL",
+          "symbol": "BPIN",
+          "variant": 1,
+          "tag": "24V010101",
+          "endpointCount": 2,
+          "x": 303,
+          "y": 215
+        },
+        {
+          "id": "cpu-feed-2",
+          "role": "auxiliary",
+          "deviceId": "controller",
+          "library": "SPECIAL",
+          "symbol": "DCP",
+          "variant": 0,
+          "pins": [
+            "X80:2"
+          ],
+          "pinEvidence": "Siemens CPU 1515T-2 PN 6ES7515-2TN03-0AB0, X80 Table 4-1: X80:1 = 1L+, X80:2 = 1M. https://cache.industry.siemens.com/dl/files/232/109977232/att_1306814/v1/s71500_cpu_1515t_2_pn_manual_en-US_en-US.pdf#page=37",
+          "x": 325,
+          "y": 185,
+          "inheritDescription": false
+        },
+        {
+          "id": "cpu-bus-2",
+          "role": "interruption",
+          "library": "SPECIAL",
+          "symbol": "BPIN",
+          "variant": 1,
+          "tag": "0V010101",
+          "endpointCount": 2,
+          "x": 325,
+          "y": 215
         }
       ],
       "wireRoutes": [
@@ -4443,6 +5727,24 @@
             "pin": "Blue"
           },
           "number": "150-2-M"
+        },
+        {
+          "from": {
+            "id": "cpu-bus-1"
+          },
+          "to": {
+            "id": "cpu-feed-1"
+          },
+          "number": "150-CPU-1"
+        },
+        {
+          "from": {
+            "id": "cpu-bus-2"
+          },
+          "to": {
+            "id": "cpu-feed-2"
+          },
+          "number": "150-CPU-2"
         }
       ],
       "fieldCables": [
@@ -4488,8 +5790,8 @@
           "variant": 1,
           "tag": "VALVE-CMD1",
           "endpointCount": 2,
-          "x": 44,
-          "y": 174
+          "x": 124,
+          "y": 224
         },
         {
           "id": "coil1",
@@ -4504,11 +5806,11 @@
           ],
           "pinEvidence": "RXG12BD 原厂资料中的端子或接口标识",
           "inheritDescription": true,
-          "x": 44,
-          "y": 140,
+          "x": 124,
+          "y": 190,
           "box": {
-            "x": 38,
-            "y": 122,
+            "x": 118,
+            "y": 172,
             "width": 24,
             "height": 18
           },
@@ -4534,8 +5836,8 @@
           ],
           "pinEvidence": "RXG12BD 原厂资料中的端子或接口标识",
           "inheritDescription": false,
-          "x": 44,
-          "y": 118
+          "x": 124,
+          "y": 168
         },
         {
           "id": "coil-m1",
@@ -4545,8 +5847,8 @@
           "variant": 3,
           "tag": "0V010501",
           "endpointCount": 9,
-          "x": 44,
-          "y": 113
+          "x": 124,
+          "y": 163
         },
         {
           "id": "valve-source1",
@@ -4561,8 +5863,8 @@
           ],
           "pinEvidence": "RXG12BD 原厂资料中的端子或接口标识",
           "inheritDescription": false,
-          "x": 62,
-          "y": 160
+          "x": 142,
+          "y": 210
         },
         {
           "id": "valve-plus1",
@@ -4577,11 +5879,11 @@
           ],
           "pinEvidence": "SY3120-5LZ-M5 原厂资料中的端子或接口标识",
           "inheritDescription": true,
-          "x": 62,
-          "y": 118,
+          "x": 142,
+          "y": 168,
           "box": {
-            "x": 56,
-            "y": 100,
+            "x": 136,
+            "y": 150,
             "width": 24,
             "height": 18
           },
@@ -4607,8 +5909,8 @@
           ],
           "pinEvidence": "SY3120-5LZ-M5 原厂资料中的端子或接口标识",
           "inheritDescription": false,
-          "x": 62,
-          "y": 100
+          "x": 142,
+          "y": 150
         },
         {
           "id": "v-rt1",
@@ -4619,8 +5921,8 @@
           "variant": 0,
           "nativeSymbolOnly": true,
           "number": "1",
-          "x": 62,
-          "y": 51,
+          "x": 142,
+          "y": 101,
           "inheritDescription": false
         },
         {
@@ -4631,8 +5933,8 @@
           "variant": 3,
           "tag": "0V010501",
           "endpointCount": 9,
-          "x": 62,
-          "y": 30
+          "x": 142,
+          "y": 93
         },
         {
           "id": "cmd2",
@@ -4642,8 +5944,8 @@
           "variant": 1,
           "tag": "VALVE-CMD2",
           "endpointCount": 2,
-          "x": 99,
-          "y": 174
+          "x": 179,
+          "y": 224
         },
         {
           "id": "coil2",
@@ -4658,11 +5960,11 @@
           ],
           "pinEvidence": "RXG12BD 原厂资料中的端子或接口标识",
           "inheritDescription": true,
-          "x": 99,
-          "y": 140,
+          "x": 179,
+          "y": 190,
           "box": {
-            "x": 93,
-            "y": 122,
+            "x": 173,
+            "y": 172,
             "width": 24,
             "height": 18
           },
@@ -4688,8 +5990,8 @@
           ],
           "pinEvidence": "RXG12BD 原厂资料中的端子或接口标识",
           "inheritDescription": false,
-          "x": 99,
-          "y": 118
+          "x": 179,
+          "y": 168
         },
         {
           "id": "coil-m2",
@@ -4699,8 +6001,8 @@
           "variant": 3,
           "tag": "0V010501",
           "endpointCount": 9,
-          "x": 99,
-          "y": 113
+          "x": 179,
+          "y": 163
         },
         {
           "id": "valve-source2",
@@ -4715,8 +6017,8 @@
           ],
           "pinEvidence": "RXG12BD 原厂资料中的端子或接口标识",
           "inheritDescription": false,
-          "x": 117,
-          "y": 160
+          "x": 197,
+          "y": 210
         },
         {
           "id": "valve-plus2",
@@ -4731,11 +6033,11 @@
           ],
           "pinEvidence": "SY3120-5LZ-M5 原厂资料中的端子或接口标识",
           "inheritDescription": true,
-          "x": 117,
-          "y": 118,
+          "x": 197,
+          "y": 168,
           "box": {
-            "x": 111,
-            "y": 100,
+            "x": 191,
+            "y": 150,
             "width": 24,
             "height": 18
           },
@@ -4761,8 +6063,8 @@
           ],
           "pinEvidence": "SY3120-5LZ-M5 原厂资料中的端子或接口标识",
           "inheritDescription": false,
-          "x": 117,
-          "y": 100
+          "x": 197,
+          "y": 150
         },
         {
           "id": "v-rt2",
@@ -4773,8 +6075,8 @@
           "variant": 0,
           "nativeSymbolOnly": true,
           "number": "2",
-          "x": 117,
-          "y": 51,
+          "x": 197,
+          "y": 101,
           "inheritDescription": false
         },
         {
@@ -4785,8 +6087,8 @@
           "variant": 3,
           "tag": "0V010501",
           "endpointCount": 9,
-          "x": 117,
-          "y": 30
+          "x": 197,
+          "y": 93
         },
         {
           "id": "cmd3",
@@ -4796,8 +6098,8 @@
           "variant": 1,
           "tag": "VALVE-CMD3",
           "endpointCount": 2,
-          "x": 154,
-          "y": 174
+          "x": 234,
+          "y": 224
         },
         {
           "id": "coil3",
@@ -4812,11 +6114,11 @@
           ],
           "pinEvidence": "RXG12BD 原厂资料中的端子或接口标识",
           "inheritDescription": true,
-          "x": 154,
-          "y": 140,
+          "x": 234,
+          "y": 190,
           "box": {
-            "x": 148,
-            "y": 122,
+            "x": 228,
+            "y": 172,
             "width": 24,
             "height": 18
           },
@@ -4842,8 +6144,8 @@
           ],
           "pinEvidence": "RXG12BD 原厂资料中的端子或接口标识",
           "inheritDescription": false,
-          "x": 154,
-          "y": 118
+          "x": 234,
+          "y": 168
         },
         {
           "id": "coil-m3",
@@ -4853,8 +6155,8 @@
           "variant": 3,
           "tag": "0V010501",
           "endpointCount": 9,
-          "x": 154,
-          "y": 113
+          "x": 234,
+          "y": 163
         },
         {
           "id": "valve-source3",
@@ -4869,8 +6171,8 @@
           ],
           "pinEvidence": "RXG12BD 原厂资料中的端子或接口标识",
           "inheritDescription": false,
-          "x": 172,
-          "y": 160
+          "x": 252,
+          "y": 210
         },
         {
           "id": "valve-plus3",
@@ -4885,11 +6187,11 @@
           ],
           "pinEvidence": "SY3120-5LZ-M5 原厂资料中的端子或接口标识",
           "inheritDescription": true,
-          "x": 172,
-          "y": 118,
+          "x": 252,
+          "y": 168,
           "box": {
-            "x": 166,
-            "y": 100,
+            "x": 246,
+            "y": 150,
             "width": 24,
             "height": 18
           },
@@ -4915,8 +6217,8 @@
           ],
           "pinEvidence": "SY3120-5LZ-M5 原厂资料中的端子或接口标识",
           "inheritDescription": false,
-          "x": 172,
-          "y": 100
+          "x": 252,
+          "y": 150
         },
         {
           "id": "v-rt3",
@@ -4927,8 +6229,8 @@
           "variant": 0,
           "nativeSymbolOnly": true,
           "number": "3",
-          "x": 172,
-          "y": 51,
+          "x": 252,
+          "y": 101,
           "inheritDescription": false
         },
         {
@@ -4939,8 +6241,8 @@
           "variant": 3,
           "tag": "0V010501",
           "endpointCount": 9,
-          "x": 172,
-          "y": 30
+          "x": 252,
+          "y": 93
         },
         {
           "id": "cmd4",
@@ -4950,8 +6252,8 @@
           "variant": 1,
           "tag": "VALVE-CMD4",
           "endpointCount": 2,
-          "x": 209,
-          "y": 174
+          "x": 289,
+          "y": 224
         },
         {
           "id": "coil4",
@@ -4966,11 +6268,11 @@
           ],
           "pinEvidence": "RXG12BD 原厂资料中的端子或接口标识",
           "inheritDescription": true,
-          "x": 209,
-          "y": 140,
+          "x": 289,
+          "y": 190,
           "box": {
-            "x": 203,
-            "y": 122,
+            "x": 283,
+            "y": 172,
             "width": 24,
             "height": 18
           },
@@ -4996,8 +6298,8 @@
           ],
           "pinEvidence": "RXG12BD 原厂资料中的端子或接口标识",
           "inheritDescription": false,
-          "x": 209,
-          "y": 118
+          "x": 289,
+          "y": 168
         },
         {
           "id": "coil-m4",
@@ -5007,8 +6309,8 @@
           "variant": 3,
           "tag": "0V010501",
           "endpointCount": 9,
-          "x": 209,
-          "y": 113
+          "x": 289,
+          "y": 163
         },
         {
           "id": "valve-source4",
@@ -5023,8 +6325,8 @@
           ],
           "pinEvidence": "RXG12BD 原厂资料中的端子或接口标识",
           "inheritDescription": false,
-          "x": 227,
-          "y": 160
+          "x": 307,
+          "y": 210
         },
         {
           "id": "valve-plus4",
@@ -5039,11 +6341,11 @@
           ],
           "pinEvidence": "SY3120-5LZ-M5 原厂资料中的端子或接口标识",
           "inheritDescription": true,
-          "x": 227,
-          "y": 118,
+          "x": 307,
+          "y": 168,
           "box": {
-            "x": 221,
-            "y": 100,
+            "x": 301,
+            "y": 150,
             "width": 24,
             "height": 18
           },
@@ -5069,8 +6371,8 @@
           ],
           "pinEvidence": "SY3120-5LZ-M5 原厂资料中的端子或接口标识",
           "inheritDescription": false,
-          "x": 227,
-          "y": 100
+          "x": 307,
+          "y": 150
         },
         {
           "id": "v-rt4",
@@ -5081,8 +6383,8 @@
           "variant": 0,
           "nativeSymbolOnly": true,
           "number": "4",
-          "x": 227,
-          "y": 51,
+          "x": 307,
+          "y": 101,
           "inheritDescription": false
         },
         {
@@ -5093,8 +6395,8 @@
           "variant": 3,
           "tag": "0V010501",
           "endpointCount": 9,
-          "x": 227,
-          "y": 30
+          "x": 307,
+          "y": 93
         },
         {
           "id": "switch-contact-1",
@@ -5109,8 +6411,8 @@
           ],
           "pinEvidence": "RXG12BD 原厂资料中的端子或接口标识",
           "inheritDescription": false,
-          "x": 78,
-          "y": 160
+          "x": 158,
+          "y": 210
         },
         {
           "id": "switch-supply-1",
@@ -5120,8 +6422,8 @@
           "variant": 1,
           "tag": "24V010501",
           "endpointCount": 5,
-          "x": 78,
-          "y": 182
+          "x": 158,
+          "y": 224
         },
         {
           "id": "switch-contact-2",
@@ -5136,8 +6438,8 @@
           ],
           "pinEvidence": "RXG12BD 原厂资料中的端子或接口标识",
           "inheritDescription": false,
-          "x": 133,
-          "y": 160
+          "x": 213,
+          "y": 210
         },
         {
           "id": "switch-supply-2",
@@ -5147,8 +6449,8 @@
           "variant": 1,
           "tag": "24V010501",
           "endpointCount": 5,
-          "x": 133,
-          "y": 182
+          "x": 213,
+          "y": 224
         },
         {
           "id": "switch-contact-3",
@@ -5163,8 +6465,8 @@
           ],
           "pinEvidence": "RXG12BD 原厂资料中的端子或接口标识",
           "inheritDescription": false,
-          "x": 188,
-          "y": 160
+          "x": 268,
+          "y": 210
         },
         {
           "id": "switch-supply-3",
@@ -5174,8 +6476,8 @@
           "variant": 1,
           "tag": "24V010501",
           "endpointCount": 5,
-          "x": 188,
-          "y": 182
+          "x": 268,
+          "y": 224
         },
         {
           "id": "switch-contact-4",
@@ -5190,8 +6492,8 @@
           ],
           "pinEvidence": "RXG12BD 原厂资料中的端子或接口标识",
           "inheritDescription": false,
-          "x": 243,
-          "y": 160
+          "x": 323,
+          "y": 210
         },
         {
           "id": "switch-supply-4",
@@ -5201,8 +6503,8 @@
           "variant": 1,
           "tag": "24V010501",
           "endpointCount": 5,
-          "x": 243,
-          "y": 182
+          "x": 323,
+          "y": 224
         }
       ],
       "wireRoutes": [
@@ -5370,11 +6672,11 @@
       "valveCables": [
         {
           "tag": "200W1",
-          "x": 62,
-          "topY": 140,
-          "bottomY": 78,
+          "x": 142,
+          "topY": 190,
+          "bottomY": 128,
           "wireCount": 2,
-          "cableType": "2 × 0.5 mm² 有极性线束",
+          "cableType": "CF5.05.02 · 2 × 0.5 mm²",
           "lengthMeters": 3,
           "pinEvidence": "SMC SY3120 L 插头和 Z 抑制器需按原厂极性配线。端子号按示范图编号。",
           "upper": {
@@ -5396,15 +6698,17 @@
               "id": "v-rt1",
               "pinIndex": 0
             }
-          }
+          },
+          "partNumber": "IGUS.CF5.05.02",
+          "variant": "1"
         },
         {
           "tag": "200W2",
-          "x": 117,
-          "topY": 140,
-          "bottomY": 78,
+          "x": 197,
+          "topY": 190,
+          "bottomY": 128,
           "wireCount": 2,
-          "cableType": "2 × 0.5 mm² 有极性线束",
+          "cableType": "CF5.05.02 · 2 × 0.5 mm²",
           "lengthMeters": 3,
           "pinEvidence": "SMC SY3120 L 插头和 Z 抑制器需按原厂极性配线。端子号按示范图编号。",
           "upper": {
@@ -5426,15 +6730,17 @@
               "id": "v-rt2",
               "pinIndex": 0
             }
-          }
+          },
+          "partNumber": "IGUS.CF5.05.02",
+          "variant": "1"
         },
         {
           "tag": "200W3",
-          "x": 172,
-          "topY": 140,
-          "bottomY": 78,
+          "x": 252,
+          "topY": 190,
+          "bottomY": 128,
           "wireCount": 2,
-          "cableType": "2 × 0.5 mm² 有极性线束",
+          "cableType": "CF5.05.02 · 2 × 0.5 mm²",
           "lengthMeters": 3,
           "pinEvidence": "SMC SY3120 L 插头和 Z 抑制器需按原厂极性配线。端子号按示范图编号。",
           "upper": {
@@ -5456,15 +6762,17 @@
               "id": "v-rt3",
               "pinIndex": 0
             }
-          }
+          },
+          "partNumber": "IGUS.CF5.05.02",
+          "variant": "1"
         },
         {
           "tag": "200W4",
-          "x": 227,
-          "topY": 140,
-          "bottomY": 78,
+          "x": 307,
+          "topY": 190,
+          "bottomY": 128,
           "wireCount": 2,
-          "cableType": "2 × 0.5 mm² 有极性线束",
+          "cableType": "CF5.05.02 · 2 × 0.5 mm²",
           "lengthMeters": 3,
           "pinEvidence": "SMC SY3120 L 插头和 Z 抑制器需按原厂极性配线。端子号按示范图编号。",
           "upper": {
@@ -5486,7 +6794,9 @@
               "id": "v-rt4",
               "pinIndex": 0
             }
-          }
+          },
+          "partNumber": "IGUS.CF5.05.02",
+          "variant": "1"
         }
       ]
     }
@@ -5513,11 +6823,11 @@
           ],
           "pinEvidence": "787301 原厂资料中的端子或接口标识",
           "inheritDescription": true,
-          "x": 45,
-          "y": 127,
+          "x": 139,
+          "y": 177,
           "box": {
-            "x": 39,
-            "y": 109,
+            "x": 133,
+            "y": 159,
             "width": 181,
             "height": 18
           },
@@ -5543,8 +6853,8 @@
           ],
           "pinEvidence": "787301 原厂资料中的端子或接口标识",
           "inheritDescription": false,
-          "x": 78,
-          "y": 127
+          "x": 172,
+          "y": 177
         },
         {
           "id": "safe-in-3",
@@ -5559,8 +6869,8 @@
           ],
           "pinEvidence": "787301 原厂资料中的端子或接口标识",
           "inheritDescription": false,
-          "x": 110,
-          "y": 127
+          "x": 204,
+          "y": 177
         },
         {
           "id": "safe-in-4",
@@ -5575,8 +6885,8 @@
           ],
           "pinEvidence": "787301 原厂资料中的端子或接口标识",
           "inheritDescription": false,
-          "x": 143,
-          "y": 127
+          "x": 237,
+          "y": 177
         },
         {
           "id": "safe-in-5",
@@ -5591,8 +6901,8 @@
           ],
           "pinEvidence": "787301 原厂资料中的端子或接口标识",
           "inheritDescription": false,
-          "x": 178,
-          "y": 127
+          "x": 272,
+          "y": 177
         },
         {
           "id": "safe-in-6",
@@ -5607,8 +6917,8 @@
           ],
           "pinEvidence": "787301 原厂资料中的端子或接口标识",
           "inheritDescription": false,
-          "x": 212,
-          "y": 127
+          "x": 306,
+          "y": 177
         },
         {
           "id": "nc1",
@@ -5623,8 +6933,8 @@
             "12"
           ],
           "pinEvidence": "原厂 XB2 NC 接点图。端子方向需在安装符号库回读。",
-          "x": 61,
-          "y": 161
+          "x": 155,
+          "y": 211
         },
         {
           "id": "nc2",
@@ -5639,8 +6949,8 @@
             "12"
           ],
           "pinEvidence": "原厂 XB2 NC 接点图。端子方向需在安装符号库回读。",
-          "x": 126,
-          "y": 161
+          "x": 220,
+          "y": 211
         },
         {
           "id": "supply5",
@@ -5650,8 +6960,8 @@
           "variant": 1,
           "tag": "24V010401",
           "endpointCount": 2,
-          "x": 178,
-          "y": 173
+          "x": 272,
+          "y": 223
         },
         {
           "id": "supply6",
@@ -5661,8 +6971,8 @@
           "variant": 1,
           "tag": "0V010401",
           "endpointCount": 2,
-          "x": 212,
-          "y": 173
+          "x": 306,
+          "y": 223
         },
         {
           "id": "safety-feed-1",
@@ -5677,8 +6987,8 @@
           ],
           "pinEvidence": "787301 原厂资料中的端子或接口标识",
           "inheritDescription": false,
-          "x": 76,
-          "y": 109
+          "x": 170,
+          "y": 159
         },
         {
           "id": "safety-out-1",
@@ -5693,8 +7003,8 @@
           ],
           "pinEvidence": "787301 原厂资料中的端子或接口标识",
           "inheritDescription": false,
-          "x": 92,
-          "y": 109
+          "x": 186,
+          "y": 159
         },
         {
           "id": "sto-feed1",
@@ -5702,10 +7012,10 @@
           "library": "SPECIAL",
           "symbol": "BPIN",
           "variant": 3,
-          "tag": "DRIVE-ENABLE-SUPPLY1",
-          "endpointCount": 2,
-          "x": 76,
-          "y": 58
+          "tag": "24VSTO",
+          "endpointCount": 3,
+          "x": 170,
+          "y": 108
         },
         {
           "id": "sto-out1",
@@ -5715,8 +7025,8 @@
           "variant": 3,
           "tag": "STO-CH1",
           "endpointCount": 2,
-          "x": 92,
-          "y": 58
+          "x": 186,
+          "y": 108
         },
         {
           "id": "safety-feed-2",
@@ -5731,8 +7041,8 @@
           ],
           "pinEvidence": "787301 原厂资料中的端子或接口标识",
           "inheritDescription": false,
-          "x": 132,
-          "y": 109
+          "x": 226,
+          "y": 159
         },
         {
           "id": "safety-out-2",
@@ -5747,8 +7057,8 @@
           ],
           "pinEvidence": "787301 原厂资料中的端子或接口标识",
           "inheritDescription": false,
-          "x": 148,
-          "y": 109
+          "x": 242,
+          "y": 159
         },
         {
           "id": "sto-feed2",
@@ -5756,10 +7066,10 @@
           "library": "SPECIAL",
           "symbol": "BPIN",
           "variant": 3,
-          "tag": "DRIVE-ENABLE-SUPPLY2",
-          "endpointCount": 2,
-          "x": 132,
-          "y": 58
+          "tag": "24VSTO",
+          "endpointCount": 3,
+          "x": 226,
+          "y": 108
         },
         {
           "id": "sto-out2",
@@ -5769,8 +7079,8 @@
           "variant": 3,
           "tag": "STO-CH2",
           "endpointCount": 2,
-          "x": 148,
-          "y": 58
+          "x": 242,
+          "y": 108
         },
         {
           "id": "safe-feedback",
@@ -5785,8 +7095,8 @@
           ],
           "pinEvidence": "787301 原厂资料中的端子或接口标识",
           "inheritDescription": false,
-          "x": 215,
-          "y": 109
+          "x": 309,
+          "y": 159
         },
         {
           "id": "plc-feedback",
@@ -5796,8 +7106,8 @@
           "variant": 3,
           "tag": "SAFETY-STATUS",
           "endpointCount": 2,
-          "x": 215,
-          "y": 58
+          "x": 309,
+          "y": 108
         }
       ],
       "wireRoutes": [
@@ -5814,12 +7124,12 @@
           "channel": "CH1",
           "corners": [
             {
-              "x": 45,
-              "y": 178
+              "x": 139,
+              "y": 228
             },
             {
-              "x": 61,
-              "y": 178
+              "x": 155,
+              "y": 228
             }
           ]
         },
@@ -5836,12 +7146,12 @@
           "channel": "CH1",
           "corners": [
             {
-              "x": 61,
-              "y": 143
+              "x": 155,
+              "y": 193
             },
             {
-              "x": 78,
-              "y": 143
+              "x": 172,
+              "y": 193
             }
           ]
         },
@@ -5858,12 +7168,12 @@
           "channel": "CH2",
           "corners": [
             {
-              "x": 110,
-              "y": 178
+              "x": 204,
+              "y": 228
             },
             {
-              "x": 126,
-              "y": 178
+              "x": 220,
+              "y": 228
             }
           ]
         },
@@ -5880,12 +7190,12 @@
           "channel": "CH2",
           "corners": [
             {
-              "x": 126,
-              "y": 143
+              "x": 220,
+              "y": 193
             },
             {
-              "x": 143,
-              "y": 143
+              "x": 237,
+              "y": 193
             }
           ]
         },
@@ -5989,11 +7299,11 @@
           ],
           "pinEvidence": "6AV2128-3KB06-0AX0 原厂资料中的端子或接口标识",
           "inheritDescription": true,
-          "x": 82,
-          "y": 80,
+          "x": 179,
+          "y": 130,
           "box": {
-            "x": 76,
-            "y": 62,
+            "x": 173,
+            "y": 112,
             "width": 98,
             "height": 18
           },
@@ -6019,8 +7329,8 @@
           ],
           "pinEvidence": "6AV2128-3KB06-0AX0 原厂资料中的端子或接口标识",
           "inheritDescription": false,
-          "x": 124,
-          "y": 80
+          "x": 221,
+          "y": 130
         },
         {
           "id": "hmi-power-3",
@@ -6035,8 +7345,8 @@
           ],
           "pinEvidence": "6AV2128-3KB06-0AX0 原厂资料中的端子或接口标识",
           "inheritDescription": false,
-          "x": 166,
-          "y": 80
+          "x": 263,
+          "y": 130
         },
         {
           "id": "operator-in0",
@@ -6046,8 +7356,8 @@
           "variant": 1,
           "tag": "24V010201",
           "endpointCount": 2,
-          "x": 82,
-          "y": 166
+          "x": 179,
+          "y": 216
         },
         {
           "id": "operator-in1",
@@ -6057,8 +7367,8 @@
           "variant": 1,
           "tag": "0V010201",
           "endpointCount": 2,
-          "x": 124,
-          "y": 166
+          "x": 221,
+          "y": 216
         },
         {
           "id": "operator-in2",
@@ -6066,10 +7376,10 @@
           "library": "SPECIAL",
           "symbol": "BPIN",
           "variant": 1,
-          "tag": "MAIN-PE",
-          "endpointCount": 7,
-          "x": 166,
-          "y": 166
+          "tag": "PE-7",
+          "endpointCount": 2,
+          "x": 263,
+          "y": 216
         }
       ],
       "wireRoutes": [
@@ -6115,11 +7425,11 @@
       "title": "主控柜安装板 · 动力、驱动、控制、接口四层",
       "layoutMode": "auto",
       "widthMm": 740,
-      "heightMm": 760,
-      "scale": 10,
+      "heightMm": 800,
+      "scale": 8,
       "embeddedForm": "F18_005_CN4",
-      "legendWidthMm": 178,
-      "deviceGapMm": 10,
+      "legendWidthMm": 155.5,
+      "deviceGapMm": 13,
       "railGapMm": 25,
       "cabinetMarginMm": 12,
       "drawRails": true,
@@ -6135,7 +7445,9 @@
             "aux",
             "dc-breaker",
             "vfd-breaker",
-            "outlet"
+            "outlet",
+            "distribution",
+            "earth-bar"
           ]
         },
         {
@@ -6185,18 +7497,15 @@
       "wireDucts": [
         {
           "afterRailId": "POWER",
-          "heightMm": 30,
-          "label": "进线与馈电线槽"
+          "heightMm": 30
         },
         {
           "afterRailId": "MOTION",
-          "heightMm": 30,
-          "label": "驱动与控制电源线槽"
+          "heightMm": 30
         },
         {
           "afterRailId": "CONTROL",
-          "heightMm": 30,
-          "label": "PLC 与工业网络线槽"
+          "heightMm": 30
         }
       ],
       "legendColumns": [
@@ -6389,6 +7698,18 @@
           "heightMm": 170,
           "macroFromArticle": true,
           "macroVariant": 0
+        },
+        {
+          "deviceId": "distribution",
+          "widthMm": 71,
+          "heightMm": 100,
+          "macroFromArticle": true
+        },
+        {
+          "deviceId": "earth-bar",
+          "widthMm": 200,
+          "heightMm": 12,
+          "macroFromArticle": true
         }
       ],
       "zoneLabels": [
@@ -6422,7 +7743,8 @@
         {
           "railId": "INTERFACE"
         }
-      ]
+      ],
+      "legendHeightMm": 113
     }
   ],
   "doorPages": [
@@ -6435,11 +7757,11 @@
       "layoutMode": "explicit",
       "widthMm": 600,
       "heightMm": 600,
-      "scale": 5,
-      "x": 100,
-      "y": 88,
-      "legendX": 157,
-      "legendY": 172,
+      "scale": 8,
+      "x": 728,
+      "y": 896,
+      "legendX": 174,
+      "legendY": 199,
       "embeddedForm": "F18_005_CN4",
       "placements": [
         {
