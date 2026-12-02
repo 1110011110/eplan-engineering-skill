@@ -14,10 +14,12 @@ import zipfile
 
 if __package__:
     from ._common import SKILL_ROOT, configure_stdio
+    from .check_source_coverage import check as check_source_coverage, read_object
     from .inspect_release import inspect
     from .package_release import package
 else:
     from _common import SKILL_ROOT, configure_stdio
+    from check_source_coverage import check as check_source_coverage, read_object
     from inspect_release import inspect
     from package_release import package
 
@@ -80,8 +82,7 @@ def write_json(path, document):
 
 
 def native_result(path):
-    data = json.loads(path.read_text(encoding="utf-8-sig"))
-    result = data.get("result")
+    result = read_object(path).get("result")
     if not isinstance(result, dict):
         raise GateFailure(f"Missing native result in {path.name}")
     return result
@@ -91,6 +92,35 @@ def numbers(items, label):
     if not isinstance(items, list) or any(type(item) is not int or item < 1 for item in items):
         raise GateFailure(f"Invalid native PDF page indexes for {label}")
     return ",".join(str(item) for item in sorted(set(items)))
+
+
+NATIVE_SUBSTANCE_GATES = ("graphicsPagesInCircuitRange", "zeroConnectionTerminals", "panelCoverageFailures")
+
+
+def native_check_error_gate(path):
+    """Validate the original EPLAN check receipt before either release can pass."""
+    try:
+        document = read_object(path)
+        result = document.get("result", document)
+        counts = result.get("countsBySeverity") if isinstance(result, dict) else None
+        if (not isinstance(counts, dict) or type(counts.get("Error")) is not int
+                or any(type(count) is not int or count < 0 for count in counts.values())):
+            raise ValueError("countsBySeverity must contain an explicit nonnegative integer Error count")
+        error_count = counts["Error"]
+        report = {"passed": error_count == 0, "countsBySeverity": counts, "repairHints": []}
+        if isinstance(result.get("messages"), list):
+            report["messages"] = result["messages"]
+        if error_count:
+            report["repairHints"].append({
+                "code": "nativeProjectCheckErrors", "severity": "error", "count": error_count,
+                "action": "Resolve every EPLAN project check Error, rerun the approved check scheme and export its receipt.",
+            })
+        return report
+    except (OSError, ValueError) as exc:
+        return {"passed": False, "repairHints": [{
+            "code": "invalidEplanCheckEvidence", "severity": "error", "detail": str(exc),
+            "action": "Export the EPLAN project check result as JSON with countsBySeverity.Error.",
+        }]}
 
 
 def gate(args):
@@ -106,8 +136,17 @@ def gate(args):
         raise ValueError("Place release output outside the source project database")
     target.mkdir(parents=True, exist_ok=True)
     report = {"passed": False, "deliveryMode": args.delivery_mode, "steps": []}
+    check_path = getattr(args, "eplan_check", None)
+    source_manifest = getattr(args, "source_manifest", None)
+    check_receipt = native_check_error_gate(check_path) if check_path is not None else None
 
-    def record(*command, step, expected=None):
+    def evidence(step, receipt, *, mode=None):
+        row = {"step": step, "exitCode": 0 if receipt["passed"] else 2, "evidence": receipt}
+        if mode:
+            row["deliveryMode"] = mode
+        report["steps"].append(row)
+
+    def record(*command, step, expected=None, collect_domain_failure=False):
         completed = subprocess.run([str(part) for part in command], check=False, capture_output=True,
                                    encoding="utf-8", errors="replace")
         row = {"step": step, "exitCode": completed.returncode}
@@ -116,9 +155,11 @@ def gate(args):
             if completed.stderr.strip():
                 row["error"] = completed.stderr.strip()[-4000:]
             if expected is not None and expected.is_file():
-                receipt = json.loads(expected.read_text(encoding="utf-8-sig"))
+                receipt = read_object(expected)
                 row["evidence"] = receipt.get("result", receipt)
-            raise GateFailure(f"{step} failed with exit code {completed.returncode}")
+            if not (collect_domain_failure and completed.returncode == 2 and expected.is_file()):
+                raise GateFailure(f"{step} failed with exit code {completed.returncode}")
+        return row
 
     def python(script):
         return [sys.executable, "-B", SKILL_ROOT / "scripts" / script]
@@ -133,8 +174,36 @@ def gate(args):
             flags += ["--expected-frame", args.expected_frame]
         if args.scheme:
             flags += ["--scheme", args.scheme]
-        record(*flags, step=f"verify-{mode}", expected=to / "verify-all.json")
-        deliverables = native_result(to / "audit.json")["deliverables"]
+        native_step = record(*flags, step=f"verify-{mode}", expected=to / "verify-all.json",
+                             collect_domain_failure=True)
+        audit = native_result(to / "audit.json")
+        deliverables = audit["deliverables"]
+        failures = []
+        if native_step["exitCode"] or audit.get("passed") is not True:
+            failures.append("Native audit failed")
+        missing = [gate_name for gate_name in NATIVE_SUBSTANCE_GATES
+                   if not isinstance(deliverables.get(gate_name), list)]
+        if missing and check_receipt is not None:
+            failures.append("Native audit lacks R05 gate evidence. Rebuild the API kit from source.")
+        findings = {gate_name: deliverables[gate_name] for gate_name in NATIVE_SUBSTANCE_GATES
+                    if deliverables.get(gate_name)}
+        if findings:
+            native_step["evidence"] = {"audit": audit, **findings}
+            failures.append("Native substance gates failed")
+        if source_manifest is not None:
+            coverage = check_source_coverage(source_manifest, to / "inspect.json")
+            evidence("source-coverage", coverage, mode=mode)
+            write_json(to / "source-coverage.json", coverage)
+            if not coverage["passed"]:
+                failures.append("Source coverage failed")
+        if check_receipt is not None:
+            evidence("native-project-check", check_receipt, mode=mode)
+            write_json(to / "eplan-check.json", check_receipt)
+            if not check_receipt["passed"]:
+                failures.append("EPLAN project check failed")
+        if failures:
+            native_step["exitCode"] = 2 if findings or (missing and check_receipt is not None) else native_step["exitCode"]
+            raise GateFailure(" | ".join(failures))
         if deliverables.get("planChecked") is not True:
             raise GateFailure("Native audit did not check the supplied page plan")
         panel_pages = deliverables.get("panelPdfPageIndexes", [])
@@ -152,7 +221,7 @@ def gate(args):
         pdf = to / "project.pdf"
         visual = to / "visual.json"
         flags = [*python("qa_pdf_visual.py"), pdf, "--schematic-pages", design_pages,
-                 "--jump-pages", jump_pages, "--output", visual]
+                 "--native-audit", to / "audit.json", "--jump-pages", jump_pages, "--output", visual]
         if panel_pages:
             flags += ["--panel-pages", numbers(panel_pages, "panel")]
         references = sorted(set(deliverables["designPdfPageIndexes"]) -
@@ -235,6 +304,9 @@ def main(argv=None):
     parser.add_argument("--output-dir", type=Path, required=True)
     parser.add_argument("--delivery-mode", choices=("design-review", "full-release"), required=True)
     parser.add_argument("--workbook", type=Path)
+    parser.add_argument("--source-manifest", type=Path, help="Approved source inventory for a redraw or migration")
+    parser.add_argument("--eplan-check", type=Path, required=True,
+                        help="EPLAN project check JSON with an explicit countsBySeverity.Error count")
     parser.add_argument("--overrides", type=Path)
     parser.add_argument("--expected-frame")
     parser.add_argument("--scheme")

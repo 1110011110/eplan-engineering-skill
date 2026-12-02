@@ -33,6 +33,10 @@ namespace EplanEngineering.Runtime
             public int[] designPdfPageIndexes { get; set; }
             public int[] panelPdfPageIndexes { get; set; }
             public int[] schematicPdfPageIndexes { get; set; }
+            public object[] graphicsPagesInCircuitRange { get; set; }
+            public object[] zeroConnectionTerminals { get; set; }
+            public PanelDeviceCoverage[] panelDeviceCoverage { get; set; }
+            public PanelDeviceCoverage[] panelCoverageFailures { get; set; }
             public string[] repairActions { get; set; }
             public int requiredFailures { get; set; }
         }
@@ -45,10 +49,12 @@ namespace EplanEngineering.Runtime
             string planPath = Option(options, "--plan");
             var cabinetIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             string[] planned = new string[0];
+            var plannedDevices = new List<IDictionary<string, object>>();
+            IDictionary<string, object> spec = null;
             if (planPath != null)
             {
                 var serializer = new JavaScriptSerializer { MaxJsonLength = Int32.MaxValue, RecursionLimit = 192 };
-                var spec = serializer.DeserializeObject(File.ReadAllText(planPath, Encoding.UTF8)) as IDictionary<string, object>;
+                spec = serializer.DeserializeObject(File.ReadAllText(planPath, Encoding.UTF8)) as IDictionary<string, object>;
                 if (spec == null)
                     throw new InvalidDataException("--plan requires an approved project-spec JSON object.");
                 planned = EplanStandardGenerators.PlannedDeliveryPages(spec);
@@ -65,6 +71,7 @@ namespace EplanEngineering.Runtime
                         var device = row as IDictionary<string, object>;
                         if (device == null)
                             throw new InvalidDataException("The plan devices field must contain objects.");
+                        plannedDevices.Add(device);
                         if ((MarkerValue(device, "mountingFace") as string) != "柜内")
                             continue;
                         string cabinet = MarkerValue(device, "cabinet") as string;
@@ -75,10 +82,10 @@ namespace EplanEngineering.Runtime
                 }
             }
 
-            var functions = pages.Where(IsDeliveryDesignPage).SelectMany(page => page.Functions)
-                .Where(item => item.IsValid && item.IsPlaced && !item.IsTemplate).ToArray();
+            var functions = pages.SelectMany(page => page.Functions)
+                .Where(IsNativePlacedFunction).ToArray();
             if (planPath == null)
-                foreach (var item in functions.Where(RequiresCabinetLayout))
+                foreach (var item in functions.Where(item => IsDeliveryDesignPage(item.Page) && RequiresCabinetLayout(item)))
                 {
                     string cabinet = NativeCabinet(item.Name);
                     if (cabinet.Length != 0)
@@ -88,6 +95,13 @@ namespace EplanEngineering.Runtime
             var panels = pages.Where(page => page.PageType == DocumentType.PanelLayout && IsMountingPlatePage(page.Name))
                 .GroupBy(page => NativeCabinet(page.Name), StringComparer.OrdinalIgnoreCase)
                 .ToDictionary(group => group.Key, group => group.ToArray(), StringComparer.OrdinalIgnoreCase);
+            cabinetIds.UnionWith(panels.Keys);
+            var graphics = NoGraphicsInCircuitRange(project, pages);
+            var zeroTerminals = ZeroConnectionTerminalsGate(functions);
+            var coverage = PanelDeviceCoverageGate(cabinetIds, panels, functions, plannedDevices,
+                ReadMinimumPanelCoverage(spec));
+            var coverageFailures = coverage.Where(row => row.failed).ToArray();
+            int substanceFailures = graphics.Length + zeroTerminals.Length + coverageFailures.Length;
             var missingPanels = cabinetIds.Where(cabinet => !panels.ContainsKey(cabinet))
                 .OrderBy(item => item, StringComparer.OrdinalIgnoreCase).ToArray();
             var installedPanels = cabinetIds.Where(panels.ContainsKey).SelectMany(cabinet => panels[cabinet]).ToArray();
@@ -110,12 +124,15 @@ namespace EplanEngineering.Runtime
                 .Where(row => IsDeliveryDesignPage(row.native)).ToArray();
             var actual = new HashSet<string>(allDesign.Select(row => row.native.Name), StringComparer.OrdinalIgnoreCase);
             var missingPlanned = planned.Where(name => !actual.Contains(name)).ToArray();
-            int designFailures = missingPanels.Length + invalidPanels.Count + missingPlanned.Length + (allDesign.Length == 0 ? 1 : 0);
+            int designFailures = substanceFailures + missingPanels.Length + invalidPanels.Count + missingPlanned.Length + (allDesign.Length == 0 ? 1 : 0);
             var actions = missingPlanned.Select(name => "Generate and verify planned design page " + name + ".")
                 .Concat(missingPanels.Select(cabinet => "Generate native /800 with PAN, PANP, and a verified four-column embedded legend for " + cabinet + "."))
                 .Concat(invalidPanels.Select(name => "Complete PAN, PANP and the four-column embedded legend on " + name + "."))
+                .Concat(coverageFailures.Select(row => row.repairHint))
                 .Concat(missingReports.Select(type => "Add the approved " + type + " report template or supply its matching installed form with --forms."))
                 .ToList();
+            if (graphics.Length != 0) actions.Add("Build the flagged /10–/799 pages as native electrical designs.");
+            if (zeroTerminals.Length != 0) actions.Add("Wire each flagged non-spare terminal to its actual endpoints.");
             if (allDesign.Length == 0) actions.Add("Generate the project design pages before delivery.");
             return new DeliverySummary {
                 mode = mode, planChecked = planPath != null, plannedDesignPages = planned, missingPlannedPages = missingPlanned,
@@ -127,11 +144,12 @@ namespace EplanEngineering.Runtime
                 designPages = allDesign.Select(row => (object)new { page = row.native.Name, type = row.native.PageType.ToString(), row.pdfPageIndex }).ToArray(),
                 designPdfPageIndexes = allDesign.Select(row => row.pdfPageIndex).ToArray(),
                 panelPdfPageIndexes = allDesign.Where(row => row.native.PageType == DocumentType.PanelLayout).Select(row => row.pdfPageIndex).ToArray(),
-                schematicPdfPageIndexes = allDesign.Where(row => row.native.PageType == DocumentType.Circuit ||
-                    row.native.PageType == DocumentType.CircuitSingleLine || row.native.PageType == DocumentType.CircuitFluid)
+                schematicPdfPageIndexes = allDesign.Where(row => IsNativeSchematic(row.native.PageType))
                     .Select(row => row.pdfPageIndex).ToArray(),
+                graphicsPagesInCircuitRange = graphics, zeroConnectionTerminals = zeroTerminals,
+                panelDeviceCoverage = coverage, panelCoverageFailures = coverageFailures,
                 repairActions = actions.ToArray(),
-                requiredFailures = mode == null ? 0 : designFailures + (mode == "full-release" ? missingReports.Length : 0)
+                requiredFailures = mode == null ? substanceFailures : designFailures + (mode == "full-release" ? missingReports.Length : 0)
             };
         }
 
