@@ -26,6 +26,11 @@ def brand_key(value):
     return BRAND_CODES.get(name, name)
 
 
+def macro_category(row):
+    profile = row.get("macroProfile")
+    return str(profile.get("category", "")).casefold() if isinstance(profile, dict) else ""
+
+
 def part_key(row):
     order = row.get("orderNumber")
     brand = row.get("brand")
@@ -102,7 +107,8 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--order-number", "--model", action="append", default=[])
     parser.add_argument("--brand")
-    parser.add_argument("--category")
+    parser.add_argument("--category", help="Catalog category or macro profile category")
+    parser.add_argument("--list", action="store_true", help="Print a compact JSON list of matching identities")
     parser.add_argument("--catalog", type=Path, default=DEFAULT_CATALOG)
     parser.add_argument("--overrides", type=Path)
     parser.add_argument("--output", type=Path)
@@ -113,10 +119,17 @@ def main(argv=None):
             raise ValueError("Output must be distinct from catalog inputs.")
         rows = load_catalog(args.catalog, project)
         orders = {value.strip().upper() for value in args.order_number}
+        category = args.category.strip().casefold() if args.category else ""
         parts = [row for (brand, order), row in sorted(rows.items())
                  if (not orders or order in orders)
                  and (not args.brand or brand == brand_key(args.brand))
-                 and (not args.category or row.get("category", "").casefold() == args.category.strip().casefold())]
+                 and (not category or category in {
+                     row.get("category", "").casefold(),
+                     macro_category(row),
+                 })]
+        if args.list:
+            fields = ("orderNumber", "brand", "category", "name", "exact", "catalogScope")
+            parts = [{key: row[key] for key in fields if key in row} for row in parts]
         result = json.dumps({"schemaVersion": 1, "parts": parts}, ensure_ascii=False, indent=2) + "\n"
         if args.output:
             write_report(args.output, result)
