@@ -45,7 +45,8 @@ namespace EplanEngineering.Runtime
             "GNYE", "YEGN", "GN/YE", "YE/GN", "GN-YE", "YE-GN", "CA", "SR"
         };
         private static readonly StandardPageBand IntroPages = new StandardPageBand(1, 9);
-        private static readonly StandardPageBand CircuitPages = new StandardPageBand(10, 749);
+        private static readonly StandardPageBand CircuitPages =
+            new StandardPageBand(R05GateRules.FirstCircuitPage, R05GateRules.LastCircuitPage);
         private static readonly StandardPageBand NetworkOverviewPages = new StandardPageBand(100, 149);
         private static readonly StandardPageBand PanelPages = new StandardPageBand(800, 899);
         private static readonly StandardPageBand ReportPages = new StandardPageBand(900, Int32.MaxValue);
@@ -114,6 +115,18 @@ namespace EplanEngineering.Runtime
             int number;
             return match.Success && Int32.TryParse(match.Groups["number"].Value, NumberStyles.None,
                 CultureInfo.InvariantCulture, out number) ? number : -1;
+        }
+
+        private static string ReadPageCounter(Page page)
+        {
+            string counter = Read(() => page.Properties.PAGE_COUNTER);
+            return String.IsNullOrWhiteSpace(counter) ? page.Name.Substring(page.Name.LastIndexOf('/') + 1) : counter;
+        }
+
+        private static int ReadMainPageNumber(Page page)
+        {
+            int number = ParseMainPageNumber(page.Name.Substring(page.Name.LastIndexOf('/') + 1));
+            return number >= 0 ? number : ParseMainPageNumber(ReadPageCounter(page));
         }
 
         private static string StandardFrameName(string value)
@@ -197,10 +210,8 @@ namespace EplanEngineering.Runtime
             var pageBands = new List<object>();
             foreach (var page in pages)
             {
-                string counter = Read(() => page.Properties.PAGE_COUNTER);
-                if (String.IsNullOrWhiteSpace(counter))
-                    counter = page.Name.Substring(page.Name.LastIndexOf('/') + 1);
-                int mainNumber = ParseMainPageNumber(counter);
+                string counter = ReadPageCounter(page);
+                int mainNumber = ReadMainPageNumber(page);
                 var bounds = DrawingPageBands(page.PageType, page.ReportBlock != null);
                 if (bounds.Length != 0 && !bounds.Any(band => band.Contains(mainNumber)) &&
                     (mainNumber >= 0 || strictDelivery))

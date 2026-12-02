@@ -137,6 +137,21 @@ namespace EplanEngineering.Runtime
                    representation == DocumentTypeManager.DocumentType.Undefined;
         }
 
+        private sealed class TerminalConnectionEvidence
+        {
+            public Terminal Terminal;
+            public bool Spare;
+            public int Internal, External;
+        }
+
+        private static TerminalConnectionEvidence ReadTerminalConnectionEvidence(Terminal terminal)
+        {
+            return new TerminalConnectionEvidence {
+                Terminal = terminal, Spare = IsSpare(terminal),
+                Internal = terminal.InternalConnections.Length, External = terminal.ExternalConnections.Length
+            };
+        }
+
         private static bool RequiresElectricalPin(Function item, Pin pin, int index)
         {
             if (item is Terminal && IsTerminalSideBridge(Symbol(item), item.Pins.Length, index))

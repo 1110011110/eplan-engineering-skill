@@ -20,6 +20,8 @@ else:
 
 POINTS_PER_MM = 72 / 25.4
 FRAME_TOLERANCE_PT = .7
+DEFAULT_MIN_CONTENT_COVERAGE = .035
+NATIVE_SCHEMATIC_TYPES = {"Circuit", "CircuitSingleLine", "CircuitFluid"}
 
 
 def pages_argument(value):
@@ -379,7 +381,22 @@ def connection_line_count(path, tolerance):
     return count
 
 
-def page_metrics(pdf, page, thresholds, frame_spec, page_xrefs, names, *, dense, page_kind, allow_empty):
+def occupied_content_ratio(content, area):
+    """Measure occupied frame cells so separated strokes cannot fill intervening whitespace."""
+    columns, rows = 16, 12
+    width, height = area.width / columns, area.height / rows
+    occupied = set()
+    for box in content:
+        left = max(0, math.floor((box.x0 - area.x0) / width))
+        right = min(columns - 1, math.floor((box.x1 - area.x0) / width))
+        top = max(0, math.floor((box.y0 - area.y0) / height))
+        bottom = min(rows - 1, math.floor((box.y1 - area.y0) / height))
+        occupied.update((x, y) for x in range(left, right + 1) for y in range(top, bottom + 1))
+    return len(occupied) / (columns * rows)
+
+
+def page_metrics(pdf, page, thresholds, frame_spec, page_xrefs, names, *, dense, page_kind, allow_empty,
+                 native_schematic=False):
     panel = page_kind == "panel"
     drawings = page.get_drawings()
     paper = page.rect * page.derotation_matrix
@@ -480,6 +497,24 @@ def page_metrics(pdf, page, thresholds, frame_spec, page_xrefs, names, *, dense,
             draft.extend([phrase] * line.casefold().count(phrase.casefold()))
     widget, link, invalid_links = jumps(pdf, page, page_xrefs, names)
     issues = []
+    ratio = None
+    if page_kind == "schematic" and (native_schematic or "minContentCoverageRatio" in thresholds):
+        minimum = thresholds.get("minContentCoverageRatio", DEFAULT_MIN_CONTENT_COVERAGE)
+        ratio = occupied_content_ratio(content, area)
+        reasons = []
+        if ratio < minimum:
+            reasons.append("lowContentCoverage")
+        if not vector_paths or not connection_lines or (not inspected and vector_paths < 4):
+            reasons.append("insufficientVectorOrTextEvidence")
+        if invalid_links and not (widget or link):
+            reasons.append("onlyInvalidJumps")
+        if reasons:
+            issues.append("hollowSchematicPages")
+            hints.append({
+                "code": "hollowSchematicPages", "severity": "error", "reasons": reasons,
+                "contentCoverageRatio": ratio, "minContentCoverageRatio": minimum, "contentCounts": counts,
+                "action": "Restore the full native circuit and its cross-references, then re-export and check PDF coverage.",
+            })
     if len(clipped) > thresholds["maximumLeftClipCount"]:
         issues.append("leftClip")
     if len(collision) > thresholds["maximumTextOverlapCount"]:
@@ -513,25 +548,27 @@ def page_metrics(pdf, page, thresholds, frame_spec, page_xrefs, names, *, dense,
         "strokeThresholdPt": thresholds["maximumPanelStrokePt"], "pathsOverStrokeThreshold": strokes,
         "paths_width_gt_0.8pt": standard_strokes,
         "widgetGoTo": widget, "linkGoTo": link, "invalidGoTo": invalid_links,
-        "pageKind": page_kind, "issues": issues,
+        "pageKind": page_kind, "issues": issues, "contentCoverageRatio": ratio,
         "outOfFrameItems": len(out_of_frame), "outOfFrameItemDetails": out_of_frame,
         "_repairHints": hints,
     }
 
 
-def scan_pages(pdf, document, config, frame_spec, selected, dense, panels, references, allow_empty, render_dir):
+def scan_pages(pdf, document, config, frame_spec, selected, dense, panels, references, native_schematics,
+               allow_empty, render_dir):
     page_xrefs = {document.page_xref(index): index for index in range(len(document))}
     names = document.resolve_names()
     rows = []
     for number in selected:
         page = document[number-1]
-        kind = classify_page(page.get_text())
+        native = native_schematics is not None
+        kind = ("schematic" if number in native_schematics else "reference") if native else classify_page(page.get_text())
         if number in references:
             kind = "reference"
         elif panels is not None and number in panels:
             kind = "panel"
         rows.append(page_metrics(pdf, page, config, frame_spec, page_xrefs, names,
-                                dense=number in dense, page_kind=kind, allow_empty=allow_empty))
+                                dense=number in dense, page_kind=kind, allow_empty=allow_empty, native_schematic=native))
         if render_dir:
             page.get_pixmap(dpi=180).save(render_dir / f"page-{number:04d}.png")
     return rows
@@ -554,17 +591,21 @@ def worker_count(value):
 
 
 def evaluate(pdf, document, policy, pages=None, dense=None, panels=None, *, jump_check=True, render_dir=None,
-             workers=1, source=None, jump_pages=None, allow_empty=False, reference_pages=None):
+             workers=1, source=None, jump_pages=None, allow_empty=False, reference_pages=None, native_schematics=None):
     count = len(document)
     selected = set(range(1, count+1)) if pages is None else pages
     references = reference_pages or set()
     if not selected or any(n < 1 or n > count for n in selected | (dense or set()) | (panels or set()) | references):
         raise ValueError("Page selection is empty or outside the document")
+    if native_schematics is not None and (not native_schematics <= selected
+                                         or native_schematics & (references | (panels or set()))):
+        raise ValueError("Native schematic indexes must identify selected pages outside the reference and panel sets")
     if jump_pages is not None and (not jump_pages or not jump_pages <= selected):
         raise ValueError("Select jump pages from the pages included in visual QA")
     config = policy["qa"]["visual"]
-    for value in (config["minimumJumpCoverage"], config.get("textOverlapFraction", .05)):
-        if not math.isfinite(value) or not 0 <= value <= 1:
+    for value in (config["minimumJumpCoverage"], config.get("textOverlapFraction", .05),
+                  config.get("minContentCoverageRatio", DEFAULT_MIN_CONTENT_COVERAGE)):
+        if type(value) not in (int, float) or not math.isfinite(value) or not 0 <= value <= 1:
             raise ValueError("Coverage and overlap fractions must be between 0 and 1")
     frame_spec = policy.get("drawingFrame", {}).get("innerBoxMm", {})
     ordered = sorted(selected)
@@ -575,19 +616,22 @@ def evaluate(pdf, document, policy, pages=None, dense=None, panels=None, *, jump
     automatic = min(automatic, max(2, math.ceil(len(ordered) / 4)))
     maximum = min(len(ordered), workers if workers is not None else automatic)
     if source is None or maximum <= 1:
-        rows = scan_pages(pdf, document, config, frame_spec, ordered, dense or set(), panels, references, allow_empty, render_dir)
+        rows = scan_pages(pdf, document, config, frame_spec, ordered, dense or set(), panels, references,
+                          native_schematics, allow_empty, render_dir)
     else:
         # PyMuPDF documents are process-local and pages are read in contiguous shards.
         jobs = []
         for index in range(maximum):
             start, end = index * len(ordered) // maximum, (index + 1) * len(ordered) // maximum
-            jobs.append((source, config, frame_spec, ordered[start:end], dense or set(), panels, references, allow_empty, render_dir))
+            jobs.append((source, config, frame_spec, ordered[start:end], dense or set(), panels, references,
+                         native_schematics, allow_empty, render_dir))
         with ProcessPoolExecutor(max_workers=min(maximum, 61) if os.name == "nt" else maximum) as pool:
             rows = [row for shard in pool.map(scan_from_file, jobs) for row in shard]
     scheme = config.get("jumpMode", "widget")
     if scheme not in {"widget", "widget-or-link"}:
         raise ValueError("jumpMode must be widget or widget-or-link")
-    eligible = {row["page"] for row in rows if row["pageKind"] == "schematic"} if jump_pages is None else jump_pages
+    schematics = {row["page"] for row in rows if row["pageKind"] == "schematic"}
+    eligible = schematics if native_schematics is not None or jump_pages is None else jump_pages
     jump_present = {row["page"]: bool(row["widgetGoTo"] or (scheme == "widget-or-link" and row["linkGoTo"]))
                     for row in rows if row["page"] in eligible}
     covered = sum(jump_present.values())
@@ -616,10 +660,37 @@ def evaluate(pdf, document, policy, pages=None, dense=None, panels=None, *, jump
             "eligiblePages": sorted(eligible),
             "fraction": rate, "minimum": config["minimumJumpCoverage"], "passed": coverage_passed,
         }, "pages": rows, "repairHints": repair_hints,
+        "hollowSchematicPages": [hint for hint in repair_hints if hint["code"] == "hollowSchematicPages"],
         "outOfFrameItems": sum(row["outOfFrameItems"] for row in rows),
         "outOfFrameItemDetails": [hint for hint in repair_hints if hint["code"] == "outOfFrame"],
         "repairHintCoordinates": {"unit": "mm", "origin": "unrotated-pdf-top-left", "boundsOrder": ["x0", "y0", "x1", "y1"]},
     }
+
+
+def native_pdf_selection(path):
+    document = json.loads(path.read_text(encoding="utf-8-sig"))
+    result = document.get("result", document)
+    deliverables = result.get("deliverables", result)
+    rows = deliverables.get("designPages", [])
+    types = {}
+    for row in rows:
+        number = row["pdfPageIndex"]
+        if type(number) is not int or number < 1 or number in types:
+            raise ValueError("Native designPages must have unique positive PDF page indexes")
+        types[number] = row["type"]
+    declared = deliverables.get("schematicPdfPageIndexes")
+    if declared is None and not types:
+        raise ValueError("Native PDF evidence must contain designPages or schematicPdfPageIndexes")
+    if declared is not None and (not isinstance(declared, list)
+                                 or any(type(number) is not int or number < 1 for number in declared)):
+        raise ValueError("Invalid native schematic PDF indexes")
+    if types:
+        schematics = {number for number, kind in types.items() if kind in NATIVE_SCHEMATIC_TYPES}
+        panels = {number for number, kind in types.items() if kind == "PanelLayout"}
+        if declared is not None and schematics != set(declared):
+            raise ValueError("schematicPdfPageIndexes disagrees with native design page types")
+        return set(types), schematics, panels
+    return None, set(declared), None
 
 
 def main(argv=None):
@@ -629,6 +700,9 @@ def main(argv=None):
     parser.add_argument("--rules", type=Path, default=SKILL_ROOT / "rules/default-drawing-rules.json")
     parser.add_argument("--overrides", type=Path)
     parser.add_argument("--schematic-pages", type=pages_argument, help="One-based design pages to audit")
+    native_input = parser.add_mutually_exclusive_group()
+    native_input.add_argument("--native-audit", type=Path, help="Native audit JSON with designPages or schematicPdfPageIndexes")
+    native_input.add_argument("--native-schematic-pages", type=pages_argument, help="One-based PDF indexes of native schematic pages")
     parser.add_argument("--dense-pages", type=pages_argument)
     parser.add_argument("--panel-pages", type=pages_argument)
     parser.add_argument("--render-dir", type=Path)
@@ -645,18 +719,31 @@ def main(argv=None):
         print("Install PyMuPDF with python -m pip install pymupdf", file=sys.stderr)
         return 1
     try:
-        if args.output and args.output.resolve() == args.pdf.resolve():
-            raise ValueError("The JSON output cannot replace the source PDF")
+        sources = {path.resolve() for path in (args.pdf, args.native_audit) if path is not None}
+        if args.output and args.output.resolve() in sources:
+            raise ValueError("The JSON output cannot replace the source PDF or native audit")
         overrides = args.overrides
         if overrides is None and Path("project-standard-overrides.json").is_file():
             overrides = Path("project-standard-overrides.json")
+        selected, native_schematics, panels = args.schematic_pages, args.native_schematic_pages, args.panel_pages
+        if args.native_audit:
+            design, native_schematics, native_panels = native_pdf_selection(args.native_audit)
+            if selected is None:
+                selected = design
+            elif design is not None and not selected <= design:
+                raise ValueError("Select only pages in the native design list")
+            if selected is not None:
+                native_schematics &= selected
+            if panels is None and native_panels is not None:
+                panels = native_panels & selected
         source = args.pdf.resolve(strict=True)
         before = source.stat()
         with pymupdf.open(source) as document:
-            report = evaluate(pymupdf, document, settings(args.rules, overrides), args.schematic_pages,
-                              args.dense_pages, args.panel_pages, jump_check=not args.no_jump_check,
+            report = evaluate(pymupdf, document, settings(args.rules, overrides), selected,
+                              args.dense_pages, panels, jump_check=not args.no_jump_check,
                               render_dir=args.render_dir, workers=args.workers, source=source,
-                              jump_pages=args.jump_pages, allow_empty=args.allow_empty_pages, reference_pages=args.reference_pages)
+                              jump_pages=args.jump_pages, allow_empty=args.allow_empty_pages, reference_pages=args.reference_pages,
+                              native_schematics=native_schematics)
         after = source.stat()
         if (before.st_size, before.st_mtime_ns) != (after.st_size, after.st_mtime_ns):
             raise ValueError("Source PDF changed during inspection. Use a stable copy.")
