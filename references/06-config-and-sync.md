@@ -7,6 +7,46 @@ python "$skillRoot/scripts/preflight_env.py" --eplan-version auto
 python "$skillRoot/scripts/inspect_intake.py" --workbook engineering-intake.xlsx --strict
 ~~~
 
+## 三端安装与本机配置
+
+将同一份经过审核的发布文件解压或克隆到新电脑，在技能源目录的 PowerShell 里运行 [install-skill.ps1](../install-skill.ps1)。`-RunSetup` 需要 Python 3.10+，用于生成本机配置、探测 EPLAN 2025/2026/2027 并在匹配时准备 CLI 和 Python 依赖。静态探测使用本机注册表及安装目录。未找到匹配的 Platform 和产品时，仍安装技能并保留可用的默认 R05 配置，摘要中的 `setupStatus` 为 `skipped-no-matching-eplan`。
+
+| 客户端 | `-Clients` | 默认技能目录 |
+| --- | --- | --- |
+| GPT (Codex) | `codex` | <code>~/&#46;codex/skills/eplan-engineering</code>，也读取 `CODEX_HOME` |
+| Claude Code | `claude` | <code>~/&#46;claude/skills/eplan-engineering</code>，也读取 `CLAUDE_CONFIG_DIR` |
+| Gemini (Antigravity) | `gemini` | <code>~/&#46;gemini/config/skills/eplan-engineering</code> |
+
+客户端使用其他目录时，用 `-TargetDir` 指定最终技能目录。Gemini CLI 的用户级目录通常为 <code>~/&#46;gemini/skills/eplan-engineering</code>。安装完成后在客户端新开会话，确认发现 `eplan-engineering`。[Codex](https://developers.openai.com/blog/eval-skills) · [Claude Code](https://docs.anthropic.com/en/docs/claude-code/skills) · [Antigravity](https://antigravity.google/docs/ide/skills) · [Gemini CLI](https://geminicli.com/docs/cli/skills/)
+
+~~~powershell
+.\install-skill.ps1 -Clients all -DryRun
+.\install-skill.ps1 -Clients codex,claude,gemini -RunSetup
+.\install-skill.ps1 -Clients gemini -TargetDir $customSkillDir -DryRun
+~~~
+
+如果 Windows PowerShell 限制加载脚本，可从审核过的发布目录使用仅对本次进程生效的方式运行。
+
+~~~powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\install-skill.ps1 -Clients all -RunSetup
+~~~
+
+`-DryRun` 只打印目标路径、动作和配置位置。默认跳过已经存在的目标。更新时使用 `-Force`，安装器用干净文件替换技能，并保留旧安装备份与已有的本机配置。摘要报告 `backupPath`、`configPath` 和运行环境部署状态。对全部客户端使用同一个 `-TargetDir` 时只复制一次。
+
+### 可选企业母版、图框与部件库
+
+[本机配置工具](../scripts/init_local_config.py)默认在技能目录的 `config/eplan-skill.config.json` 写入私有配置，该文件已纳入 Git 忽略规则。新电脑可直接使用 `--auto`，混装时以 `--eplan-version 2025`、`2026`、`2027` 或小版本前缀限制范围。`--dry-run` 只输出配置预览和探测提示。`--output` 可另选输出，已存在的配置请手动调整或生成到新位置后核对。
+
+~~~powershell
+python scripts/init_local_config.py --auto --dry-run
+python scripts/init_local_config.py --auto --eplan-version 2026 --template-dir $companyAssets --template $companyMaster --frame $companyFrame --parts-database $companyParts --output "$PWD/engineering-config.local.json"
+python scripts/preflight_env.py --config "$PWD/engineering-config.local.json"
+~~~
+
+`--template-dir` 只检查指定目录的直接文件。遇到多个 `.zw1` 或 `.zw9` 企业母版或多个 `.fn1` 图框时，使用 `--template` 和 `--frame` 指定，配置预览会提示歧义。部件库使用 `.alk` 与同名 `.adb` 目录。缺企业资产时用开源 R05 规则，企业母版、图框和部件库留空。EPLAN 的机器路径由实际安装探测。
+
+已生成的默认配置可以用 `--config "$skillRoot/config/eplan-skill.config.json"` 或会话变量 `EPLAN_SKILL_CONFIG` 选用。项目配置发现顺序见后文。`drawingRules` 是相对技能根的默认规则入口，`projectTemplate` 和 `frame` 保存待用于工程的资产路径。建工程时经审核将其传给对应的原生建种子或模板创建流程，例如 `create-seed --frame` 导入图框。`partsDatabase` 可供预检和库工具读取。[原生建种子与验收](04-native-workflow-and-qa.md)
+
 ## 初始化本机运行环境
 
 从技能根运行 [setup.ps1](../setup.ps1) 或 [Python 初始化入口](../scripts/bootstrap_runtime.py)。

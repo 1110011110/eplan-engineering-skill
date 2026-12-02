@@ -8,6 +8,8 @@ An agent skill for industrial electrical engineering in EPLAN. It includes confi
 
 ## Workflow
 
+A legacy redraw starts with an approved source inventory and rebuilds every circuit as native EPLAN objects. A new design starts with verified R01 records. Use declarative generation for standard pages and an EplanSchematicDsl builder for complex circuits. Both paths pass the same release gate.
+
 ~~~mermaid
 flowchart LR
     A["Project standard and reference sheets"] --> B["Verified R01 input records"]
@@ -27,28 +29,41 @@ flowchart LR
 | Native project build, release gates, PDF delivery, automated reports, and restore checks | [Native workflow and QA](references/04-native-workflow-and-qa.md) |
 | Verified API behavior and placement pitfalls for Electric P8 workflows | [API playbook](references/05-eplan-api-playbook.md) |
 
-## Get started in three steps
+## Install on Windows
 
-Clone the skill under your agent's skills directory, run setup in PowerShell, then use the intake, part matching, and native project commands. [SKILL.md](SKILL.md)
+Clone a reviewed revision or unpack the release. Run the [cross-client installer](install-skill.ps1) from the skill source folder.
 
 ~~~powershell
-git clone https://github.com/SuperWater925/eplan-engineering-skill.git eplan-engineering
-Set-Location eplan-engineering
-.\setup.ps1 -InstallPythonDeps
-python scripts/generate_intake_template.py --output intake.xlsx
-python scripts/inspect_intake.py --workbook intake.xlsx --output intake-report.json
-.\runtime\local-bin\EplanApiLauncher.exe inspect project.elk inspect.json
+.\install-skill.ps1 -Clients all -DryRun
+.\install-skill.ps1 -Clients all -RunSetup
 ~~~
 
-Setup uses Python 3.10 or later and detects the local EPLAN installation. For EPLAN 2027, setup prefers the checksum-verified first-party binaries built from this repository. For EPLAN 2025 or 2026, it attempts a build of the API kit against the detected version. Local runtime files live under `runtime/local-bin/`. Use `.\setup.ps1 -DryRun` to review the plan and `.\setup.ps1 -Rebuild` to build from source. [Setup](setup.ps1) · [Build provenance](runtime/prebuilt/eplan2027/BUILD_PROVENANCE.md)
+| Client | `-Clients` | Default skill directory |
+| --- | --- | --- |
+| GPT (Codex) | `codex` | <code>~/&#46;codex/skills/eplan-engineering</code> or under `CODEX_HOME` |
+| Claude Code | `claude` | <code>~/&#46;claude/skills/eplan-engineering</code> or under `CLAUDE_CONFIG_DIR` |
+| Gemini (Antigravity) | `gemini` | <code>~/&#46;gemini/config/skills/eplan-engineering</code> |
 
-Excel commands require `openpyxl`. Use `--no-examples` to create a blank intake workbook. After entering verified formal records, add `--strict` to check the required sheets and their records. The inspector reads the workbook without saving or recalculating it.
+Use `-TargetDir` to choose the final skill directory and `-Force` to update an existing EPLAN skill copy. Open a new session in the client after installation. The installer reports its destination, local config path, and setup status. [Configuration and client discovery](references/06-config-and-sync.md)
 
-The examples use paths relative to the skill checkout. You can also run the scripts by their absolute paths from any project directory. The environment and catalog commands look for project settings from that working directory. [Configuration and installed copies](references/06-config-and-sync.md)
+`-RunSetup` uses Python 3.10 or later to detect EPLAN 2025, 2026, or 2027, create a local config, and prepare the native CLI and Python dependencies when a matching installation is available. The skill installs with the open R05 drawing defaults on computers without EPLAN. Select optional company assets with the [local config initializer](scripts/init_local_config.py).
+
+~~~powershell
+python scripts/init_local_config.py --auto --dry-run
+python scripts/init_local_config.py --auto --template $companyMaster --frame $companyFrame --parts-database $companyParts --output "$PWD/engineering-config.local.json"
+python scripts/preflight_env.py --config "$PWD/engineering-config.local.json"
+~~~
+
+Choose a `.zw1` or `.zw9` master, a `.fn1` frame, and an `.alk` parts database with its companion `.adb` directory. `--template-dir` can discover the master and frame in a given folder. Select the generated config with `--config` or `EPLAN_SKILL_CONFIG`.
+
+Setup prefers the checksum-verified first-party binaries for EPLAN 2027. It builds for the detected EPLAN installation on 2025 and 2026. Use `setup.ps1 -DryRun` to review the runtime deployment or `setup.ps1 -Rebuild` to build from source. [Runtime setup](setup.ps1) · [Build provenance](runtime/prebuilt/eplan2027/BUILD_PROVENANCE.md)
+
+Excel commands require `openpyxl`. Use `--no-examples` for a blank R01 workbook. Add `--strict` after entering verified formal records. The inspector reads the workbook without saving or recalculating it. You can call scripts by absolute path from any project directory, and the preflight and catalog tools discover project settings from that working directory.
 
 ## Run a script
 
 ~~~powershell
+python scripts/generate_intake_template.py --output intake.xlsx
 python scripts/partscheck_match.py --model 6GK5008-0BA10-1AB2 --brand SIE --region global --check-2d
 python scripts/partscheck_match.py --workbook intake.xlsx --output parts-plan.json --region cn --batch-partscheck --check-2d
 python scripts/partscheck_match.py --model NDR-120-24 --brand MW --check-2d --concurrency 6 --cache-file ../part-metadata.local.json --cache-ttl-hours 24

@@ -1,4 +1,4 @@
 interface:
   display_name: "EPLAN Engineering"
-  short_description: "EPLAN intake, part matching, and native QA"
-  default_prompt: "Use $eplan-engineering to review my EPLAN project inputs and plan the native drawing and verification workflow."
+  short_description: "EPLAN redraw, new design, and native release QA"
+  default_prompt: "Use $eplan-engineering to choose legacy redraw or new design, build all native project pages, and verify the release. For Windows setup on a new computer, use install-skill.ps1 for GPT (Codex), Claude Code, or Gemini (Antigravity), then detect EPLAN 2025/2026/2027 with init_local_config.py and select optional company assets."
