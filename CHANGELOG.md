@@ -1,5 +1,15 @@
 # Changelog
 
+## [2.0.0]
+
+- Generate 12 types of native EPLAN pages through declarative specifications or C# 5 builders using `EplanSchematicDsl` and `run-builder`.
+- Generate detailed industrial 2D macros in eight categories with native RT=6 representation.
+- Enforce five hard release requirements for native schematic pages, traceability to real circuits, connected terminals and populated cabinet layouts, complete planned-page coverage, and zero native EPLAN errors with visual evidence. Run `release_gate.py` and `check_source_coverage.py` to verify the delivery.
+- Expand the original 80-entry public parts catalog to 82 entries. Ship a 17-page R05 reference package that passed native, visual, and design-review checks, plus the sanitized dynamic `STANDARD_IEC_A4_LANDSCAPE.fn1` plot frame.
+- Document redraw and new-design workflows across models, shared release requirements, and community pull requests for capabilities validated in isolated projects.
+- Install on new computers for Codex, Claude Code, and Gemini using `install-skill.ps1` and generate private machine-specific configuration with `init_local_config.py`.
+- Validate zero-warning API kit builds against EPLAN 2027.0.3 and 2025.0.3. Publish a SHA256 manifest for nine reproducible EPLAN 2027 runtime assets built in two independent passes.
+
 ## v1.1.0 (2026-12-02)
 
 - Add Linux and Windows CI for unit tests, the repository privacy audit, prebuilt checksums, and the offline intake-to-delivery workflow.
