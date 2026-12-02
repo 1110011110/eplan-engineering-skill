@@ -566,6 +566,15 @@
     "minimumDenseMarginMm": 6,
     "restoreHostSettingsAfterExport": true
   },
+  "antiDegradationGates": {
+    "disallowGraphicsInCircuitRange": true,
+    "circuitPageBand": [10, 799],
+    "requireNativeErrorZero": true,
+    "minPanelDeviceCoverageRatio": 0.9,
+    "disallowZeroConnectionTerminals": true,
+    "legacyRedrawRequiresSourceManifest": true,
+    "detailedFallback2dMacroStyle": "detailed"
+  },
   "qa": {
     "native": {
       "zeroConn": 0,

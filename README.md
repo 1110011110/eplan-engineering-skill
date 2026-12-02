@@ -8,6 +8,8 @@
 
 ## 工作流
 
+旧图重绘先审源图清单，再用原生电路完整重构。全新设计从 R01 正式资料开始。标准页用声明式生成器，复杂非标回路用 EplanSchematicDsl 构建器，两条路径通过同一发布门禁。
+
 ~~~mermaid
 flowchart LR
     A["同功能样页与项目规则"] --> B["R01 正式工程资料"]
@@ -26,28 +28,41 @@ flowchart LR
 | 中国区和国际区精确查号、真 2D 证据、库合并与恢复约定 | [Data Portal 工作流](references/03-dataportal-sync.md) |
 | 原生工程、设计审图、自动报表、备份恢复与验收 | [原生验收](references/04-native-workflow-and-qa.md) · [API 实战手册](references/05-eplan-api-playbook.md) |
 
-## 三步开箱即用
+## 在 Windows 安装
 
-将仓库克隆到所用代理的技能目录，并以仓库根为工作目录。在 PowerShell 中运行初始化，然后使用查号、工程输入或原生审计命令。[SKILL.md](SKILL.md)
+克隆审核过的版本或解压发布包，从技能源目录运行 [跨客户端安装脚本](install-skill.ps1)。
 
 ~~~powershell
-git clone https://github.com/SuperWater925/eplan-engineering-skill.git eplan-engineering
-Set-Location eplan-engineering
-.\setup.ps1 -InstallPythonDeps
-python scripts/generate_intake_template.py --output intake.xlsx
-python scripts/inspect_intake.py --workbook intake.xlsx --output intake-report.json
-.\runtime\local-bin\EplanApiLauncher.exe inspect project.elk inspect.json
+.\install-skill.ps1 -Clients all -DryRun
+.\install-skill.ps1 -Clients all -RunSetup
 ~~~
 
-初始化使用 Python 3.10+，并探测本机 EPLAN。EPLAN 2027 优先使用同仓源码编译并带 SHA256 清单的自研预编译组件。部署只从使用者本机 EPLAN 安装取得必要启动库。EPLAN 2025/2026 尝试按已安装版本编译 API 工具。`.\setup.ps1 -Rebuild` 从当前源码重编译，`.\setup.ps1 -DryRun` 查看待执行计划。运行时写入本机 `runtime/local-bin/`。[一键初始化](setup.ps1) · [构建来源](runtime/prebuilt/eplan2027/BUILD_PROVENANCE.md)
+| 客户端 | `-Clients` | 默认技能目录 |
+| --- | --- | --- |
+| GPT (Codex) | `codex` | <code>~/&#46;codex/skills/eplan-engineering</code>，也读取 `CODEX_HOME` |
+| Claude Code | `claude` | <code>~/&#46;claude/skills/eplan-engineering</code>，也读取 `CLAUDE_CONFIG_DIR` |
+| Gemini (Antigravity) | `gemini` | <code>~/&#46;gemini/config/skills/eplan-engineering</code> |
 
-模板默认带示例，使用 `--no-examples` 生成空白表。填入已核实的正式记录后，使用 `--strict` 检查表结构、正式资料和引用问题。`资料检查` 的公式由电子表格软件计算。
+`-TargetDir` 指定自定义的最终技能目录，`-Force` 更新已安装技能。安装后在客户端新开会话。安装器输出目标、配置文件和部署状态。请对照客户端实际发现路径。[配置与多代理同步](references/06-config-and-sync.md)
 
-这些示例从技能根目录调用脚本。平时也可在任意工程目录，使用脚本的完整路径运行。环境预检和门户查号会从工作目录向上定位项目配置。[配置与多代理同步](references/06-config-and-sync.md)
+`-RunSetup` 使用 Python 3.10+ 探测本机 EPLAN 2025/2026/2027，生成本机配置并在匹配时准备运行组件及 Python 依赖。未装 EPLAN 时可安装技能并使用默认 R05 规则。可选的企业母版、图框和部件库用 [本机配置工具](scripts/init_local_config.py) 初始化。
+
+~~~powershell
+python scripts/init_local_config.py --auto --dry-run
+python scripts/init_local_config.py --auto --template $companyMaster --frame $companyFrame --parts-database $companyParts --output "$PWD/engineering-config.local.json"
+python scripts/preflight_env.py --config "$PWD/engineering-config.local.json"
+~~~
+
+母版支持 `.zw1`、`.zw9`，图框为 `.fn1`，部件库使用 `.alk` 与同名 `.adb`。也可用 `--template-dir` 指向企业资产目录。用 `--config` 或 `EPLAN_SKILL_CONFIG` 选用已生成的本机配置。
+
+2027 优先使用带 SHA256 清单的同仓自研预编译组件。2025/2026 使用本机编译器适配实际安装版本。`setup.ps1 -DryRun` 查看运行组件部署计划，`setup.ps1 -Rebuild` 从源码重建。[运行组件初始化](setup.ps1) · [构建来源](runtime/prebuilt/eplan2027/BUILD_PROVENANCE.md)
+
+生成 R01 模板可用 `--no-examples` 获取空白表。录入已核实的正式记录后用 `--strict` 校验表结构、资料和引用。`资料检查` 的公式由电子表格软件计算。也可在工程目录用脚本的完整路径调用，项目配置从工作目录发现。
 
 ## 脚本示例
 
 ~~~powershell
+python scripts/generate_intake_template.py --output intake.xlsx
 python scripts/partscheck_match.py --model 6GK5008-0BA10-1AB2 --brand SIE --region global --check-2d
 python scripts/partscheck_match.py --workbook intake.xlsx --output parts-plan.json --region cn --batch-partscheck --check-2d
 python scripts/partscheck_match.py --model NDR-120-24 --brand MW --check-2d --concurrency 6 --cache-file ../part-metadata.local.json --cache-ttl-hours 24

@@ -9,6 +9,19 @@
 
 ---
 
+## 声明式生成与 EplanSchematicDsl
+
+对标准页先用 `compile_intake_to_spec.py --layout-mode auto` 生成审定规格，再运行 `generate-pages`。复杂非标电路用 `EplanSchematicDsl` 编写 C# 项目构建器。先核对目标构建的帮助和 `examples/r05-builder-example.cs`，再按 `EplanApiLauncher.exe run-builder` 的参数合同传入隔离授权工程副本和构建器。若已安装的启动器仍来自早期版本，先从含该命令源码的版本运行 `setup.ps1 -Rebuild`，再确认帮助输出。与 `templates/project-spec.r05-reference.json` 同步核对页身份、输入、原生符号变体、实测针脚和回路端点。复现顺序和多页验收基准见 `examples/r05-reference/README.md`。
+
+~~~powershell
+EplanApiLauncher.exe --help
+EplanApiLauncher.exe probe-geometry working.elk geometry.json
+EplanApiLauncher.exe verify-all working.elk verification
+python scripts/release_gate.py --project working.elk --plan project-spec.json --launcher runtime/local-bin/EplanApiLauncher.exe --output-dir review --delivery-mode design-review
+~~~
+
+构建器按页依次建立原生对象、实际连接及跨页中断点，再独立回读。批量前在代表页验证解析、授权副本身份、实际连通和几何，记录修正并扩展全部目标页。两条路径均以 `release_gate.py` 为最终入口，全面核对规划页、原厂检查、原生报表和可交互 PDF。[原生工作流及验收](04-native-workflow-and-qa.md)
+
 ## 一、原生束线融合画法（`StrandConnector`，`COST` + `TST` + `TS` + `CABDL`）
 
 成品航插和多针预制线束可将中段画成一股粗黑束线，两端标明一一对应的 `接头序号:信号`。伺服带抱闸动力线、伺服编码器线和电液伺服编码器线的每根实连芯都应保持原生导通并进入自动报表。
@@ -63,6 +76,17 @@ python scripts/normalize_2d_macro.py --from-template clean.ema --width 45 --heig
 `render-dxf` 的缩放和偏移作用于模型空间毫米坐标，默认为 1:1 与零偏移。新增页使用完整原生页名，写入前默认归档。已有验证回退点时可显式使用 `--no-backup`。生成后比较落图统计和真实几何。
 
 宏规格使用 `schemaVersion: 1`、`widthMm`、`heightMm`、`label` 和可选的 `variant`、`ports`。可直接使用公版目录单个结果的 `dimensionsMm` 和 `orderNumber`。端子、指示灯和 RJ45 的实际几何可用 `kind`、`x`、`y`、`width`、`height`、`label` 记录。原生输出在临时工程内绘制并按 RT=6 重开核对包围盒。离线工具清理笔型、项目来源、宏框和已失效的图像。派生输出应再核对真实安装与开孔尺寸，遇到尚未识别的图元类型会报告并停止派生。[宏质检及派生](../scripts/normalize_2d_macro.py)
+
+### 细节宏回退
+
+缺精确原厂 RT=6 宏时，从实际图纸、已验证尺寸和特征生成详细原生宏。先查看当前 CLI 帮助确认 `--style` 可用，再在已授权的独立种子内运行。
+
+~~~powershell
+EplanApiLauncher.exe create-2d-macro seed.elk macro-spec.json device.ema macro-report.json --style detailed
+python scripts/normalize_2d_macro.py --check device.ema
+~~~
+
+在规格中提供机身外轮廓、端口坐标和方向、已知安装孔、导轨、铭牌等特征。只录入已验证的几何。重开宏并回读 1:1 毫米包围盒与 RT=6 变体，再于原生安装板复核放置锚点、比例、线宽及清单绑定。DXF 可用于 `/1` 机械底图和 `/805` 柜门机械几何。电路和网络页保留原生连接、设备与跨页引用。
 
 ### 2.1 24V 开关电源分配页（一页一电源、从上往下、正负极零交叉）
 

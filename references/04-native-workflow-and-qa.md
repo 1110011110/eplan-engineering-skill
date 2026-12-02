@@ -17,13 +17,19 @@ python scripts/inspect_intake.py --workbook "<项目输入.xlsx>" --strict
 
 详见[制图参考规范](01-drawing-standards.md)、[输入表规范](02-excel-intake-schema.md)和[部件库同步](03-dataportal-sync.md)。
 
+## 旧图重绘的源图清单
+
+第一遍按源图逐页建立 `source-manifest.json`，包括原理图、网络页、安装板，以及同页内全部功能模块、驱动轴、I/O 站、阀组、端子和主回路。把源文件及版本、页号或区域、稳定的设备和回路身份、关键端点和目标页映射一同记录。空白页、目录、底图或不适用功能也登记分类。保留拆页、合页和改号前后的稳定映射，缺资料的项仍计入分母，并将字段在原生属性和缺口清单标为 `待核`。
+
+批准后固定清单与源文件版本。生成后，用 `scripts/check_source_coverage.py --help` 确认当前构建的输入接口，使用该清单、已审批的页计划和独立原生回读核对源图 100% 的覆盖。逐项核对模块、设备及回路、端点、实际页类型和放置。只有目标页名或图形对象的匹配不能证明电路覆盖。发现缺项时回到生成器修复，更新回读与覆盖报告。
+
 ## 从同功能样页到整批原生图
 
 用 `create-seed <source.elk|.zw1> <empty-output-dir>` 在独立目录裁出种子。通过 `--keep-pages` 保留原型页，`--forms` 导入已审核的 `.fNN` 表单。用 `--frame COMPANY.fn1` 设置工程默认图框，按需加 `--apply-frame` 同步应用到保留页。图框来源为种子已嵌入的图框或本机 EPLAN 已配置的图框主数据目录。开工前查验公司模板所需的报表定义、表单及实际生成页。手工复制工程时，在副本同目录保存 `eplan-working-copy.json`，以 `{"schemaVersion":1,"approvedWorkingCopy":true,"project":"working.elk","source":"../original.elk"}` 记录授权和原工程，`create-seed` 自行写入授权凭据。
 
 ### 设计审图与生产发布
 
-两档均从 R01 正式行、门户精确查号和项目 `parts.local.json` 生成已审核的 `project-spec.json`，用该规格核对规划页。
+两档均以已审核的 `project-spec.json` 核对规划页。新设计从 R01 正式行、精确查号和项目 `parts.local.json` 生成规格。旧图重绘另外使用已审源图清单和源页映射。
 
 - `design-review` 交付实际原生工程、全部规划设计页、实装箱柜的 `/800` 原生 `PanelLayout` 和交互 PDF。安装板须包含 `PAN`、`PANP` 和四列嵌入式清单。
 - `full-release` 增加原生目录和部件汇总。有端子须交付端子排接线图、端子连接图和端子排总览。有电缆须交付电缆总览和电缆图。有 PLC 须交付 PLC 图表和 PLC 卡总览。完成 `.zw1` 恢复、`.zw9` 新建重刷与重开、BOM 对账和静态发布核验。
@@ -36,6 +42,14 @@ python scripts/release_gate.py --project project.elk --plan project-spec.json --
 总门禁从独立副本取证。原生审计以 `--plan` 检查遗失设计页。PDF 根据原生页索引筛选跳转检查范围，拒绝自环和失效目标。报告统一写入 `release-gate.json`。缺少必备页、原生报表、交互跳转、配套文档或恢复证据均会阻断交付。
 
 `generate-pages <working.elk> <project-spec.json> <report.json>` 执行对应的原生页族生成器。按 `--pages` 或 `--cabinet` 限定范围。替换现有页须在该页规格明确 `replaceExisting`，缺证据时保留已存在页面。默认归档生成前的工程，已有可用回退基线时可用 `--no-backup`。宏偏移可用 `--macro-cache` 复用。生成报告列出未解决的接点、图形、尺寸等条件，按真实回读核验每个选中页。[工程规格示例](../templates/project-spec.example.json)
+
+### 双引擎的输入和验收
+
+12 类标准工业页使用 `compile_intake_to_spec.py --layout-mode auto` 与 `EplanApiLauncher.exe generate-pages`。对当前构建，运行帮助确认布局参数是否也可在生成端指定。
+
+超出声明式模板的回路，以 `EplanSchematicDsl` 实现可复现的项目构建器，由 `EplanApiLauncher.exe run-builder` 在隔离授权工程副本执行。提交源码、版本、输入、依赖、已核对页清单、生成日志与恢复点。回读和验收从相同的 `release_gate.py` 入口完成。构建器输出的自检可辅助定位，验收仍使用独立原生回读和正式 PDF。混合工程使用同一规划和逐页归属，保证新一轮生成和报表更新保持页、器件及端点身份稳定。[构建器使用方法](05-eplan-api-playbook.md)
+
+R05 多页参考由 `templates/project-spec.r05-reference.json`、`examples/r05-builder-example.cs` 与 `examples/r05-reference/README.md` 提供规格、构建器和复现顺序。
 
 ### 原生几何与声明式自动布局
 
@@ -108,6 +122,18 @@ python scripts/qa_pdf_visual.py verification/project.pdf --overrides demo-visual
 
 原厂检查开启本次适用的方案和项目范围，保留检查输出并归档差异。不得用虚接、模糊匹配或人工补表制造通过。长体量项目可逐批修正后集中做完整回归。发现连接与图面不一致时回到原生生成或接线逻辑，复验受影响的关联页和报表。
 
+### 五项反退化硬门禁
+
+两条引擎路径、两种交付档位一致。以 [默认规则](../rules/default-drawing-rules.json) 的 `antiDegradationGates` 和下列工程证据复核，原厂检查、独立 API 回读和视觉验收分别登记。
+
+| 要求 | 通过证据 |
+| --- | --- |
+| 原生页型与连通 | `/10–/799` 原理图和网络页的原生类型及实际连接满足范围要求，`PageType=Graphics` 和 `render-dxf` 死图阻断交付。 |
+| 真实项目内容 | 计划和（模式 A）源图清单的设备、回路、端点与独立回读一致。3 元件样页及其他演示页不得顶替项目实际回路。 |
+| 原生端子和安装板 | 零连线悬空端子数为 0，每个实装柜的 `/800` 均有实际 `PAN/PANP` 和清单。以该柜已审应装物料和端子排身份为分母，匹配实际放置并去重后作分子。每柜默认至少 90%，保留遗漏项和位置明细。2–3 个器件的空壳页不能冒充完整布置。 |
+| 全量扩展 | 代表页通过后扩展到 100% 计划及源图映射页，完整比对缺失、重复和异常页。单页终点只适用于用户明确委托的单页样版。 |
+| 最终版复验 | EPLAN 原厂检查 Error 为 0，保存方案、范围、项目版本及输出。各柜安装板覆盖率对账通过。高清 PNG 逐页目检或高密几何门禁完成修正与复验，保留正式 PDF 的双向跳转和同版证据。 |
+
 ## PDF 渲染、逐页目检与跳转
 
 局部审图时，`export-pdf --pages` 接收逗号分隔的完整原生页名。PDF 检查用 `--workers auto` 按 CPU 与页数分片，`--workers 1` 保持串行以便复核。同一输入的报告始终按页码排序。
@@ -118,6 +144,12 @@ python scripts/qa_pdf_visual.py verification/project.pdf --overrides demo-visual
 - 读取当前活动 PDF 方案并枚举可用方案。`pdfExport.schemeName` 为 `auto` 时优先用当前活动方案，必要时选宿主实际的默认方案。暂存所选方案的原始设置，应用 `SimplifiedJump=true`、`GenerateDevicePages=false`、`LinkToEvaluationDescription=true`、`LinkToFuncDescription=true`。在 `finally` 恢复设置。扫描设计页、安装板和嵌入式清单的 `/Widget` `GoTo` 及实际页目标。目标为 `PagesWithJumps == totalPages`（批准范围内的设计页），同步检查越界、死跳和往返。安装板可能先跳同页清单再到原理图，须用交付阅读器实点两段。PDF 二次合并后重查跳转、书签、页尺寸和目标顺序。
 - 每页高清渲染可用 PyMuPDF 约 180 dpi 或 `Matrix(2.6, 2.6)`。计算内图框内文字和路径的联合包围盒，参考 `|dX| ≤ 8 mm`、`|dY| ≤ 10 mm`，常规 `≥ 8 mm`、满页 `≥ 6 mm`。检查 `leftClip=0`、重合扫描阈值 `0.05`、自绘标注 `overlaps=0` 与安装板/柜门宏轮廓 `paths_width_gt_0.8pt=0`。按实际图框、渲染坐标和合法叠放定义扫描范围，避免把框线、原生触点或真实节点误判。
 - 人工逐页查看 24V 左右分配与无不必要交叉、触点镜像、外壳边线端口、交换机铭牌、断路器与插座引脚、线号和端子号、防竖线穿字、标题栏及短虚线框。普通线号约 0.5 mm、网线约 2.1 mm 贴边，长标签受限时 90° 竖排。核查 `/2` 走线忠实于 `/1` CAD 路径，复核 PLC 与远程 I/O 扩展区域、网口同排布置、布局图形比例、递归残留元数据、图例项号和施工语言。典型页可做 A4 试印。留存自动报告、逐页目检清单和关键页截图。
+
+### 多轮高清 PNG 验收
+
+1. 从隔离授权副本导出代表页 PDF，用 `python scripts/qa_pdf_visual.py verification/project.pdf --render-dir verification/png --output verification/visual.json` 同时生成逐页 PNG 和量化报告。先确认实际内框、镜向、标题栏、符号针脚、进出线及页间去向。
+2. 联合 PNG、`repairHints` 和原生毫米坐标定位密集区。确认字线避让、可读间距、无裁切和叠字、走线零非必要交叉、安装板比例与扩展区、图例清单及实际跳转。用 `--dense-pages` 标出密集页 PDF 页序。纯文本模型逐页以高密几何和原生回读闭环，记录每一处修复前后的计数和具体页。
+3. 回到生成规格或构建器源码修正，重生成受影响页和关联页，再导出同版本的 PNG，重复检查直至异常归零。全量生成及原生报表完成后重新导出全部设计页，完整复查原生连接、原厂 Error、安装板放置、报表、可读性和跳转。为最终交付保存页序映射、修复记录和同版本报告。
 
 ## 设计审图与全套原生发布
 
