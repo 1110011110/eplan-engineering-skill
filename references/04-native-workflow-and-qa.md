@@ -23,6 +23,15 @@ python scripts/inspect_intake.py --workbook "<项目输入.xlsx>" --strict
 
 批准后固定清单与源文件版本。生成后，用 `scripts/check_source_coverage.py --help` 确认当前构建的输入接口，使用该清单、已审批的页计划和独立原生回读核对源图 100% 的覆盖。逐项核对模块、设备及回路、端点、实际页类型和放置。只有目标页名或图形对象的匹配不能证明电路覆盖。发现缺项时回到生成器修复，更新回读与覆盖报告。
 
+## 全新设计缺 R01 时的二选一分流
+
+全新工程设计（模式 B）若用户尚未提供正式 R01 Excel 工作簿且未明确指定节奏，开工前应先请用户二选一（支持交互选择卡片的客户端优先弹窗选择，纯文本环境输出 1/2 选项）：
+
+1. **先核对 R01 再出图**：先生成 R01 草案与关键待定清单，确认后再进入原生出图与验收。
+2. **先出设计审图版图纸再核对**：先生成 R01 草案、未定项标 `待核`，直接产出完整 `design-review` 原生工程与可点击 PDF 供审图迭代；正式 `full-release` 仍须闭合 R01 与 BOM 对账。
+
+用户已提交正式 R01 或已明确要求先审表/先出图时直接执行，避免多余打断。
+
 ## 从同功能样页到整批原生图
 
 用 `create-seed <source.elk|.zw1> <empty-output-dir>` 在独立目录裁出种子。通过 `--keep-pages` 保留原型页，`--forms` 导入已审核的 `.fNN` 表单。用 `--frame COMPANY.fn1` 设置工程默认图框，按需加 `--apply-frame` 同步应用到保留页。图框来源为种子已嵌入的图框或本机 EPLAN 已配置的图框主数据目录。开工前查验公司模板所需的报表定义、表单及实际生成页。手工复制工程时，在副本同目录保存 `eplan-working-copy.json`，以 `{"schemaVersion":1,"approvedWorkingCopy":true,"project":"working.elk","source":"../original.elk"}` 记录授权和原工程，`create-seed` 自行写入授权凭据。

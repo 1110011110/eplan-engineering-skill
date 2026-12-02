@@ -1,5 +1,9 @@
 # Changelog
 
+## [2.0.1]
+
+- Clarify Mode B (new-design) intake interaction in `SKILL.md` and `references/04-native-workflow-and-qa.md`: when no formal R01 workbook is provided and no preference was stated, prompt the user to choose between reviewing an R01 draft first or generating a `design-review` native schematic with `待核` placeholders before closing R01 for `full-release`.
+
 ## [2.0.0]
 
 - Generate 12 types of native EPLAN pages through declarative specifications or C# 5 builders using `EplanSchematicDsl` and `run-builder`.

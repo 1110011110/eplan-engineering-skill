@@ -48,6 +48,7 @@ class SkillContractTests(unittest.TestCase):
             "examples/r05-reference/README.md", "scripts/init_local_config.py", "install-skill.ps1",
             "遇到不支持能力时回馈共建（提交 PR）", "https://github.com/SuperWater925/eplan-engineering-skill",
             "CONTRIBUTING.md",
+            "选项 1｜先核对 R01 再出图", "选项 2｜先出设计审图版图纸再核对",
         ):
             with self.subTest(phrase=phrase):
                 self.assertIn(phrase, text)
