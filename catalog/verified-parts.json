@@ -1,0 +1,620 @@
+{
+  "schemaVersion": 1,
+  "notes": "实际工程仍须按精确订货号与原厂手册复核。null 表示未独立验证。类别条目用于检索，不能替代精确器件。verified2d 代表出处可核查的产品图，EPLAN 库中的 RT=6 仍需本机确认。",
+  "parts": [
+    {
+      "orderNumber": "6ES7515-2AM02-0AB0",
+      "brand": "SIE",
+      "category": "plc",
+      "name": "SIMATIC S7-1500 CPU 1515-2 PN",
+      "exact": true,
+      "dimensionsMm": {
+        "width": 70,
+        "height": 147,
+        "depth": 129
+      },
+      "verified2d": null,
+      "source": {
+        "url": "https://support.industry.siemens.com/cs/attachments/109767406/s71500_cpu1515_2_pn_manual_en-US_en-US.pdf",
+        "section": "Technical specifications and Fig. A-1"
+      },
+      "pins": {
+        "X1 P1 R": "PROFINET",
+        "X1 P2 R": "PROFINET",
+        "X2 P1": "PROFINET"
+      }
+    },
+    {
+      "orderNumber": "6ES7155-6AA01-0BN0",
+      "brand": "SIE",
+      "category": "remote-io",
+      "name": "ET 200SP IM 155-6 PN ST",
+      "exact": true,
+      "dimensionsMm": {
+        "width": 50,
+        "height": 117,
+        "depth": 74
+      },
+      "verified2d": null,
+      "source": {
+        "url": "https://support.industry.siemens.com/teddatasheet/?caller=SIOS&format=pdf&language=en&mlfbs=6ES7155-6AA01-0BN0",
+        "section": "Exact bundle, pages 1 and 3"
+      },
+      "pins": {},
+      "notes": "This bundle includes IM 6ES7155-6AU01-0BN0, server module 6ES7193-6PA00-0AA0 and BA 2×RJ45 6ES7193-6AR00-0AA0. Verify the installed adapter before transferring port coordinates."
+    },
+    {
+      "orderNumber": "6ES7288-1ST40-0AA1",
+      "brand": "SIE",
+      "category": "plc",
+      "name": "SIMATIC S7-200 SMART CPU ST40",
+      "exact": true,
+      "dimensionsMm": {
+        "width": 125,
+        "height": 100,
+        "depth": 81
+      },
+      "verified2d": null,
+      "source": {
+        "url": "https://cache.industry.siemens.com/dl/files/610/109745610/att_1154700/v1/s7-200_SMART_system_manual_en-US.pdf",
+        "section": "V2.8 Tables A-40 and A-51, exact DC/DC/DC order number"
+      },
+      "pins": {
+        "X10:1": "1M input common",
+        "X12:1": "2L+ output supply",
+        "X12:2": "2M output common",
+        "X13:1": "3M output common"
+      }
+    },
+    {
+      "orderNumber": "6ES7288-2DT16-0AA0",
+      "brand": "SIE",
+      "category": "io-module",
+      "name": "SIMATIC S7-200 SMART EM DT16",
+      "exact": true,
+      "dimensionsMm": {
+        "width": 45,
+        "height": 100,
+        "depth": 81
+      },
+      "verified2d": null,
+      "source": {
+        "url": "https://cache.industry.siemens.com/dl/files/610/109745610/att_1154700/v1/s7-200_SMART_system_manual_en-US.pdf",
+        "section": "V2.8 Appendix A.3 and Table A-90"
+      },
+      "pins": {
+        "X10:3": "1M input common",
+        "X10:4": "DI a.0",
+        "X10:5": "DI a.1",
+        "X10:6": "DI a.2",
+        "X10:7": "DI a.3",
+        "X11:1": "FE",
+        "X11:3": "2M input common",
+        "X11:4": "DI a.4",
+        "X11:5": "DI a.5",
+        "X11:6": "DI a.6",
+        "X11:7": "DI a.7",
+        "X12:2": "3L+ output supply",
+        "X12:3": "3M output common",
+        "X12:4": "DQ a.0",
+        "X12:5": "DQ a.1",
+        "X12:6": "DQ a.2",
+        "X12:7": "DQ a.3",
+        "X13:2": "4L+ output supply",
+        "X13:3": "4M output common",
+        "X13:4": "DQ a.4",
+        "X13:5": "DQ a.5",
+        "X13:6": "DQ a.6",
+        "X13:7": "DQ a.7"
+      },
+      "notes": "Keep input and output common groups separate in the data model."
+    },
+    {
+      "orderNumber": "6GK5008-0BA10-1AB2",
+      "brand": "SIE",
+      "category": "network",
+      "name": "SCALANCE XB008",
+      "exact": true,
+      "dimensionsMm": {
+        "width": 45,
+        "height": 100,
+        "depth": 87
+      },
+      "verified2d": true,
+      "verified2dEvidence": {
+        "source": "Exact Siemens EPLAN Data Portal article macro",
+        "schematicRepresentation": 1,
+        "wallMountVariant": 5,
+        "dinRailVariant": 6,
+        "panelRepresentation": 6,
+        "panelVariants": [0, 1]
+      },
+      "source": {
+        "url": "https://support.industry.siemens.com/cs/attachments/109766344/Ordering_overview_Unmanaged_Switches.pdf",
+        "section": "XB008 ordering and 8 RJ45 ports"
+      },
+      "pins": {
+        "P1": "RJ45",
+        "P2": "RJ45",
+        "P3": "RJ45",
+        "P4": "RJ45",
+        "P5": "RJ45",
+        "P6": "RJ45",
+        "P7": "RJ45",
+        "P8": "RJ45"
+      },
+      "notes": "Panel span and part identity are separate from the port coordinates of the installed macro."
+    },
+    {
+      "orderNumber": "6AV2128-3KB06-0AX0",
+      "brand": "SIE",
+      "category": "hmi",
+      "name": "SIMATIC HMI MTP1000 Unified Comfort",
+      "exact": true,
+      "dimensionsMm": {
+        "width": 280,
+        "height": 205,
+        "depth": 64
+      },
+      "verified2d": null,
+      "source": {
+        "url": "https://cache.industry.siemens.com/dl/files/146/109744146/att_1343021/v1/simatic-st80-complete-spanish-2025_4.pdf",
+        "section": "Front dimensions and mounting cutout by order number"
+      },
+      "pins": {},
+      "notes": "64 mm is installation depth; panel cutout 264 × 189 mm from the dimension table."
+    },
+    {
+      "orderNumber": "C11B3TM100L",
+      "brand": "SE",
+      "category": "breaker",
+      "name": "ComPacT NSXm 100 A 3P",
+      "exact": true,
+      "dimensionsMm": {
+        "width": 81,
+        "height": 137,
+        "depth": 80
+      },
+      "verified2d": null,
+      "source": {
+        "url": "https://www.se.com/uk/en/product/C11B3TM100L/",
+        "section": "Product datasheet, dimensions and 3 protected poles"
+      },
+      "pins": {}
+    },
+    {
+      "orderNumber": "A9F19306",
+      "brand": "SE",
+      "category": "breaker",
+      "name": "Acti9 iC65N 3P D6",
+      "exact": true,
+      "dimensionsMm": null,
+      "verified2d": null,
+      "source": {
+        "url": "https://www.se.com/cn/zh/product/A9F19306/",
+        "section": "Exact product configuration, 3P D6"
+      },
+      "pins": {}
+    },
+    {
+      "orderNumber": "RXG12BD",
+      "brand": "SE",
+      "category": "relay",
+      "name": "Harmony RXG 24 V DC interface relay",
+      "exact": true,
+      "dimensionsMm": {
+        "width": 13,
+        "height": 36.1,
+        "depth": 28.8
+      },
+      "verified2d": true,
+      "source": {
+        "url": "https://iportal.se.com/Contents/docs/SQD-RXG12BD_DATA%20SHEET.PDF",
+        "section": "Dimensions Drawings and Wiring Diagram, pages 3–4"
+      },
+      "pins": {},
+      "notes": "Maximum dimensions of the relay without its socket. Use the actual socket's marked terminals and check any plug-in protection module."
+    },
+    {
+      "orderNumber": "XB2BS542C",
+      "brand": "SE",
+      "category": "operator",
+      "name": "Harmony XB2 emergency-stop operator",
+      "exact": true,
+      "dimensionsMm": null,
+      "verified2d": null,
+      "source": {
+        "url": "https://www.se.com/cn/zh/product/XB2BS542C/",
+        "section": "Exact operator and contact-block variant"
+      },
+      "pins": {}
+    },
+    {
+      "orderNumber": "EA9XN5210",
+      "brand": "SE",
+      "category": "socket",
+      "name": "Easy9 DIN rail service socket",
+      "exact": true,
+      "dimensionsMm": null,
+      "verified2d": null,
+      "source": {
+        "url": "https://www.se.com/cn/zh/product/EA9XN5210/",
+        "section": "Technical data and mounting drawing"
+      },
+      "pins": {}
+    },
+    {
+      "orderNumber": "XVG",
+      "brand": "SE",
+      "category": "signal",
+      "name": "Harmony XVG signal tower family",
+      "exact": false,
+      "dimensionsMm": null,
+      "verified2d": null,
+      "source": {
+        "url": "https://www.se.com/ww/en/product-range/631-xvg/",
+        "section": "Product range, module and mounting variants"
+      },
+      "pins": {}
+    },
+    {
+      "orderNumber": "3031212",
+      "brand": "PXC",
+      "category": "terminal",
+      "name": "ST 2,5 feed-through terminal",
+      "exact": true,
+      "dimensionsMm": {
+        "width": 5.2,
+        "height": 48.5,
+        "depth": 36.5
+      },
+      "verified2d": true,
+      "source": {
+        "url": "https://www.phoenixcontact.com/de-de/produkte/durchgangsklemme-st-25-3031212",
+        "section": "Dimensions and manufacturer product drawing"
+      },
+      "pins": {},
+      "notes": "Depth uses NS 35/7.5 rail reference. NS 35/15 mounted depth is 44 mm. The 2D item is a product drawing; verify EPLAN RT=6 separately."
+    },
+    {
+      "orderNumber": "787301",
+      "brand": "PILZ",
+      "category": "safety",
+      "name": "PNOZ X2.8P",
+      "exact": true,
+      "dimensionsMm": {
+        "width": 22.5,
+        "height": 101,
+        "depth": 121
+      },
+      "verified2d": null,
+      "source": {
+        "url": "https://www.pilz.com/en-US/eshop/product/787301",
+        "section": "Operating manual 1004082, terminal layout and order-number-specific dimensions"
+      },
+      "pins": {
+        "A1": "supply",
+        "A2": "supply",
+        "13/14": "safety contact",
+        "23/24": "safety contact",
+        "33/34": "safety contact",
+        "41/42": "auxiliary contact"
+      },
+      "notes": "Verify approved input/reset topology and required safety functions."
+    },
+    {
+      "orderNumber": "NDR-120-24",
+      "brand": "MW",
+      "category": "power-supply",
+      "name": "NDR 120 W 24 V DC",
+      "exact": true,
+      "dimensionsMm": {
+        "width": 40,
+        "height": 125.2,
+        "depth": 113.5
+      },
+      "verified2d": null,
+      "source": {
+        "url": "https://www.meanwell.com/Upload/PDF/NDR-120/NDR-120-SPEC.PDF",
+        "section": "Mechanical specification and terminal assignment"
+      },
+      "pins": {
+        "L": "mains line",
+        "N": "neutral",
+        "FG": "protective chassis",
+        "-V": "DC return",
+        "+V": "DC output"
+      }
+    },
+    {
+      "orderNumber": "NDR-480-24",
+      "brand": "MW",
+      "category": "power-supply",
+      "name": "NDR 480 W 24 V DC",
+      "exact": true,
+      "dimensionsMm": {
+        "width": 85.5,
+        "height": 125.2,
+        "depth": 128.5
+      },
+      "verified2d": null,
+      "source": {
+        "url": "https://www.meanwell.com/Upload/PDF/NDR-480/NDR-480-SPEC.PDF",
+        "section": "Mechanical specification and terminal assignment"
+      },
+      "pins": {
+        "L": "mains line",
+        "N": "neutral",
+        "FG": "protective chassis",
+        "-V": "DC return",
+        "+V": "DC output"
+      }
+    },
+    {
+      "orderNumber": "SV660FS1R6I-FS",
+      "brand": "INO",
+      "category": "servo-drive",
+      "name": "SV660F PROFINET servo drive",
+      "exact": true,
+      "dimensionsMm": null,
+      "verified2d": null,
+      "source": {
+        "url": "https://portal-file.inovance.com/owfile/ProdDoc/SC/PS00004388_PDF_CN/B01/SV660F%E7%B3%BB%E5%88%97%E4%BC%BA%E6%9C%8D%E7%A1%AC%E4%BB%B6%E6%89%8B%E5%86%8C-CN-B01.PDF",
+        "section": "Hardware manual B01, encoder and optional -FS STO"
+      },
+      "pins": {
+        "CN1": "control I/O",
+        "CN2:1": "+5V",
+        "CN2:2": "GND",
+        "CN2:3": "reserved",
+        "CN2:4": "reserved",
+        "CN2:5": "PS+",
+        "CN2:6": "PS-",
+        "CN6:1": "COM-",
+        "CN6:2": "internal 24 V",
+        "CN6:3": "STO1",
+        "CN6:4": "STO2"
+      }
+    },
+    {
+      "orderNumber": "SV660FS5R5I-FS",
+      "brand": "INO",
+      "category": "servo-drive",
+      "name": "SV660F PROFINET servo drive",
+      "exact": true,
+      "dimensionsMm": null,
+      "verified2d": null,
+      "source": {
+        "url": "https://portal-file.inovance.com/owfile/ProdDoc/SC/PS00004388_PDF_CN/B01/SV660F%E7%B3%BB%E5%88%97%E4%BC%BA%E6%9C%8D%E7%A1%AC%E4%BB%B6%E6%89%8B%E5%86%8C-CN-B01.PDF",
+        "section": "Hardware manual B01, encoder and optional -FS STO"
+      },
+      "pins": {
+        "CN1": "control I/O",
+        "CN2:1": "+5V",
+        "CN2:2": "GND",
+        "CN2:3": "reserved",
+        "CN2:4": "reserved",
+        "CN2:5": "PS+",
+        "CN2:6": "PS-",
+        "CN6:1": "COM-",
+        "CN6:2": "internal 24 V",
+        "CN6:3": "STO1",
+        "CN6:4": "STO2"
+      }
+    },
+    {
+      "orderNumber": "SV660FT8R4I-FS",
+      "brand": "INO",
+      "category": "servo-drive",
+      "name": "SV660F PROFINET servo drive",
+      "exact": true,
+      "dimensionsMm": null,
+      "verified2d": null,
+      "source": {
+        "url": "https://portal-file.inovance.com/owfile/ProdDoc/SC/PS00004388_PDF_CN/B01/SV660F%E7%B3%BB%E5%88%97%E4%BC%BA%E6%9C%8D%E7%A1%AC%E4%BB%B6%E6%89%8B%E5%86%8C-CN-B01.PDF",
+        "section": "Hardware manual B01, encoder and optional -FS STO"
+      },
+      "pins": {
+        "CN1": "control I/O",
+        "CN2:1": "+5V",
+        "CN2:2": "GND",
+        "CN2:3": "reserved",
+        "CN2:4": "reserved",
+        "CN2:5": "PS+",
+        "CN2:6": "PS-",
+        "CN6:1": "COM-",
+        "CN6:2": "internal 24 V",
+        "CN6:3": "STO1",
+        "CN6:4": "STO2"
+      }
+    },
+    {
+      "orderNumber": "ES600",
+      "brand": "INO",
+      "category": "servo-drive",
+      "name": "ES600 electrohydraulic drive family",
+      "exact": false,
+      "dimensionsMm": null,
+      "verified2d": null,
+      "source": {
+        "url": "../references/05-eplan-api-playbook.md",
+        "section": "Native cable bundle reference; confirm installed ES600 model and CN layout"
+      },
+      "pins": {}
+    },
+    {
+      "orderNumber": "MS1H4-10B30CB-V334R",
+      "brand": "INO",
+      "category": "servo-motor",
+      "name": "MS1-R absolute encoder servomotor",
+      "exact": true,
+      "dimensionsMm": null,
+      "verified2d": null,
+      "source": {
+        "url": "https://portal-file.inovance.com/owfile/ProdDoc/SC/PS00019892_PDF_CN/A03/MS1-R%E7%B3%BB%E5%88%97%E5%85%8D%E7%94%B5%E6%B1%A0%E7%BC%96%E7%A0%81%E5%99%A8%E4%BC%BA%E6%9C%8D%E7%94%B5%E6%9C%BA%E9%80%89%E5%9E%8B%E6%89%8B%E5%86%8C-CN-A03.PDF",
+        "section": "Motor selection and §5.4 connector drawings"
+      },
+      "pins": {},
+      "notes": "V3 battery-free encoder. Confirm connector direction and mounting clearance."
+    },
+    {
+      "orderNumber": "MS1H4-75B30CB-V334R",
+      "brand": "INO",
+      "category": "servo-motor",
+      "name": "MS1-R absolute encoder servomotor",
+      "exact": true,
+      "dimensionsMm": null,
+      "verified2d": null,
+      "source": {
+        "url": "https://portal-file.inovance.com/owfile/ProdDoc/SC/PS00019892_PDF_CN/A03/MS1-R%E7%B3%BB%E5%88%97%E5%85%8D%E7%94%B5%E6%B1%A0%E7%BC%96%E7%A0%81%E5%99%A8%E4%BC%BA%E6%9C%8D%E7%94%B5%E6%9C%BA%E9%80%89%E5%9E%8B%E6%89%8B%E5%86%8C-CN-A03.PDF",
+        "section": "Motor selection and §5.4 connector drawings"
+      },
+      "pins": {},
+      "notes": "V3 battery-free encoder. Confirm connector direction and mounting clearance."
+    },
+    {
+      "orderNumber": "MS1H3-18C15CD-V334R",
+      "brand": "INO",
+      "category": "servo-motor",
+      "name": "MS1-R absolute encoder servomotor",
+      "exact": true,
+      "dimensionsMm": null,
+      "verified2d": null,
+      "source": {
+        "url": "https://portal-file.inovance.com/owfile/ProdDoc/SC/PS00019892_PDF_CN/A03/MS1-R%E7%B3%BB%E5%88%97%E5%85%8D%E7%94%B5%E6%B1%A0%E7%BC%96%E7%A0%81%E5%99%A8%E4%BC%BA%E6%9C%8D%E7%94%B5%E6%9C%BA%E9%80%89%E5%9E%8B%E6%89%8B%E5%86%8C-CN-A03.PDF",
+        "section": "Motor selection and §5.4 connector drawings"
+      },
+      "pins": {},
+      "notes": "V3 battery-free encoder. Confirm connector direction and mounting clearance."
+    },
+    {
+      "orderNumber": "S6-L-B107",
+      "brand": "INO",
+      "category": "harness",
+      "name": "S6-L-B107 harness family",
+      "exact": false,
+      "dimensionsMm": null,
+      "verified2d": null,
+      "source": {
+        "url": "https://portal-file.inovance.com/owfile/ProdDoc/SC/PS00019892_PDF_CN/A03/MS1-R%E7%B3%BB%E5%88%97%E5%85%8D%E7%94%B5%E6%B1%A0%E7%BC%96%E7%A0%81%E5%99%A8%E4%BC%BA%E6%9C%8D%E7%94%B5%E6%9C%BA%E9%80%89%E5%9E%8B%E6%89%8B%E5%86%8C-CN-A03.PDF",
+        "section": "Table 5-1"
+      },
+      "pins": {},
+      "notes": "Front-exit power and brake in one cable. Brake polarity is undefined here.",
+      "wireMap": {
+        "1": "PE",
+        "2": "W",
+        "3": "V",
+        "4": "U",
+        "5": "brake",
+        "6": "brake"
+      }
+    },
+    {
+      "orderNumber": "S6-L-B111",
+      "brand": "INO",
+      "category": "harness",
+      "name": "S6-L-B111 harness family",
+      "exact": false,
+      "dimensionsMm": null,
+      "verified2d": null,
+      "source": {
+        "url": "https://portal-file.inovance.com/owfile/ProdDoc/SC/PS00019892_PDF_CN/A03/MS1-R%E7%B3%BB%E5%88%97%E5%85%8D%E7%94%B5%E6%B1%A0%E7%BC%96%E7%A0%81%E5%99%A8%E4%BC%BA%E6%9C%8D%E7%94%B5%E6%9C%BA%E9%80%89%E5%9E%8B%E6%89%8B%E5%86%8C-CN-A03.PDF",
+        "section": "Table 5-2"
+      },
+      "pins": {},
+      "notes": "Power and brake in one cable. Confirm connector orientation and brake labeling.",
+      "wireMap": {
+        "B": "U",
+        "I": "V",
+        "F": "W",
+        "G": "PE",
+        "C": "brake",
+        "E": "brake"
+      }
+    },
+    {
+      "orderNumber": "S6-L-P124",
+      "brand": "INO",
+      "category": "harness",
+      "name": "S6-L-P124 harness family",
+      "exact": false,
+      "dimensionsMm": null,
+      "verified2d": null,
+      "source": {
+        "url": "https://portal-file.inovance.com/owfile/ProdDoc/SC/PS00019892_PDF_CN/A03/MS1-R%E7%B3%BB%E5%88%97%E5%85%8D%E7%94%B5%E6%B1%A0%E7%BC%96%E7%A0%81%E5%99%A8%E4%BC%BA%E6%9C%8D%E7%94%B5%E6%9C%BA%E9%80%89%E5%9E%8B%E6%89%8B%E5%86%8C-CN-A03.PDF",
+        "section": "Tables 5-5 and 5-6"
+      },
+      "pins": {},
+      "notes": "Signals are +5 V, GND, PS+, PS− and shield. CN2 3/4 are reserved; no battery on V3.",
+      "wireMap": {
+        "CN2:1": "5",
+        "CN2:2": "6",
+        "CN2:5": "1",
+        "CN2:6": "2",
+        "shell": "7"
+      }
+    },
+    {
+      "orderNumber": "S6-L-P121",
+      "brand": "INO",
+      "category": "harness",
+      "name": "S6-L-P121 harness family",
+      "exact": false,
+      "dimensionsMm": null,
+      "verified2d": null,
+      "source": {
+        "url": "https://portal-file.inovance.com/owfile/ProdDoc/SC/PS00019892_PDF_CN/A03/MS1-R%E7%B3%BB%E5%88%97%E5%85%8D%E7%94%B5%E6%B1%A0%E7%BC%96%E7%A0%81%E5%99%A8%E4%BC%BA%E6%9C%8D%E7%94%B5%E6%9C%BA%E9%80%89%E5%9E%8B%E6%89%8B%E5%86%8C-CN-A03.PDF",
+        "section": "Tables 5-5 and 5-7"
+      },
+      "pins": {},
+      "notes": "Signals are +5 V, GND, PS+, PS− and shield. CN2 3/4 are reserved; no battery on V3.",
+      "wireMap": {
+        "CN2:1": "G",
+        "CN2:2": "H",
+        "CN2:5": "A",
+        "CN2:6": "B",
+        "shell": "J"
+      }
+    },
+    {
+      "orderNumber": "ES680-P10",
+      "brand": "INO",
+      "category": "harness",
+      "name": "ES680-P10 encoder harness family",
+      "exact": false,
+      "dimensionsMm": null,
+      "verified2d": null,
+      "source": {
+        "url": "../references/05-eplan-api-playbook.md",
+        "section": "Native cable bundle reference and named signal wiring"
+      },
+      "pins": {},
+      "notes": "Documented signal mapping only. Verify the ordered harness variant, double-termination details and physical continuity.",
+      "wireMap": {
+        "1": "10",
+        "2": "7",
+        "5": "4",
+        "7": "16",
+        "8": "9",
+        "9": "14",
+        "shell": "15"
+      }
+    },
+    {
+      "orderNumber": "8617500",
+      "brand": "RIT",
+      "category": "cabinet-accessory",
+      "name": "VX internal baying bracket for VX and VX IT",
+      "exact": true,
+      "dimensionsMm": null,
+      "verified2d": null,
+      "source": {
+        "url": "https://www.rittal.com/com-en/products/PG20231215ZUB101/PG20240320ZUB103/PRO70041?variantId=8617500",
+        "section": "VX 8617500 exact article and enclosure compatibility"
+      },
+      "pins": {},
+      "notes": "The manufacturer's pack contains six pieces for one baying joint. Check the specific enclosure arrangement."
+    }
+  ]
+}

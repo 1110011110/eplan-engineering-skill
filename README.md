@@ -48,15 +48,24 @@ python scripts/inspect_intake.py --workbook intake.xlsx --output intake-report.j
 ~~~powershell
 python scripts/partscheck_match.py --model 6GK5008-0BA10-1AB2 --brand SIE --region global --check-2d
 python scripts/partscheck_match.py --workbook intake.xlsx --output parts-plan.json --region cn --batch-partscheck --check-2d
+python scripts/partscheck_match.py --model NDR-120-24 --brand MW --check-2d --concurrency 6 --cache-file ../part-metadata.local.json --cache-ttl-hours 24
+python scripts/query_catalog.py --brand INO --category harness
+python scripts/compile_intake_to_spec.py --workbook intake.xlsx --output project-spec.json
+.\runtime\local-bin\EplanApiLauncher.exe create-seed approved-master.zw1 working --keep-pages '=DEMO+c01/1'
+.\runtime\local-bin\EplanApiLauncher.exe generate-pages working/approved-master.elk project-spec.json generation.json --macro-cache ../macro-offsets.local.json
+.\runtime\local-bin\EplanApiLauncher.exe verify-all working/approved-master.elk verification
+.\runtime\local-bin\EplanApiLauncher.exe verify-panel-form working/approved-master.elk panel-form.json
 .\runtime\local-bin\EplanApiLauncher.exe audit project.elk native-audit.json
 .\runtime\local-bin\EplanApiLauncher.exe probe-panel project.elk panel.json
 .\runtime\local-bin\EplanApiLauncher.exe export-pdf project.elk export.pdf
-python scripts/qa_pdf_visual.py export.pdf --output visual.json
+python scripts/qa_pdf_visual.py export.pdf --workers auto --output visual.json
 python scripts/inspect_release.py --release-dir release --manifest release/manifest.json --archive release.zip
 python scripts/privacy_audit.py --root .
 ~~~
 
 静态发布清单为 UTF-8 JSON，每个 `files` 项包含发布目录内的相对 `path`、整数 `bytes` 和 64 位十六进制 `sha256`。ZIP 应包含同名清单及其登记文件。发布核验还汇总 `logs/` 下提供的 JSON 质检记录和 XML 快照。脚本退出码 `0` 表示请求的检查通过，非 `0` 时查看控制台或 JSON 报告。
+
+将示例中的母版路径、保留页和生成目标改为真实工程中的值。R01 编译保留待补项。建立工作副本后，用实物针脚和已批准样页补足规格中的路由、布局及符号。局部生成用 `--pages` 或 `--cabinet`，原生 PDF 可用 `export-pdf --pages` 局部导出。生成默认先归档，`--no-backup` 适用于已有明确回退基线的副本。性能参数与报告验收见相应指南。[工程规格示例](templates/project-spec.example.json) · [目录数据](catalog/verified-parts.json) · [原生工作流](references/04-native-workflow-and-qa.md)
 
 ## 自定义
 

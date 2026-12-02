@@ -12,6 +12,12 @@
     }
   },
   "symbolLibraries": ["IEC_symbol", "SPECIAL"],
+  "generation": {
+    "projectName": "Example automation project",
+    "pages": {
+      "panel:c01": {"page": "=DEMO+c01/800", "replaceExisting": false}
+    }
+  },
   "masterData": {
     "custom2dMacroSubdir": "Custom2D",
     "embeddedPanelForm": "F18_Panel_4Column_Custom.f18",

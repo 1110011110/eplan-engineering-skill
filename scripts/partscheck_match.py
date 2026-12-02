@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from http.client import HTTPException
 import json
@@ -25,10 +26,10 @@ from urllib.request import HTTPSHandler, HTTPRedirectHandler, Request, build_ope
 from zipfile import BadZipFile
 
 if __package__:
-    from ._common import DEFAULT_PORTAL_REGION, configure_stdio, load_config
+    from ._common import DEFAULT_PORTAL_REGION, SKILL_ROOT, configure_stdio, load_config
     from .inspect_intake import GENERIC_CABLE, cell_text, read_aliases, require_openpyxl, sha256
 else:
-    from _common import DEFAULT_PORTAL_REGION, configure_stdio, load_config
+    from _common import DEFAULT_PORTAL_REGION, SKILL_ROOT, configure_stdio, load_config
     from inspect_intake import GENERIC_CABLE, cell_text, read_aliases, require_openpyxl, sha256
 
 
@@ -71,6 +72,9 @@ def parse_args(argv=None):
     parser.add_argument("--sheet", choices=SHEETS, action="append", help="Limit workbook input to these sheets.")
     parser.add_argument("--batch-partscheck", action="store_true", help="Query in groups of 50 with GET fallback.")
     parser.add_argument("--check-2d", action="store_true", help="Check catalog 2D applicability for exact candidates.")
+    parser.add_argument("--concurrency", type=int, default=6, help="Concurrent 2D requests, 1 to 16 (default 6).")
+    parser.add_argument("--cache-file", type=Path, help="Optional local 2D metadata cache outside this repository.")
+    parser.add_argument("--cache-ttl-hours", type=float, default=24, help="Lifetime of cached 2D results (default 24 h).")
     parser.add_argument("--config", type=Path, help="Use this JSON file instead of discovering a local configuration.")
     parser.add_argument("--ca-bundle", type=Path, help="Add trusted PEM certificates for HTTPS without replacing system roots.")
     parser.add_argument("--timeout", type=float, default=25.0, help="HTTP request timeout, in seconds.")
@@ -81,6 +85,12 @@ def parse_args(argv=None):
         parser.error("--brand is only available with --model")
     if args.timeout <= 0 or not math.isfinite(args.timeout):
         parser.error("--timeout must be a finite positive number")
+    if not 1 <= args.concurrency <= 16:
+        parser.error("--concurrency must be between 1 and 16")
+    if not math.isfinite(args.cache_ttl_hours) or args.cache_ttl_hours < 0:
+        parser.error("--cache-ttl-hours must be finite and nonnegative")
+    if args.cache_file and not args.check_2d:
+        parser.error("--cache-file requires --check-2d")
     return args
 
 
@@ -466,7 +476,46 @@ def apply_match(item, result, brands, metadata=None):
                      "eligibleForProject": item["sourceKind"] == "formal" and bool(chosen["manufacturerCode"])})
 
 
-def match_items(items, catalog, brands, *, use_batch=False, check_2d=False):
+class MetadataCache:
+    def __init__(self, path, region, hours, *, clock=time.time):
+        self.path, self.region, self.ttl, self.clock = path, region, hours * 3600, clock
+        self.entries = {}
+        if path and path.is_file():
+            try:
+                data = json.loads(path.read_text(encoding="utf-8-sig"))
+                if data["schemaVersion"] == 1 and isinstance(data["entries"], dict):
+                    self.entries = data["entries"]
+            except (ValueError, TypeError, KeyError):
+                # A stale or damaged optional cache is equivalent to a cache miss.
+                pass
+
+    def get(self, part_id):
+        row = self.entries.get(f"{self.region}:{part_id}", {})
+        if isinstance(row, dict):
+            value, timestamp = row.get("metadata"), row.get("timestamp")
+            if (type(timestamp) in (int, float) and 0 <= self.clock() - timestamp < self.ttl
+                    and isinstance(value, dict) and self.reusable(value)):
+                return value
+        return None
+
+    @staticmethod
+    def reusable(value):
+        status, available = value.get("status"), value.get("has2d")
+        return (status == "available" and available is True) or (status == "not_listed" and available is False)
+
+    def remember(self, values):
+        if not self.path:
+            return
+        good = {f"{self.region}:{part_id}": {"timestamp": self.clock(), "metadata": value}
+                for part_id, value in values.items() if self.reusable(value)}
+        if good:
+            # Re-read before replacing to preserve entries written by other completed processes.
+            self.entries = MetadataCache(self.path, self.region, self.ttl / 3600).entries | good
+            write_report(self.path, json.dumps({"schemaVersion": 1, "entries": self.entries},
+                                               ensure_ascii=False, sort_keys=True) + "\n")
+
+
+def match_items(items, catalog, brands, *, use_batch=False, check_2d=False, concurrency=6, cache=None):
     valid = []
     for item in items:
         issue = validate_model(item)
@@ -477,15 +526,21 @@ def match_items(items, catalog, brands, *, use_batch=False, check_2d=False):
             valid.append(item)
     models = list(dict.fromkeys(item["requestedModel"] for item in valid))
     matches = catalog.match_batch(models) if use_batch else {model: catalog.match_single(model) for model in models}
-    metadata = {}
-
-    def cached_2d(part_id):
-        if part_id not in metadata:
-            metadata[part_id] = catalog.inspect_2d(part_id)
-        return metadata[part_id]
+    ids = list(dict.fromkeys(candidate["portalId"] for model in models
+                            for candidate in matches[model].get("candidates", ()))) if check_2d else []
+    metadata = {part_id: cache.get(part_id) if cache else None for part_id in ids}
+    missing = [part_id for part_id, value in metadata.items() if value is None]
+    if len(missing) > 1 and concurrency > 1:
+        with ThreadPoolExecutor(max_workers=min(concurrency, len(missing))) as pool:
+            fetched = dict(zip(missing, pool.map(catalog.inspect_2d, missing)))
+    else:
+        fetched = {part_id: catalog.inspect_2d(part_id) for part_id in missing}
+    metadata.update(fetched)
+    if cache:
+        cache.remember(fetched)
 
     for item in valid:
-        apply_match(item, matches[item["requestedModel"]], brands, cached_2d if check_2d else None)
+        apply_match(item, matches[item["requestedModel"]], brands, metadata.__getitem__ if check_2d else None)
     return len(models), metadata
 
 
@@ -510,6 +565,10 @@ def main(argv=None):
     inputs = (args.workbook, config.path, ca_bundle)
     if args.output and any(args.output.resolve() == path.resolve() for path in inputs if path):
         raise ValueError("Output must differ from all input file paths.")
+    cache_path = args.cache_file.resolve() if args.cache_file else None
+    if cache_path and (cache_path.is_relative_to(SKILL_ROOT) or
+                       any(cache_path == path.resolve() for path in (*inputs, args.output) if path)):
+        raise ValueError("The cache must be outside the skill repository and distinct from inputs and output.")
     excluded, warnings, source_details = [], [], {}
     if args.workbook:
         before = sha256(args.workbook)
@@ -522,7 +581,9 @@ def main(argv=None):
                   "sourceKind": "direct_query"} for model in args.model]
     catalog = Catalog(region, args.timeout, ca_bundle=ca_bundle)
     queried_models, metadata = match_items(items, catalog, brands,
-                                           use_batch=args.batch_partscheck, check_2d=args.check_2d)
+                                           use_batch=args.batch_partscheck, check_2d=args.check_2d,
+                                           concurrency=args.concurrency,
+                                           cache=MetadataCache(cache_path, region, args.cache_ttl_hours) if cache_path else None)
     if args.workbook and before != sha256(args.workbook):
         raise ValueError("The workbook changed while matching. Use a stable copy.")
     statuses = Counter(item["matchStatus"] for item in items)

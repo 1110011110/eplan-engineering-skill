@@ -59,15 +59,15 @@ public class ProductionMergeWorker {
   try {
    var plan=XDocument.Load(Path.Combine(folder,"native-plan.xml")).Root;
    string operation=(string)plan.Attribute("operation");
-   if(operation!="configuration"&&operation!="snapshot"&&operation!="stage"&&operation!="pathmap"&&operation!="apply"&&operation!="recover"&&operation!="backupActionTest"&&operation!="backup-clone"&&operation!="upgrade-scratch")
+   if(operation!="configuration"&&operation!="snapshot"&&operation!="stage"&&operation!="snapshot-and-stage"&&operation!="pathmap"&&operation!="apply"&&operation!="recover"&&operation!="backupActionTest"&&operation!="backup-clone"&&operation!="upgrade-scratch")
     throw new InvalidOperationException("Unsupported native operation");
    string database=operation=="configuration"?null:Path.GetFullPath((string)plan.Attribute("database"));
    report.SetAttributeValue("operation",operation);
    if(database!=null)report.Add(new XElement("database",database));
-   if(operation=="stage") {if(File.Exists(database)||Directory.Exists(Path.ChangeExtension(database,"adb")))throw new InvalidOperationException("Staging target must be new");
-    string prefix=folder.TrimEnd(Path.DirectorySeparatorChar)+Path.DirectorySeparatorChar;if(!database.StartsWith(prefix,StringComparison.OrdinalIgnoreCase))throw new InvalidOperationException("Staging database must stay in job folder");
-    foreach(var file in plan.Elements("file"))if(HashFile((string)file.Attribute("path"))!=(string)file.Attribute("sha256"))throw new InvalidDataException("Stage XML checksum mismatch");
-   } else if(database!=null&&!File.Exists(database))throw new FileNotFoundException("Explicit target database missing");
+   string stageDatabase = operation == "snapshot-and-stage" ? GetIsolatedStagePath(folder) : database;
+   if(operation=="stage" || operation=="snapshot-and-stage")
+    ValidateStage(folder,stageDatabase,plan);
+   if(operation!="stage"&&database!=null&&!File.Exists(database))throw new FileNotFoundException("Explicit target database missing");
    stage="initializeElectricP8";app=new EplApplication();app.EplanBinFolder=bin;app.QuietMode=EplApplication.QuietModes.ShowNoDialogs;app.Init("Basic",false,false);initialized=true;
    string selected=MDPartsManagement.SelectedPartsDatabaseAsString;report.Add(new XElement("selectedDatabaseAtStart",selected));
    var paths=new XElement("pathMap");foreach(string variable in new string[]{"MD_MACROS","MD_IMG","MD_DOCUMENTS","MD_PARTS"})paths.Add(new XElement("path",new XAttribute("variable",variable),new XAttribute("value",Eplan.EplApi.Base.PathMap.SubstitutePath("$("+variable+")"))));report.Add(paths);
@@ -94,12 +94,30 @@ public class ProductionMergeWorker {
    if((operation=="stage"||operation=="apply"||operation=="recover")&&(db.IsReadOnly||!db.IsSchemeUpToDate))
     throw new InvalidOperationException("The explicit target database must be writable and have the current 2027 schema");
    if(operation=="stage") {
-    stage="stageVerifiedXml";string mapping=ValidateMapping();report.Add(new XElement("fieldMapping",mapping));
-    foreach(var file in plan.Elements("file"))db.ImportParts((string)file.Attribute("path"),"XPamImportXml",MDPartsDatabase.ImportMode.AppendNewRecords,false,MDPartsDatabase.ImportIdentifier.PartNumber,mapping);
+    stage="stageVerifiedXml";ImportStage(db, plan, report);
    }
    databaseState.SetAttributeValue("parts",db.Parts.Length);
    stage="exportAllEntityTypes";string export=Path.Combine(folder,operation=="recover"?"recover-entry-all-items.xml":"all-items.xml");db.ExportPartsDatabaseItems(export,MDPartsDatabase.DataFormat.XML,true,true,true,true,true,true);
    stage="canonicalSnapshot";var snapshot=Snapshot(export,database);new XDocument(snapshot).Save(Path.Combine(folder,operation=="recover"?"recover-entry-snapshot.xml":"snapshot.xml"));report.SetAttributeValue("entities",snapshot.Elements("entity").Count());
+   if(operation=="snapshot-and-stage") {
+    // The target handle is used exclusively for export and is closed before any import.
+    db.Close();db=null;
+    stage="createIsolatedCandidate";
+    Directory.CreateDirectory(Path.GetDirectoryName(stageDatabase));
+    ValidateStage(folder, stageDatabase, plan);
+    manager.CreateDatabase(stageDatabase);
+    db=manager.OpenDatabase(stageDatabase);
+    if(db.IsReadOnly||!db.IsSchemeUpToDate)
+     throw new InvalidOperationException("The isolated candidate must be writable and current");
+    stage="stageVerifiedXml";ImportStage(db, plan, report);
+    stage="exportStagedCandidate";
+    string stagedExport=Path.Combine(folder,"staged-all-items.xml");
+    db.ExportPartsDatabaseItems(stagedExport,MDPartsDatabase.DataFormat.XML,true,true,true,true,true,true);
+    var stagedSnapshot=Snapshot(stagedExport,stageDatabase);
+    new XDocument(stagedSnapshot).Save(Path.Combine(folder,"staged-snapshot.xml"));
+    report.Add(new XElement("stagedDatabase", new XAttribute("path", stageDatabase),
+     new XAttribute("entities", stagedSnapshot.Elements("entity").Count())));
+   }
    if(operation=="apply"||operation=="recover") {
     stage="mergeOrRecover";db=(MDPartsDatabase)System.Reflection.Assembly.LoadFrom(Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"MergeOperations.dll")).GetType("MergeOperations").GetMethod("Run").Invoke(null,new object[]{manager,db,folder,database,plan,snapshot,report});
    }
@@ -115,6 +133,38 @@ public class ProductionMergeWorker {
    if(initialized)try{app.Exit();report.SetAttributeValue("ownHostExited",true);}catch(Exception e){report.Add(new XElement("exitError",e.GetType().FullName));report.SetAttributeValue("success",false);}
    if((string)report.Attribute("operation")=="apply"&&(string)report.Attribute("success")=="false"&&!File.Exists(Path.Combine(folder,"journal.xml")))report.SetAttributeValue("rollbackConfirmed",true);
    report.SetAttributeValue("finished",DateTimeOffset.Now);new XDocument(report).Save(Path.Combine(folder,"native-result.xml"));
+  }
+ }
+
+ static string GetIsolatedStagePath(string folder) {
+  string candidate = Path.Combine(folder, "candidate");
+  if (Directory.Exists(candidate) || File.Exists(candidate))
+   throw new InvalidOperationException("The candidate directory must be new");
+  return Path.Combine(candidate, "Candidate.alk");
+ }
+
+ static void ValidateStage(string folder, string database, XElement plan) {
+  if(File.Exists(database)||Directory.Exists(Path.ChangeExtension(database,"adb")))
+   throw new InvalidOperationException("Staging target must be new");
+  string prefix=folder.TrimEnd(Path.DirectorySeparatorChar)+Path.DirectorySeparatorChar;
+  if(!database.StartsWith(prefix,StringComparison.OrdinalIgnoreCase))
+   throw new InvalidOperationException("Staging database must stay in job folder");
+  var stageParent=new DirectoryInfo(Path.GetDirectoryName(database));
+  for(var dir=stageParent;dir!=null;dir=dir.Parent)
+   if(dir.Exists&&(dir.Attributes&FileAttributes.ReparsePoint)!=0)
+    throw new InvalidOperationException("Staging must use physical directories");
+  foreach(var file in plan.Elements("file"))
+   if(HashFile((string)file.Attribute("path"))!=(string)file.Attribute("sha256"))
+    throw new InvalidDataException("Stage XML checksum mismatch");
+ }
+
+ static void ImportStage(MDPartsDatabase db, XElement plan, XElement report) {
+  string mapping=ValidateMapping();report.Add(new XElement("fieldMapping",mapping));
+  foreach(var file in plan.Elements("file")) {
+   string path=(string)file.Attribute("path");
+   if (HashFile(path)!=(string)file.Attribute("sha256"))
+    throw new InvalidDataException("Stage XML checksum mismatch");
+   db.ImportParts(path,"XPamImportXml",MDPartsDatabase.ImportMode.AppendNewRecords,false,MDPartsDatabase.ImportIdentifier.PartNumber,mapping);
   }
  }
 

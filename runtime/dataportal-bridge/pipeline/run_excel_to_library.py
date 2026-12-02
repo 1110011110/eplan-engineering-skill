@@ -23,73 +23,15 @@ import inspect_intake
 import merge_into_existing as merge
 
 
-PROCESS_LIST = r"""
-$ErrorActionPreference = 'Stop'
-[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
-$processes = @(Get-Process EPLAN -ErrorAction SilentlyContinue |
-    Where-Object { $_.Path -and $_.Path -match '[\\/]EPLAN[\\/]Platform[\\/]2027(?:\.[0-9]+)*[\\/]Bin[\\/]Eplan\.exe$' } |
-    Select-Object Id)
-ConvertTo-Json -InputObject $processes -Compress
-"""
-
-PIPE_EXCHANGE = r"""
-$ErrorActionPreference = 'Stop'
-$encoding = [Text.UTF8Encoding]::new($false, $true)
-[Console]::InputEncoding = $encoding
-[Console]::OutputEncoding = $encoding
-$pipeName = 'EplanEngineering.DataPortal.2027.' + [int]([Console]::In.ReadLine())
-$request = [Console]::In.ReadToEnd()
-$pipe = [IO.Pipes.NamedPipeClientStream]::new('.', $pipeName, [IO.Pipes.PipeDirection]::InOut, [IO.Pipes.PipeOptions]::Asynchronous)
-try {
-    $pipe.Connect(3000)
-    $writer = [IO.StreamWriter]::new($pipe, $encoding, 4096, $true)
-    $reader = [IO.StreamReader]::new($pipe, $encoding, $false, 4096, $true)
-    try {
-        $writer.WriteLine($request)
-        $writer.Flush()
-        $reply = $reader.ReadLine()
-        if ([string]::IsNullOrEmpty($reply)) { exit 5 }
-        [Console]::WriteLine($reply)
-    } finally {
-        $writer.Dispose()
-        $reader.Dispose()
-    }
-} finally {
-    $pipe.Dispose()
-}
-"""
-
-
-def powershell(script, *, stdin=None, timeout=10):
-    powershell_path = Path(os.environ['SystemRoot']) / 'System32/WindowsPowerShell/v1.0/powershell.exe'
-    return subprocess.run(
-        [str(powershell_path), '-NoProfile', '-NonInteractive', '-Command', script],
-        input=stdin or '',
-        capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=timeout,
-        creationflags=subprocess.CREATE_NO_WINDOW,
-    )
-
-
-def pipe_exchange(pid, request, timeout=None):
-    payload = json.dumps(request, ensure_ascii=True, separators=(',', ':'))
-    response = powershell(PIPE_EXCHANGE, stdin=f'{int(pid)}\n{payload}', timeout=timeout)
-    if response.returncode:
-        raise RuntimeError(f'EPLAN 2027 bridge request failed (PID {pid}, exit {response.returncode})')
-    result = json.loads(response.stdout)
-    merge.require(isinstance(result, dict), 'Unexpected response from EPLAN 2027 bridge')
-    return result
+from win32_pipe import eplan_processes, exchange as pipe_exchange
 
 
 def discover_bridge():
-    discovery = powershell(PROCESS_LIST)
-    merge.require(discovery.returncode == 0, 'Cannot identify installed EPLAN 2027 process')
-    candidates = json.loads(discovery.stdout)
     available = []
-    for process in candidates:
-        pid = process['Id']
+    for pid in eplan_processes():
         try:
-            status = pipe_exchange(pid, {'operation': 'status'}, timeout=12)
-        except (RuntimeError, subprocess.TimeoutExpired, ValueError):
+            status = pipe_exchange(pid, {'operation': 'status'}, timeout=4)
+        except (OSError, RuntimeError, ValueError):
             continue
         if status.get('success') is True and status.get('pid') == pid and status.get('bridgeVersion'):
             available.append(status)
@@ -179,6 +121,35 @@ def download(pid, parts, result, report_path):
         merge.save_json(report_path, result)
 
 
+def unchanged_managed(match_path, database, managed_root, output, config, launcher):
+    if not (managed_root / 'state.json').is_file():
+        return {}
+    plan = merge.read_json(match_path)
+    selected = merge.selected_sources(plan, confirm_online=False)
+    merge.configure_native(config, launcher)
+    with merge.managed_lock(managed_root):
+        if (managed_root / 'pending.json').exists():
+            return {}  # Reconciliation must handle pending state through the existing recovery path.
+        state = merge.load_state(managed_root, database)
+        if not state['entities']:
+            return {}
+        baseline = merge.native_job(output / 'before-download', 'snapshot', database)
+        merge.preflight_managed_dependencies(baseline, state)
+        return merge.verified_managed_skips(selected, state, baseline,
+                                            merge.native_path_map(output / 'before-download'))
+
+
+def plan_without_skipped(match_path, remaining, output):
+    plan = merge.read_json(match_path)
+    plan['items'] = [item for item in plan['items'] if item['portalId'] in remaining]
+    summary = plan['summary']
+    summary.update(rows=len(plan['items']), queriedModels=len({item['requestedModel'] for item in plan['items']}),
+                   byStatus={'matched': len(plan['items'])}, eligibleUniquePortalIds=sorted(remaining))
+    filtered = output / 'download-parts-plan.json'
+    merge.save_json(filtered, plan)
+    return filtered
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     action = parser.add_mutually_exclusive_group(required=True)
@@ -190,6 +161,8 @@ def main(argv=None):
     parser.add_argument('--config', type=Path)
     parser.add_argument('--ca-bundle', type=Path)
     parser.add_argument('--output', type=Path)
+    parser.add_argument('--skip-unchanged-managed', action='store_true',
+                        help='Skip a download only after verifying the exact revision and the managed local baseline.')
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--plan-only', action='store_true', help='Download and prepare a merge plan (default).')
     mode.add_argument('--apply', action='store_true', help='Apply the verified plan to the selected library.')
@@ -213,7 +186,8 @@ def main(argv=None):
     output.mkdir(parents=True, exist_ok=False)
     report_path = output / 'pipeline-result.json'
     result = {'schemaVersion': 1, 'startedAt': merge.now(), 'workbook': str(workbook), 'database': str(database),
-              'planOnly': plan_only, 'jobs': [], 'downloadResults': [], 'success': False, 'finished': False}
+              'planOnly': plan_only, 'jobs': [], 'downloadResults': [], 'skippedBeforeDownload': 0,
+              'success': False, 'finished': False}
     try:
         result['stage'] = 'excel_preflight'
         original_hash = check_intake(workbook, output)
@@ -221,9 +195,21 @@ def main(argv=None):
         merge.save_json(report_path, result)
         match_path, parts = match(workbook, output, original_hash, batch_partscheck=True,
                                   config=config.path, ca_bundle=args.ca_bundle)
+        result['uniquePortalParts'] = len(parts)
+        skipped = {}
+        if args.skip_unchanged_managed:
+            result['stage'] = 'verify_managed_baselines'
+            skipped = unchanged_managed(match_path, database, managed_root, output, config, launcher)
+            if skipped:
+                result.update(skippedBeforeDownload=len(skipped), skippedBeforeDownloadParts=sorted(skipped))
+                parts = {portal_id: number for portal_id, number in parts.items() if number not in skipped}
+                if not parts:
+                    merge.require(merge.sha(workbook) == original_hash, 'The workbook changed after matching')
+                    result.update(success=True, stage='managed_unchanged', databaseModified=False)
+                    return 0
+                match_path = plan_without_skipped(match_path, parts, output)
         status = discover_bridge()
-        result.update(stage='downloading', bridgePid=status['pid'], bridgeVersion=status['bridgeVersion'],
-                      uniquePortalParts=len(parts))
+        result.update(stage='downloading', bridgePid=status['pid'], bridgeVersion=status['bridgeVersion'])
         download(status['pid'], parts, result, report_path)
         merge.require(merge.sha(workbook) == original_hash, 'The workbook changed after matching')
         result['stage'] = 'reconciling'
@@ -240,7 +226,8 @@ def main(argv=None):
         if args.apply:
             arguments.append('--apply')
         code = merge.main(arguments, require_selected_database=args.apply,
-                          allow_construction=True, batch_partscheck=True, bulk_inserts=True)
+                          allow_construction=True, batch_partscheck=True, bulk_inserts=True,
+                          skipped_before_download=skipped)
         result['merge'] = merge.read_json(merge_output / 'merge-result.json')
         merge.require(code == 0 and result['merge']['success'] is True, 'Library reconciliation stopped; see the merge report')
         result.update(success=True, stage='planned' if plan_only else 'complete')

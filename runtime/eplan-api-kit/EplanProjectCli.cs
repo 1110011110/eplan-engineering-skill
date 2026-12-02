@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Collections.Specialized;
 using System.Globalization;
 using System.IO;
 using System.Linq;
@@ -9,35 +10,53 @@ using Eplan.EplApi.Base;
 using Eplan.EplApi.DataModel;
 using Eplan.EplApi.DataModel.EObjects;
 using Eplan.EplApi.DataModel.MasterData;
+using Eplan.EplApi.HEServices;
 using Eplan.EplApi.System;
 
 namespace EplanEngineering.Runtime
 {
-    public static class EplanProjectCli
+    public static partial class EplanProjectCli
     {
         public static int Run(string platformBin, string variantBin, string[] arguments)
         {
-            if (arguments.Length < 3 || arguments.Length > 5)
-                throw new ArgumentException("Supply a command, a project .elk, and an output path. Run the launcher with --help.");
+            if (arguments.Length < 3)
+                throw new ArgumentException("Supply a command, input and output. Run the launcher with --help.");
             string command = arguments[0];
-            if (command != "inspect" && command != "audit" && command != "probe-panel" && command != "export-pdf")
+            if (!new[] { "inspect", "audit", "probe-panel", "export-pdf", "verify-all", "create-seed",
+                "verify-panel-form", "generate-pages" }.Contains(command))
                 throw new ArgumentException("Unknown command: " + command);
-            if (arguments.Length != 3 && (command != "export-pdf" || arguments.Length != 5 ||
-                arguments[3] != "--scheme" || String.IsNullOrWhiteSpace(arguments[4])))
-                throw new ArgumentException("Only export-pdf accepts --scheme NAME after the output path.");
+            if (command == "generate-pages" && arguments.Length < 4)
+                throw new ArgumentException("generate-pages requires a working project, specification and report path.");
+            string[] permitted;
+            switch (command)
+            {
+                case "export-pdf": permitted = new[] { "--scheme", "--pages" }; break;
+                case "verify-all": permitted = new[] { "--tasks", "--scheme" }; break;
+                case "create-seed": permitted = new[] { "--keep-pages", "--forms" }; break;
+                case "generate-pages": permitted = new[] { "--pages", "--cabinet", "--no-backup", "--macro-cache" }; break;
+                default: permitted = new string[0]; break;
+            }
+            var options = ParseOptions(arguments, command == "generate-pages" ? 4 : 3, permitted);
 
             string input = Path.GetFullPath(arguments[1]);
-            string output = Path.GetFullPath(arguments[2]);
-            if (!String.Equals(Path.GetExtension(input), ".elk", StringComparison.OrdinalIgnoreCase) || !File.Exists(input))
+            string output = Path.GetFullPath(arguments[command == "generate-pages" ? 3 : 2]);
+            bool archive = command == "create-seed" && String.Equals(Path.GetExtension(input), ".zw1", StringComparison.OrdinalIgnoreCase);
+            if ((!archive && !String.Equals(Path.GetExtension(input), ".elk", StringComparison.OrdinalIgnoreCase)) || !File.Exists(input))
                 throw new FileNotFoundException("A readable EPLAN .elk project is required.", input);
             string database = Path.ChangeExtension(input, ".edb");
-            if (!Directory.Exists(database))
+            if (!archive && !Directory.Exists(database))
                 throw new DirectoryNotFoundException("The companion EPLAN .edb project directory is missing.");
             string suffix = command == "export-pdf" ? ".pdf" : ".json";
-            if (!String.Equals(Path.GetExtension(output), suffix, StringComparison.OrdinalIgnoreCase) ||
+            bool directoryOutput = command == "verify-all" || command == "create-seed";
+            if ((!directoryOutput && !String.Equals(Path.GetExtension(output), suffix, StringComparison.OrdinalIgnoreCase)) ||
+                output.Equals(database, StringComparison.OrdinalIgnoreCase) ||
                 output.StartsWith(database + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
                 throw new ArgumentException("Supply an output " + suffix + " path outside the project database.");
-            EnsureOutputOutsideDatabase(output);
+            EnsureOutputOutsideDatabase(directoryOutput ? Path.Combine(output, "output.json") : output);
+            if (command == "create-seed")
+                CheckSeedDestination(input, output);
+            if (command == "generate-pages")
+                AuthorizeWorkingCopy(input, new JavaScriptSerializer());
 
             var application = new EplApplication { EplanBinFolder = variantBin, QuietMode = EplApplication.QuietModes.ShowNoDialogs };
             application.Init("Basic", false, false);
@@ -45,7 +64,13 @@ namespace EplanEngineering.Runtime
             {
                 using (var locking = new LockingStep())
                 {
-                    var project = new ProjectManager().OpenProject(input, ProjectManager.OpenMode.ReadOnly, false);
+                    var manager = new ProjectManager();
+                    string version = application.Version.ToString();
+                    if (command == "create-seed")
+                        return CreateSeed(manager, input, output, archive, options, version);
+                    if (command == "generate-pages")
+                        return GeneratePages(manager, input, Path.GetFullPath(arguments[2]), output, options, version);
+                    var project = manager.OpenProject(input, ProjectManager.OpenMode.ReadOnly, false);
                     if (project == null || !project.IsValid)
                         throw new InvalidOperationException("EPLAN did not open the project read-only.");
                     try
@@ -53,15 +78,19 @@ namespace EplanEngineering.Runtime
                         var pages = project.Pages.Where(page => page.IsValid).ToArray();
                         if (command == "export-pdf")
                         {
-                            WritePdf(pages, output, arguments.Length == 5 ? arguments[4] : null);
+                            WritePdf(SelectPages(pages, ListOption(options, "--pages")), output, Option(options, "--scheme"));
                             Console.WriteLine(output);
                             return 0;
                         }
+                        if (command == "verify-all")
+                            return VerifyAll(project, pages, output, options, version);
 
                         int result = 0;
                         object data;
                         if (command == "probe-panel")
                             data = ProbePanel(project, pages);
+                        else if (command == "verify-panel-form")
+                            data = VerifyPanelForm(project, pages, out result);
                         else
                         {
                             var connections = new DMObjectsFinder(project).GetConnections(null).Where(connection => connection.IsValid).ToArray();
@@ -70,8 +99,7 @@ namespace EplanEngineering.Runtime
                             else
                                 data = Inspect(project, pages, connections);
                         }
-                        WriteJson(output, new { schemaVersion = 1, command = command, eplanVersion = application.Version.ToString(),
-                            project = project.ProjectName, readOnly = true, result = data });
+                        WriteProjectReport(output, command, version, project.ProjectName, true, data);
                         return result;
                     }
                     finally { project.Close(); }

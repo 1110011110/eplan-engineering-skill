@@ -56,3 +56,19 @@ class PdfVisualTests(unittest.TestCase):
             self.doc.save(source)
             self.assertEqual(qa.main([str(source), "--output", str(output)]), 2)
             self.assertTrue(output.is_file())
+
+    def test_process_pool_matches_serial_report_and_render_order(self):
+        for idx in range(4):
+            page = self.page()
+            page.insert_text((395, 295), f"Device {idx}")
+        with tempfile.TemporaryDirectory() as name:
+            source, renders = Path(name) / "source.pdf", Path(name) / "renders"
+            self.doc.save(source)
+            with self.pdf.open(source) as document:
+                serial = qa.evaluate(self.pdf, document, self.policy, jump_check=False)
+                parallel = qa.evaluate(self.pdf, document, self.policy, jump_check=False, workers=2,
+                                       source=source, render_dir=renders)
+            self.assertEqual(parallel, serial)
+            self.assertEqual([row["page"] for row in parallel["pages"]], [1, 2, 3, 4])
+            self.assertEqual(sorted(path.name for path in renders.iterdir()),
+                             [f"page-{number:04d}.png" for number in range(1, 5)])

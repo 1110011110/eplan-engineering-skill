@@ -106,6 +106,7 @@ def plan_install(args, root: Path = SKILL_ROOT) -> dict:
         "configOutput": str(Path.cwd() / ".eplan-skill.local.json") if args.write_config else None,
         "registerScript": str(destination / "RegisterDataPortalBridge.cs") if year == "2027" else None,
         "smokeCommand": [str(destination / "EplanApiLauncher.exe"), "--help"],
+        "projectCommands": ["create-seed", "generate-pages", "verify-all", "verify-panel-form"],
         "blockers": blockers,
     }
 

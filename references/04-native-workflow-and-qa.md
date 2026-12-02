@@ -19,6 +19,10 @@ python scripts/inspect_intake.py --workbook "<项目输入.xlsx>" --strict
 
 ## 从同功能样页到整批原生图
 
+用 `create-seed <source.elk|.zw1> <empty-output-dir>` 在独立目录裁出种子。通过 `--keep-pages` 保留原型页，`--forms` 可引入当前安装中实际存在的表单。后续复用种子副本。手工复制工程时，在副本同目录保存 `eplan-working-copy.json`，以 `{"schemaVersion":1,"approvedWorkingCopy":true,"project":"working.elk","source":"../original.elk"}` 记录授权和原工程，`create-seed` 自行写入授权凭据。
+
+`generate-pages <working.elk> <project-spec.json> <report.json>` 从项目规格生成 24 V、电机伺服、工业网络、集中 I/O 和安装板。按 `--pages` 或 `--cabinet` 限定范围。替换现有页须在该页规格明确 `replaceExisting`，缺证据时保留已存在页面。默认归档生成前的工程，已有可用回退基线时可用 `--no-backup`。宏偏移可用 `--macro-cache` 复用。生成报告列出未解决的接点、图形、尺寸等条件，按真实回读核验每个选中页。[工程规格示例](../templates/project-spec.example.json)
+
 1. **对照同功能样页。** 优先定位原生完整页名、页面类型、比例、对象及属性排列，PDF 用于视觉对照。项目输入确认实装清单、订货号、最新 I/O 与网络表、保护和安全方案。只有地址或安装位置的输入按预留处理，采购整块备件与实装设备分别计数。原厂资料确认接点、极性、NC 和屏蔽。
 2. **打通代表回路。** 在工作副本复用同功能母版原生对象，按准确型号和用途放置多线宏、网络外形宏或安装板 2D 宏。清理继承的部件号、设备标识、地址、文本、引用和父子关系。以原生端点和动态属性实现部件实显、布局与报表数据。遇到宏缺失按分级补齐，保持原部件身份，未知资料入待核清单。
 3. **生成受影响页与整批页。** 代表回路失败时修选型、对象映射、针脚拾取、分支生成、束线构造器或布局，再重生成同类页。保持每次输出独立版本和生成证据。按来源页、输入记录和用户批准范围列覆盖清单，区分新页、同步修改和未修改的历史部分。
@@ -36,6 +40,8 @@ python scripts/inspect_intake.py --workbook "<项目输入.xlsx>" --strict
 
 ## 原生回读门禁
 
+`verify-all <project.elk> <out-dir>` 在一次只读开工程后共享页和连接数据，生成 `inspect.json`、`audit.json`、`probe-panel.json`、`project.pdf` 和 `verify-all.json`。用 `--tasks` 选择子项，汇总保留任务耗时和退出码。用 `verify-panel-form <project.elk> <out.json>` 回读嵌入式表单、PAN/PANP 项号及说明列绑定。
+
 以生成后保存的原生模型进行核验。下列计数是验收指标名，按项目实施器导出。记录检查分母、异常所在页和完整对象/针脚身份。备用接点豁免须源自实装清单或图面标注。
 
 | 门禁 | 通过条件和证据 |
@@ -50,6 +56,8 @@ python scripts/inspect_intake.py --workbook "<项目输入.xlsx>" --strict
 原厂检查开启本次适用的方案和项目范围，保留检查输出并归档差异。不得用虚接、模糊匹配或人工补表制造通过。长体量项目可逐批修正后集中做完整回归。发现连接与图面不一致时回到原生生成或接线逻辑，复验受影响的关联页和报表。
 
 ## PDF 渲染、逐页目检与跳转
+
+局部审图时，`export-pdf --pages` 接收逗号分隔的完整原生页名。PDF 检查用 `--workers auto` 按 CPU 与页数分片，`--workers 1` 保持串行以便复核。同一输入的报告始终按页码排序。
 
 - 正式 PDF 从工程内有效的原生图框导出，启用 `Export.DegreeOfColor.Color`。如预览用外部矢量框与图体拼合，应记录其来源及与原生正式图框的区别。将 PDF 矢量转换为新 `.fn1` 时，记录来源、缩放、图层及动态属性映射，按授权导入并嵌入工程。A4 输出校核纸面比例，原生图框的逻辑坐标可保持其已验证尺寸。
 - 读取当前活动 PDF 方案并枚举可用方案。`pdfExport.schemeName` 为 `auto` 时优先用当前活动方案，必要时选宿主实际的默认方案。暂存所选方案的原始设置，应用 `SimplifiedJump=true`、`GenerateDevicePages=false`、`LinkToEvaluationDescription=true`、`LinkToFuncDescription=true`。在 `finally` 恢复设置。扫描设计页、安装板和嵌入式清单的 `/Widget` `GoTo` 及实际页目标。目标为 `PagesWithJumps == totalPages`（批准范围内的设计页），同步检查越界、死跳和往返。安装板可能先跳同页清单再到原理图，须用交付阅读器实点两段。PDF 二次合并后重查跳转、书签、页尺寸和目标顺序。

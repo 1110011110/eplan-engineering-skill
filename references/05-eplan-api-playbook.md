@@ -50,6 +50,8 @@
 
 ## 二、典型页面零交叉布局
 
+通用生成器按项目规格提取原生放置对象和可核实的直角路由，页面可重复按业务键编译。功率与端接缺口留在报告。复用 `ApplyLocationPrefixToVisibleNames`、`ValveCable`、`NormalizeWireLabelsAndColors`、`ArrangeContactImages` 和 `RenderDxfGeometry` 时传入实际页、部件、线色和坐标。`ReadDxfGeometry` 可从 ASCII DXF 的模型空间读取 LINE、CIRCLE、ARC、LWPOLYLINE 和 TEXT，`RenderDxfGeometry` 按调用方已验证的毫米比例与偏移放置。对于使用其他实体、外部参照或块定义的底图，先在 CAD 环境核对转换结果。[通用 API 源码](../runtime/eplan-api-kit)
+
 ### 2.1 24V 开关电源分配页（一页一电源、从上往下、正负极零交叉）
 
 - 每台独立开关电源独占 1 页（如 `c01/20` 为 24V 电源 1，`c01/21` 为 24V 电源 2），便于后续增减电源时只增删整页。
@@ -124,6 +126,8 @@
 ---
 
 ## 四、原生 2D 安装板（`/800`）、DXF 柜门图（`/805`）与原生嵌入式报表实战避坑
+
+符号变体按工程实例缓存。安装板按部件号、部件变体、宏变体、对齐基准和宏哈希复用实际测得的原点偏差。优先移动本次新增对象并重测位置，必要时在独立的生成事务内重放。带 `--macro-cache` 时保存项目本地 JSON，跨会话继续使用同一已核实宏，宏变化后重新测量。
 
 安装板和柜门布局均以原生 `PAN`、`PANP` 和嵌入式设备清单的实际回读为准。先对项目样板中的同类页验证比例、部件引用和报表来源。
 

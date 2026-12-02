@@ -50,6 +50,8 @@ python runtime/dataportal-bridge/pipeline/run_excel_to_library.py --workbook int
 
 ## 配置发现与覆盖
 
+项目目录可以同时保存 `project-standard-overrides.json` 和 `project-parts.local.json`。前者定义规则差异和经过审批的生成页设置，后者按品牌加精确订货号补充实测尺寸、本机部件号与宏路径。PDF 并发使用 `--workers`，门户 2D 查询使用 `--concurrency`、`--cache-file` 与 `--cache-ttl-hours`。安装板的 `--macro-cache`、门户缓存和生成规格保存在各项目私有工作区。部署继续用 `setup.ps1` 构建全部 API 源码或校验预编译包。[工程规格示例](../templates/project-spec.example.json) · [目录查询](../scripts/query_catalog.py)
+
 从 [环境配置示例](../config/eplan-skill.config.example.json) 开始。需要跨项目复用的安装位置可放在用户配置，部件库和选型约定宜留在各项目。预检和门户查号一次选择一份 JSON，按以下顺序找文件。
 
 1. `--config` 指定的文件。

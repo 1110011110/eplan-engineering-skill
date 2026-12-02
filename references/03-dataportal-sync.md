@@ -29,6 +29,8 @@ python scripts/partscheck_match.py --model 6GK5008-0BA10-1AB2 6ES7155-6AA01-0BN0
 
 ## 面板 2D 数据预筛查
 
+`--check-2d` 默认使用 6 个线程，每个门户 ID 查询一次，报告保持输入顺序。用 `--concurrency 1` 对比串行。可用 `--cache-file` 指定仓库外的目录元数据文件，`--cache-ttl-hours` 控制有效期，默认 24 小时。缓存键包含区域与门户 ID，失败或未知状态会重新请求。正式部件的版本和入库校验继续使用本轮返回的精确身份。
+
 需要寻找同外形或同系列候选时，可用 `GET /parts?filter[data_types]=2d_graphical_data&filter[data_supplier]=<供应商>&search=<关键词>` 预筛。`--check-2d` 对精确候选调用 `GET /parts/{id}?include=data_types,graphic_macro,group_symbol_macro`，检查明确的 `2d_graphical_data` 标识。`available` 表示目录声明有 2D 数据，`not_listed` 表示可辨认的数据类型中未列出，`unknown` 表示元数据不足。保留目录筛查和下载后的原生放置证据。
 
 文件名中的 `_2D.ema`、宏关联和缩略图不足以确定面板表示类型。下载后用 EPLAN 核 `RT=6`、变体、安装包围盒及端口，区分原理图宏和 `RT=10` 3D 内容。以真实图纸、原厂手册及面板放置回读为准。
@@ -50,6 +52,8 @@ python scripts/partscheck_match.py --model 6GK5008-0BA10-1AB2 6ES7155-6AA01-0BN0
 - 再次查号复核身份、厂家、编号、版本及可获取的时间，变化时暂停或重新取包。通信超时先读原任务结果及宿主状态，已接受的批次可能仍在运行。许可或登录失效时恢复正常会话，结果和归档仅留必要的阶段性证据。
 
 ## 库快照与版本保护
+
+运行 [工作簿同步管线](../runtime/dataportal-bridge/pipeline/run_excel_to_library.py) 时，默认链接到当前授权 EPLAN 2027 实例的本地命名管道。加 `--skip-unchanged-managed` 后，仅当区域、门户 ID、部件号、厂家、版本、原生库基线与关联资源 SHA256 同时吻合才跳过下载，结果记在 `skippedBeforeDownload`。原生 `snapshot-and-stage` 在同一会话先读取目标库，再在隔离目录暂存。写库由 `--apply` 显式授权并沿用备份流程。
 
 1. **识别真实实体**。项目部件键使用完整 `PartNr + Variant`。变体来自直属 `<variant P_ARTICLE_VARIANT>`，保留供应商前缀，回读时使用精确变体键。来源同时记录地区、门户 ID、原生制造商与官方身份字段。
 2. **对比来源和现状**。分开保存上次源包指纹、上次原生基线、本轮目标全库快照以及本轮候选。原生 XML 摘要无法证实外部宏等字节一致，再保存实际资源引用图与文件摘要。摘要算法变更须提供可对比证据。本地编辑、已受管对象被删除、未受管冲突及无法归属的依赖使本批停在写前。

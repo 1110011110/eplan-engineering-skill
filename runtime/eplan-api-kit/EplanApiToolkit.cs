@@ -14,7 +14,7 @@ using G = Eplan.EplApi.DataModel.Graphics;
 namespace EplanEngineering.Runtime
 {
     /// <summary>Helpers for an explicitly writable project or working copy.</summary>
-    public static class EplanApiToolkit
+    public static partial class EplanApiToolkit
     {
         public static G.PropertyPlacement ShowPart(SymbolReference symbol, PointD offset, double height,
             G.TextBase.JustificationType justification = G.TextBase.JustificationType.TopLeft)
@@ -118,6 +118,7 @@ namespace EplanEngineering.Runtime
                 foreach (var connection in new DMObjectsFinder(project).GetConnections(null))
                 {
                     var points = connection.ConnectionDefPoints;
+                    var matchedPoints = new List<ConnectionDefinitionPoint>();
                     var values = new HashSet<string>(StringComparer.Ordinal);
                     foreach (var point in points)
                     {
@@ -130,7 +131,7 @@ namespace EplanEngineering.Runtime
                         if (entry == null)
                             continue;
                         values.Add(entry.Core);
-                        SetDefinitionCore(point, entry.Core);
+                        matchedPoints.Add(point);
                     }
                     if (values.Count > 1)
                         throw new InvalidOperationException("Multiple physical cores resolve to the same native connection.");
@@ -138,7 +139,9 @@ namespace EplanEngineering.Runtime
                         continue;
                     string core = values.First();
                     connection.Properties.CONNECTION_WIRENUMBER = core;
-                    foreach (var point in points)
+                    // A trunk definition point can be attached to every strand; only the
+                    // registered strand points own core identifiers.
+                    foreach (var point in matchedPoints)
                         SetDefinitionCore(point, core);
                     updated++;
                 }
@@ -147,8 +150,11 @@ namespace EplanEngineering.Runtime
 
             private static void SetDefinitionCore(ConnectionDefinitionPoint point, string core)
             {
-                point.Properties.CDP_CON_WIRENUMBER = core;
-                point.Properties.CONNECTION_WIRENUMBER = core;
+                // The documented CDP_CON_WIRENUMBER field is legacy and read-only in current builds.
+                // Some raw symbols cannot hold an assigned wire number until connections exist.
+                try { point.Properties.CONNECTION_WIRENUMBER = core; }
+                catch (PropertyNotFoundException) { }
+                catch (EmptyPropertyException) { }
             }
         }
 
@@ -213,8 +219,7 @@ namespace EplanEngineering.Runtime
 
         private static SymbolVariant Variant(Project project, string symbol, int version)
         {
-            return project.SymbolLibraries.Single(library => library.Name == "SPECIAL").Symbols
-                .Single(item => item.Name == symbol).Variants.Single(variant => variant.VariantNr == version);
+            return SymbolVariantCache.Get(project, "SPECIAL", symbol, version);
         }
 
         private static void AddStrand(Project project, Page page, string symbol, int version, double x, double y,
@@ -238,27 +243,48 @@ namespace EplanEngineering.Runtime
         public static Function PlaceAlignedArticle(Function panel, Page page, string partNr, string variant,
             int macroVariant, PointD initialInsertion, PointD target, bool alignToLeft, double tolerance = 0.01)
         {
-            if (tolerance < 0)
+            return PlaceAlignedArticle(panel, page, partNr, variant, macroVariant, initialInsertion, target, alignToLeft,
+                tolerance, null);
+        }
+
+        public static Function PlaceAlignedArticle(Function panel, Page page, string partNr, string variant,
+            int macroVariant, PointD initialInsertion, PointD target, bool alignToLeft, double tolerance,
+            MacroOriginOffsetCache cache, string macroSha256 = null)
+        {
+            if (tolerance < 0 || Double.IsNaN(tolerance))
                 throw new ArgumentOutOfRangeException("tolerance");
             if (!panel.Page.Equals(page))
                 throw new ArgumentException("The panel must belong to the supplied page.", "page");
             var existing = new HashSet<string>(page.AllFirstLevelPlacements.Select(placement => placement.ObjectIdentifier.ToString()));
             var service = new MountingPanelService();
+            PointD shift;
+            if (cache == null || !cache.TryGet(partNr, variant, macroVariant, alignToLeft, macroSha256, out shift))
+                shift = new PointD(0, 0);
+            var insertion = new PointD(initialInsertion.X + shift.X, initialInsertion.Y + shift.Y);
             Function function = null;
             try
             {
-                service.CreateArticlePlacement(panel, partNr, variant, macroVariant, initialInsertion, ref function);
+                service.CreateArticlePlacement(panel, partNr, variant, macroVariant, insertion, ref function);
                 PointD offset = AlignmentOffset(function, target, alignToLeft);
+                var measured = new PointD(shift.X + offset.X, shift.Y + offset.Y);
                 if (Math.Abs(offset.X) > tolerance || Math.Abs(offset.Y) > tolerance)
                 {
-                    RemoveNewPlacements(page, existing);
-                    function = null;
-                    service.CreateArticlePlacement(panel, partNr, variant, macroVariant,
-                        new PointD(initialInsertion.X + offset.X, initialInsertion.Y + offset.Y), ref function);
-                    offset = AlignmentOffset(function, target, alignToLeft);
-                    if (Math.Abs(offset.X) > tolerance || Math.Abs(offset.Y) > tolerance)
-                        throw new InvalidOperationException("The actual article bounds fall outside the specified tolerance.");
+                    bool moved = TryMoveNewPlacements(page, existing, offset);
+                    if (moved)
+                        offset = AlignmentOffset(function, target, alignToLeft);
+                    if (!moved || Math.Abs(offset.X) > tolerance || Math.Abs(offset.Y) > tolerance)
+                    {
+                        RemoveNewPlacements(page, existing);
+                        function = null;
+                        service.CreateArticlePlacement(panel, partNr, variant, macroVariant,
+                            new PointD(initialInsertion.X + measured.X, initialInsertion.Y + measured.Y), ref function);
+                        offset = AlignmentOffset(function, target, alignToLeft);
+                        if (Math.Abs(offset.X) > tolerance || Math.Abs(offset.Y) > tolerance)
+                            throw new InvalidOperationException("The actual article bounds fall outside the specified tolerance.");
+                    }
                 }
+                if (cache != null)
+                    cache.Set(partNr, variant, macroVariant, alignToLeft, macroSha256, measured);
             }
             catch
             {
@@ -283,6 +309,38 @@ namespace EplanEngineering.Runtime
         {
             foreach (var placement in page.AllFirstLevelPlacements.Where(item => !existing.Contains(item.ObjectIdentifier.ToString())).ToArray())
                 placement.Remove();
+        }
+
+        private static bool TryMoveNewPlacements(Page page, HashSet<string> existing, PointD offset)
+        {
+            var placed = page.AllFirstLevelPlacements.Where(item => !existing.Contains(item.ObjectIdentifier.ToString())).ToArray();
+            if (placed.Length == 0)
+                return false;
+            Group group = null;
+            try
+            {
+                if (placed.Length == 1)
+                {
+                    var onlyGroup = placed[0] as Group;
+                    if (onlyGroup != null)
+                        onlyGroup.Move(offset);
+                    else
+                    {
+                        var origin = placed[0].Location;
+                        placed[0].Location = new PointD(origin.X + offset.X, origin.Y + offset.Y);
+                    }
+                }
+                else
+                {
+                    group = new Group();
+                    group.Create(placed);
+                    group.Move(offset);
+                    group.UnGroup(placed, true);
+                }
+                return true;
+            }
+            catch (BaseException) { return false; }
+            catch (InvalidOperationException) { return false; }
         }
 
         /// <summary>Remove only caller-reviewed decoration from the imported macro, including nested groups.</summary>

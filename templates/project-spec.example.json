@@ -1,0 +1,640 @@
+{
+  "schemaVersion": 1,
+  "project": {
+    "name": "Standard pages demonstration",
+    "usage": "Use an isolated working project. Layout coordinates are illustrative. Confirm all native parts and RT=6 files before production."
+  },
+  "cabinets": [
+    {
+      "id": "c09",
+      "function": "DEMO",
+      "name": "Demonstration cabinet"
+    }
+  ],
+  "devices": [
+    {
+      "id": "supply",
+      "tag": "20PS1",
+      "partNumber": "MWP.NDR-120-24",
+      "name": "24 VDC supply",
+      "cabinet": "c09",
+      "variant": "1"
+    },
+    {
+      "id": "switch",
+      "tag": "105SW1",
+      "partNumber": "SIE.6GK5008-0BA10-1AB2",
+      "name": "Industrial switch",
+      "cabinet": "c09",
+      "variant": "1",
+      "networkDevice": true
+    },
+    {
+      "id": "controller",
+      "tag": "105PLC1",
+      "partNumber": "SIE.6ES7515-2AM02-0AB0",
+      "name": "Controller port",
+      "cabinet": "c09",
+      "variant": "1",
+      "networkDevice": true
+    },
+    {
+      "id": "drive",
+      "tag": "50SD1",
+      "partNumber": "INO.SV660FS5R5I-FS",
+      "name": "Servo drive",
+      "cabinet": "c09",
+      "variant": "1"
+    },
+    {
+      "id": "motor",
+      "tag": "50M1",
+      "partNumber": "INO.MS1H4-75B30CB-V334R",
+      "name": "Servomotor",
+      "cabinet": "c09",
+      "variant": "1"
+    },
+    {
+      "id": "safety",
+      "tag": "50KAS1",
+      "partNumber": "PILZ.787301",
+      "name": "Safety relay outputs",
+      "cabinet": "c09",
+      "variant": "1"
+    },
+    {
+      "id": "brake",
+      "tag": "50KA1",
+      "partNumber": "SE.RXG12BD",
+      "name": "Holding brake control",
+      "cabinet": "c09",
+      "variant": "1"
+    },
+    {
+      "id": "module",
+      "tag": "150IO1",
+      "partNumber": "SIE.6ES7288-2DT16-0AA0",
+      "name": "DI/DO module",
+      "cabinet": "c09",
+      "variant": "1",
+      "networkDevice": true
+    },
+    {
+      "id": "relay2",
+      "tag": "800KA2",
+      "partNumber": "SE.RXG12BD",
+      "name": "Second interface relay",
+      "cabinet": "c09",
+      "variant": "1"
+    }
+  ],
+  "powerPages": [
+    {
+      "id": "demo:20",
+      "page": "=DEMO+c09/20",
+      "cabinet": "c09",
+      "function": "DEMO",
+      "title": "24 VDC demonstration",
+      "replaceExisting": true,
+      "supplyId": "supply",
+      "group": 1,
+      "branches": [
+        {
+          "number": 1,
+          "positive": "positive",
+          "return": "return"
+        }
+      ],
+      "placements": [
+        {
+          "id": "supply",
+          "deviceId": "supply",
+          "x": 94,
+          "y": 146,
+          "variant": 2,
+          "library": "SPECIAL",
+          "symbol": "DCP",
+          "pins": [
+            "-V"
+          ],
+          "pinEvidence": "NDR-120-24 terminal assignment",
+          "role": "main",
+          "box": {
+            "x": 86,
+            "y": 146,
+            "width": 100,
+            "height": 32
+          }
+        },
+        {
+          "id": "out+",
+          "deviceId": "supply",
+          "x": 178,
+          "y": 146,
+          "variant": 2,
+          "library": "SPECIAL",
+          "symbol": "DCP",
+          "pins": [
+            "+V"
+          ],
+          "pinEvidence": "NDR-120-24 terminal assignment",
+          "role": "auxiliary"
+        },
+        {
+          "id": "return",
+          "role": "terminal",
+          "tag": "20XT1",
+          "number": "1",
+          "x": 94,
+          "y": 88,
+          "variant": 0
+        },
+        {
+          "id": "positive",
+          "role": "terminal",
+          "tag": "20XT2",
+          "number": "1",
+          "x": 178,
+          "y": 88,
+          "variant": 0
+        }
+      ],
+      "wireRoutes": [
+        {
+          "from": {
+            "id": "supply"
+          },
+          "to": {
+            "id": "return",
+            "pinIndex": 0
+          },
+          "number": "0V0101"
+        },
+        {
+          "from": {
+            "id": "out+"
+          },
+          "to": {
+            "id": "positive",
+            "pinIndex": 0
+          },
+          "number": "24V0101"
+        }
+      ]
+    }
+  ],
+  "networkPages": [
+    {
+      "id": "demo:105",
+      "page": "=DEMO+c09/105",
+      "cabinet": "c09",
+      "function": "DEMO",
+      "title": "Industrial network demonstration",
+      "replaceExisting": true,
+      "switchId": "switch",
+      "placements": [
+        {
+          "id": "switch",
+          "deviceId": "switch",
+          "x": 47,
+          "y": 100,
+          "variant": 2,
+          "library": "SPECIAL",
+          "symbol": "DCP",
+          "pins": [
+            "L+"
+          ],
+          "pinEvidence": "SCALANCE XB008 supply reference",
+          "role": "main",
+          "box": {
+            "x": 44,
+            "y": 98,
+            "width": 44,
+            "height": 44
+          }
+        }
+      ],
+      "links": [
+        {
+          "sourceDeviceId": "switch",
+          "sourcePort": "P1",
+          "targetDeviceId": "controller",
+          "targetPort": "X1 P1 R",
+          "sourceX": 88,
+          "sourceY": 118,
+          "sourceVariant": 3,
+          "targetX": 202,
+          "targetY": 118,
+          "targetVariant": 1,
+          "targetCard": {
+            "x": 202,
+            "y": 102,
+            "width": 42,
+            "height": 38
+          },
+          "cableTag": "105W_SW1P1_PLC1X1P1R",
+          "cableType": "Industrial Ethernet",
+          "lengthMeters": 3,
+          "core": "ETH",
+          "portEvidence": "Siemens SCALANCE XB008 and CPU 1515-2 PN manuals. Coordinates are for this drawing example."
+        }
+      ]
+    }
+  ],
+  "servoPages": [
+    {
+      "id": "demo:50",
+      "page": "=DEMO+c09/50",
+      "cabinet": "c09",
+      "function": "DEMO",
+      "title": "Servo harness demonstration",
+      "replaceExisting": true,
+      "driveId": "drive",
+      "motorId": "motor",
+      "brakeId": "brake",
+      "stoEvidence": "Independent source contact terminals and receiver pins for schematic demonstration. Verify the system safety assessment and all upstream wiring.",
+      "placements": [
+        {
+          "id": "drive",
+          "deviceId": "drive",
+          "x": 108,
+          "y": 156,
+          "variant": 2,
+          "library": "SPECIAL",
+          "symbol": "DCP",
+          "pins": [
+            "U"
+          ],
+          "pinEvidence": "SV660F B01 output terminal diagram",
+          "role": "main",
+          "box": {
+            "x": 103,
+            "y": 156,
+            "width": 60,
+            "height": 25
+          }
+        },
+        {
+          "id": "motor",
+          "deviceId": "motor",
+          "x": 108,
+          "y": 56,
+          "variant": 0,
+          "library": "SPECIAL",
+          "symbol": "DCP",
+          "pins": [
+            "4"
+          ],
+          "pinEvidence": "MS1-R A03 table 5-1",
+          "role": "main",
+          "box": {
+            "x": 100,
+            "y": 32,
+            "width": 67,
+            "height": 24
+          }
+        },
+        {
+          "id": "d-V",
+          "deviceId": "drive",
+          "x": 124,
+          "y": 156,
+          "variant": 2,
+          "library": "SPECIAL",
+          "symbol": "DCP",
+          "pins": [
+            "V"
+          ],
+          "pinEvidence": "SV660F B01 output terminal diagram",
+          "role": "auxiliary"
+        },
+        {
+          "id": "m-V",
+          "deviceId": "motor",
+          "x": 124,
+          "y": 56,
+          "variant": 0,
+          "library": "SPECIAL",
+          "symbol": "DCP",
+          "pins": [
+            "3"
+          ],
+          "pinEvidence": "MS1-R A03 table 5-1",
+          "role": "auxiliary"
+        },
+        {
+          "id": "d-W",
+          "deviceId": "drive",
+          "x": 140,
+          "y": 156,
+          "variant": 2,
+          "library": "SPECIAL",
+          "symbol": "DCP",
+          "pins": [
+            "W"
+          ],
+          "pinEvidence": "SV660F B01 output terminal diagram",
+          "role": "auxiliary"
+        },
+        {
+          "id": "m-W",
+          "deviceId": "motor",
+          "x": 140,
+          "y": 56,
+          "variant": 0,
+          "library": "SPECIAL",
+          "symbol": "DCP",
+          "pins": [
+            "2"
+          ],
+          "pinEvidence": "MS1-R A03 table 5-1",
+          "role": "auxiliary"
+        },
+        {
+          "id": "d-PE",
+          "deviceId": "drive",
+          "x": 156,
+          "y": 156,
+          "variant": 2,
+          "library": "SPECIAL",
+          "symbol": "DCP",
+          "pins": [
+            "PE"
+          ],
+          "pinEvidence": "SV660F B01 output terminal diagram",
+          "role": "auxiliary"
+        },
+        {
+          "id": "m-PE",
+          "deviceId": "motor",
+          "x": 156,
+          "y": 56,
+          "variant": 0,
+          "library": "SPECIAL",
+          "symbol": "DCP",
+          "pins": [
+            "1"
+          ],
+          "pinEvidence": "MS1-R A03 table 5-1",
+          "role": "auxiliary"
+        },
+        {
+          "id": "brake",
+          "deviceId": "brake",
+          "x": 68,
+          "y": 100,
+          "variant": 2,
+          "library": "SPECIAL",
+          "symbol": "DCP",
+          "pins": [
+            "A2"
+          ],
+          "pinEvidence": "RXG12BD coil markings",
+          "role": "main",
+          "box": {
+            "x": 56,
+            "y": 100,
+            "width": 24,
+            "height": 18
+          }
+        },
+        {
+          "id": "safe0",
+          "deviceId": "safety",
+          "x": 214,
+          "y": 156,
+          "variant": 2,
+          "library": "SPECIAL",
+          "symbol": "DCP",
+          "pins": [
+            "14"
+          ],
+          "pinEvidence": "PNOZ X2.8P rated safety output terminals",
+          "role": "main",
+          "box": {
+            "x": 209,
+            "y": 156,
+            "width": 34,
+            "height": 24
+          }
+        },
+        {
+          "id": "sto0",
+          "deviceId": "drive",
+          "x": 214,
+          "y": 86,
+          "variant": 0,
+          "library": "SPECIAL",
+          "symbol": "DCP",
+          "pins": [
+            "CN6:3"
+          ],
+          "pinEvidence": "SV660F B01 CN6",
+          "role": "auxiliary"
+        },
+        {
+          "id": "safe1",
+          "deviceId": "safety",
+          "x": 238,
+          "y": 156,
+          "variant": 2,
+          "library": "SPECIAL",
+          "symbol": "DCP",
+          "pins": [
+            "34"
+          ],
+          "pinEvidence": "PNOZ X2.8P rated safety output terminals",
+          "role": "auxiliary"
+        },
+        {
+          "id": "sto1",
+          "deviceId": "drive",
+          "x": 238,
+          "y": 86,
+          "variant": 0,
+          "library": "SPECIAL",
+          "symbol": "DCP",
+          "pins": [
+            "CN6:4"
+          ],
+          "pinEvidence": "SV660F B01 CN6",
+          "role": "auxiliary"
+        }
+      ],
+      "stoChannels": [
+        {
+          "from": {
+            "id": "safe0",
+            "pin": "14"
+          },
+          "to": {
+            "id": "sto0",
+            "pin": "CN6:3"
+          },
+          "number": "50-05"
+        },
+        {
+          "from": {
+            "id": "safe1",
+            "pin": "34"
+          },
+          "to": {
+            "id": "sto1",
+            "pin": "CN6:4"
+          },
+          "number": "50-06"
+        }
+      ],
+      "harnesses": [
+        {
+          "tag": "50W1",
+          "partNumber": "INO.S6-L-B107-3.0-T",
+          "cableType": "S6-L-B107-3.0-T",
+          "lengthMeters": 3,
+          "wireCount": 6,
+          "topY": 124,
+          "bottomY": 84,
+          "trunkX": 132,
+          "pinEvidence": "MS1-R A03 table 5-1. U/V/W and PE shown as an example. Verify the two holding-brake cores before adding connections.",
+          "strands": [
+            {
+              "x": 108,
+              "designation": "U",
+              "core": "U",
+              "from": {
+                "id": "drive"
+              },
+              "to": {
+                "id": "motor"
+              }
+            },
+            {
+              "x": 124,
+              "designation": "V",
+              "core": "V",
+              "from": {
+                "id": "d-V"
+              },
+              "to": {
+                "id": "m-V"
+              }
+            },
+            {
+              "x": 140,
+              "designation": "W",
+              "core": "W",
+              "from": {
+                "id": "d-W"
+              },
+              "to": {
+                "id": "m-W"
+              }
+            },
+            {
+              "x": 156,
+              "designation": "PE",
+              "core": "PE",
+              "from": {
+                "id": "d-PE"
+              },
+              "to": {
+                "id": "m-PE"
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "plcModulePages": [
+    {
+      "id": "demo:150",
+      "page": "=DEMO+c09/150",
+      "cabinet": "c09",
+      "function": "DEMO",
+      "title": "Concentrated I/O demonstration",
+      "replaceExisting": true,
+      "moduleId": "module",
+      "points": [
+        {
+          "id": "di0",
+          "pin": "X10:4",
+          "address": "I0.0",
+          "direction": "DI",
+          "functionText": "Example input",
+          "definitionGroup": 1,
+          "definitionId": 2,
+          "polarity": "PNP",
+          "pinEvidence": "SIMATIC S7-200 SMART V2.8 system manual. Confirm exact module common."
+        },
+        {
+          "id": "do0",
+          "pin": "X12:4",
+          "address": "Q0.0",
+          "direction": "DO",
+          "functionText": "Example output",
+          "definitionGroup": 1,
+          "definitionId": 3,
+          "polarity": "PNP",
+          "pinEvidence": "SIMATIC S7-200 SMART V2.8 system manual. Confirm exact module output group."
+        }
+      ]
+    }
+  ],
+  "panelPages": [
+    {
+      "id": "demo:800",
+      "page": "=DEMO+c09/800",
+      "cabinet": "c09",
+      "function": "DEMO",
+      "title": "Mounting panel demonstration",
+      "replaceExisting": true,
+      "widthMm": 700,
+      "heightMm": 500,
+      "scale": 4,
+      "x": 180,
+      "y": 125,
+      "railSpaceAvailable": true,
+      "placements": [
+        {
+          "deviceId": "brake",
+          "x": 70,
+          "y": 200,
+          "widthMm": 13,
+          "heightMm": 34.3
+        },
+        {
+          "deviceId": "relay2",
+          "x": 105,
+          "y": 200,
+          "widthMm": 13,
+          "heightMm": 34.3
+        },
+        {
+          "deviceId": "module",
+          "x": 160,
+          "y": 350,
+          "widthMm": 45,
+          "heightMm": 100
+        },
+        {
+          "deviceId": "switch",
+          "x": 65,
+          "y": 350,
+          "widthMm": 45,
+          "heightMm": 100
+        }
+      ],
+      "expansionZones": [
+        {
+          "deviceId": "module",
+          "x": 230,
+          "y": 315,
+          "width": 150,
+          "height": 70
+        }
+      ]
+    }
+  ],
+  "unresolvedItems": []
+}

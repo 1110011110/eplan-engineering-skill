@@ -4,6 +4,8 @@ The SHA256 manifest covers the repository-built artifacts in this directory. The
 
 The release build uses the EPLAN Platform 2027.0.3 API references and .NET SDK 10.0.400 Roslyn. Its Framework builds run without debug symbols and use deterministic compilation and path mapping. The add-in uses the SDK's deterministic build with debug symbols disabled. EPLAN and other vendor reference assemblies are resolved from the locally installed product. The manifest lists the only files this package distributes.
 
+The API kit compiler includes the drawing, cache and command partials plus the standard page generator in the same runtime assembly. The native merge worker uses the same Framework compiler for the isolated snapshot-and-stage operation. Rebuild twice and compare every manifest entry before replacing the publishable files. Store generated seeds, project reports and working caches outside the release directories.
+
 From the repository root, rebuild with the same EPLAN build, Framework reference files and .NET SDK:
 
 ~~~powershell

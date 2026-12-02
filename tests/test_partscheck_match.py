@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import ssl
 from tempfile import TemporaryDirectory
+from threading import Barrier
 import unittest
 from unittest.mock import Mock, call, patch
 from urllib.error import HTTPError, URLError
@@ -41,6 +42,38 @@ class ModelPolicyTests(unittest.TestCase):
         self.assertEqual([item["matchStatus"] for item in items], ["incomplete_model"] * len(models))
         catalog.match_single.assert_not_called()
         self.assertIsNone(matcher.validate_model({"requestedModel": "6XV1870-3QH10"}))
+
+    def test_concurrent_2d_keeps_identity_order_and_deduplicates(self):
+        catalog = Mock(spec=matcher.Catalog)
+        catalog.match_single.side_effect = lambda model: {"candidates": [
+            {"portalId": int(model[-2:]), "partNumber": model, "manufacturerCode": "SIE"}]}
+        barrier = Barrier(2)
+
+        def two_d(part_id):
+            barrier.wait(timeout=5)
+            return {"status": "available", "has2d": True, "id": part_id}
+
+        catalog.inspect_2d.side_effect = two_d
+        items = [{"requestedModel": model, "manufacturer": "SIE", "sourceKind": "formal"}
+                 for model in ["Device99", "Device42", "Device99"]]
+        count, results = matcher.match_items(items, catalog, matcher.BRAND_CODES, check_2d=True, concurrency=2)
+        self.assertEqual(count, 2)
+        self.assertEqual(list(results), [99, 42])
+        self.assertEqual([item["portalId"] for item in items], [99, 42, 99])
+        self.assertEqual(catalog.inspect_2d.call_count, 2)
+
+    def test_metadata_cache_rejects_stale_failures_and_wrong_region(self):
+        with TemporaryDirectory() as directory:
+            file = Path(directory) / "meta.json"
+            result = {"status": "available", "has2d": True, "dataTypes": ["2d_graphical_data"]}
+            matcher.MetadataCache(file, "cn", 1, clock=lambda: 1000).remember({
+                5: result, 8: {"status": "query_failed", "has2d": None}})
+            self.assertEqual(matcher.MetadataCache(file, "cn", 1, clock=lambda: 1050).get(5), result)
+            self.assertIsNone(matcher.MetadataCache(file, "cn", 1, clock=lambda: 1050).get(8))
+            self.assertIsNone(matcher.MetadataCache(file, "global", 1, clock=lambda: 1050).get(5))
+            self.assertIsNone(matcher.MetadataCache(file, "cn", 1, clock=lambda: 5000).get(5))
+            file.write_text("unreadable JSON", encoding="utf-8")
+            self.assertIsNone(matcher.MetadataCache(file, "cn", 1).get(5))
 
 
 class CatalogTransportTests(unittest.TestCase):

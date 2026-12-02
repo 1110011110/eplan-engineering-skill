@@ -45,12 +45,16 @@ description: "规划和验收 EPLAN 电气工程。适用于工业自动化 A4 �
 | --- | --- |
 | [生成工程输入表](scripts/generate_intake_template.py) | `python scripts/generate_intake_template.py --output intake.xlsx` |
 | [只读预检工程输入表](scripts/inspect_intake.py) | `python scripts/inspect_intake.py --workbook intake.xlsx --strict --output intake-report.json` |
+| [编译 R01 工程规格](scripts/compile_intake_to_spec.py) | `python scripts/compile_intake_to_spec.py --workbook intake.xlsx --output project-spec.json` |
+| [查询公版器件数据](scripts/query_catalog.py) | `python scripts/query_catalog.py --order-number NDR-120-24 --brand MW` |
 | [公开精确查号](scripts/partscheck_match.py) | `python scripts/partscheck_match.py --model 6GK5008-0BA10-1AB2 --brand SIE --region global --check-2d` |
 | [本机环境预检](scripts/preflight_env.py) | `python scripts/preflight_env.py --eplan-version auto` |
 | [一键初始化](setup.ps1) | `.\setup.ps1 -DryRun` 或 `python scripts/bootstrap_runtime.py --dry-run` |
-| 原生工程命令 | `.\runtime\local-bin\EplanApiLauncher.exe inspect project.elk inspect.json`。另有 `audit`、`export-pdf`、`probe-panel` |
-| [PDF 视觉门禁](scripts/qa_pdf_visual.py) | `python scripts/qa_pdf_visual.py export.pdf --output visual.json` |
+| 原生工程命令 | `EplanApiLauncher.exe verify-all project.elk verify`。使用 `create-seed` 建工作副本，`generate-pages` 按规格出图，`verify-panel-form` 查原生嵌入式清单 |
+| [PDF 视觉门禁](scripts/qa_pdf_visual.py) | `python scripts/qa_pdf_visual.py export.pdf --workers auto --output visual.json` |
 | [静态发布核验](scripts/inspect_release.py) | `python scripts/inspect_release.py --release-dir release --archive release.zip` |
 | [开源分享前检查](scripts/privacy_audit.py) | `python scripts/privacy_audit.py --root .` |
 
 公开查号会把订货号和品牌发往所选门户。认证下载、写库、工程编辑、备份恢复和原生 API 操作用已授权的本机 EPLAN。用原生回读、PDF 门禁和现场适用的项目检查联合验收，核对独立备份与授权副本。
+
+编译规格后处理 `unresolvedItems`，按原生样页补足真实坐标、端点、部件和保护设定。按 [示例规格](templates/project-spec.example.json) 对照五类页面。保留经审定的页名，局部修改用 `--pages` 或 `--cabinet`。确认工作副本身份和回退条件后再生成。[批量生成与验收](references/04-native-workflow-and-qa.md)

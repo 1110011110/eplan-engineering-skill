@@ -50,8 +50,9 @@ $flags += @('/nostdlib+') + $frameworkRefs
 $launcher = Join-Path $OutputDir 'EplanApiLauncher.exe'
 $runtime = Join-Path $OutputDir 'EplanApiRuntime.dll'
 $launcherArgs = $flags + @('/target:exe', "/out:$launcher", (Join-Path $PSScriptRoot 'EplanApiLauncher.cs'))
-$runtimeArgs = $flags + $references + @('/target:library', "/out:$runtime",
-    (Join-Path $PSScriptRoot 'EplanApiToolkit.cs'), (Join-Path $PSScriptRoot 'EplanProjectCli.cs'))
+$sources = Get-ChildItem -LiteralPath $PSScriptRoot -Filter '*.cs' -File |
+    Where-Object Name -ne 'EplanApiLauncher.cs' | Sort-Object Name | ForEach-Object FullName
+$runtimeArgs = $flags + $references + @('/target:library', "/out:$runtime") + $sources
 Invoke-KitCompiler $launcherArgs
 Invoke-KitCompiler $runtimeArgs
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'EplanApiLauncher.exe.config') -Destination $OutputDir -Force

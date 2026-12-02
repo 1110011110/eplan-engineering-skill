@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import argparse
 from collections import Counter
+from concurrent.futures import ProcessPoolExecutor
 import json
 import math
+import os
 from pathlib import Path
 import re
 import sys
@@ -244,7 +246,39 @@ def page_metrics(pdf, page, thresholds, frame_spec, page_xrefs, names, *, dense,
     }
 
 
-def evaluate(pdf, document, policy, pages=None, dense=None, panels=None, *, jump_check=True, render_dir=None):
+def scan_pages(pdf, document, config, frame_spec, selected, dense, panels, render_dir):
+    page_xrefs = {document.page_xref(index) for index in range(len(document))}
+    names = document.resolve_names()
+    rows = []
+    for number in selected:
+        page = document[number-1]
+        panel = number in panels if panels is not None else bool(re.search(
+            r"/(?:800|805)\b|安装板|柜门布置|mounting panel|cabinet door", page.get_text(), re.I))
+        rows.append(page_metrics(pdf, page, config, frame_spec, page_xrefs, names,
+                                dense=number in dense, panel=panel))
+        if render_dir:
+            page.get_pixmap(dpi=180).save(render_dir / f"page-{number:04d}.png")
+    return rows
+
+
+def scan_from_file(args):
+    import pymupdf
+
+    path, *options = args
+    with pymupdf.open(path) as document:
+        return scan_pages(pymupdf, document, *options)
+
+
+def worker_count(value):
+    if value == "auto":
+        return None
+    if not re.fullmatch(r"[1-9]\d*", value):
+        raise argparse.ArgumentTypeError("Use auto or a positive integer.")
+    return int(value)
+
+
+def evaluate(pdf, document, policy, pages=None, dense=None, panels=None, *, jump_check=True, render_dir=None,
+             workers=1, source=None):
     count = len(document)
     selected = set(range(1, count+1)) if pages is None else pages
     if not selected or any(n < 1 or n > count for n in selected | (dense or set()) | (panels or set())):
@@ -254,19 +288,23 @@ def evaluate(pdf, document, policy, pages=None, dense=None, panels=None, *, jump
         if not math.isfinite(value) or not 0 <= value <= 1:
             raise ValueError("Coverage and overlap fractions must be between 0 and 1")
     frame_spec = policy.get("drawingFrame", {}).get("innerBoxMm", {})
-    page_xrefs = {document.page_xref(index) for index in range(count)}
-    names = document.resolve_names()
-    rows = []
-    for number in sorted(selected):
-        page = document[number-1]
-        panel = number in panels if panels is not None else bool(re.search(
-            r"/(?:800|805)\b|安装板|柜门布置|mounting panel|cabinet door", page.get_text(), re.I))
-        row = page_metrics(pdf, page, config, frame_spec, page_xrefs, names,
-                           dense=number in (dense or set()), panel=panel)
-        rows.append(row)
-        if render_dir:
-            render_dir.mkdir(parents=True, exist_ok=True)
-            page.get_pixmap(dpi=180).save(render_dir / f"page-{number:04d}.png")
+    ordered = sorted(selected)
+    if render_dir:
+        render_dir.mkdir(parents=True, exist_ok=True)
+    automatic = min(8, os.cpu_count() or 1)
+    # Keep shards large on big documents and use at most two workers for short documents.
+    automatic = min(automatic, max(2, math.ceil(len(ordered) / 4)))
+    maximum = min(len(ordered), workers if workers is not None else automatic)
+    if source is None or maximum <= 1:
+        rows = scan_pages(pdf, document, config, frame_spec, ordered, dense or set(), panels, render_dir)
+    else:
+        # PyMuPDF documents are process-local and pages are read in contiguous shards.
+        jobs = []
+        for index in range(maximum):
+            start, end = index * len(ordered) // maximum, (index + 1) * len(ordered) // maximum
+            jobs.append((source, config, frame_spec, ordered[start:end], dense or set(), panels, render_dir))
+        with ProcessPoolExecutor(max_workers=min(maximum, 61) if os.name == "nt" else maximum) as pool:
+            rows = [row for shard in pool.map(scan_from_file, jobs) for row in shard]
     scheme = config.get("jumpMode", "widget")
     if scheme not in {"widget", "widget-or-link"}:
         raise ValueError("jumpMode must be widget or widget-or-link")
@@ -294,6 +332,7 @@ def main(argv=None):
     parser.add_argument("--dense-pages", type=pages_argument)
     parser.add_argument("--panel-pages", type=pages_argument)
     parser.add_argument("--render-dir", type=Path)
+    parser.add_argument("--workers", type=worker_count, default=None, metavar="auto|N")
     parser.add_argument("--no-jump-check", action="store_true")
     parser.add_argument("--output", type=Path)
     args = parser.parse_args(argv)
@@ -308,10 +347,15 @@ def main(argv=None):
         overrides = args.overrides
         if overrides is None and Path("project-standard-overrides.json").is_file():
             overrides = Path("project-standard-overrides.json")
-        with pymupdf.open(args.pdf) as document:
+        source = args.pdf.resolve(strict=True)
+        before = source.stat()
+        with pymupdf.open(source) as document:
             report = evaluate(pymupdf, document, settings(args.rules, overrides), args.schematic_pages,
                               args.dense_pages, args.panel_pages, jump_check=not args.no_jump_check,
-                              render_dir=args.render_dir)
+                              render_dir=args.render_dir, workers=args.workers, source=source)
+        after = source.stat()
+        if (before.st_size, before.st_mtime_ns) != (after.st_size, after.st_mtime_ns):
+            raise ValueError("Source PDF changed during inspection. Use a stable copy.")
         result = json.dumps(report, ensure_ascii=False, indent=2) + "\n"
         if args.output:
             args.output.write_text(result, encoding="utf-8")

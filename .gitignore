@@ -20,6 +20,9 @@ parts-plan.json
 *.local.txt
 eplan-skill.config.json
 project-standard-overrides.json
+project-spec.json
+project-parts.local.json
+eplan-working-copy.json
 state.json
 pending.json
 merge.lock

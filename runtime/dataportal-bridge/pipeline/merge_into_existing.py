@@ -108,9 +108,11 @@ def managed_lock(root):
 
 def native_job(folder, operation, database, files=(), timeout=240):
     """Run only snapshot/stage while preparing; apply is a separate gated step."""
-    require(operation in ('snapshot', 'stage'), 'Unexpected planning native operation')
+    require(operation in ('snapshot', 'stage', 'snapshot-and-stage'), 'Unexpected planning native operation')
     check_native_paths([database, folder / 'native-plan.xml', folder / 'snapshot.xml',
                         Path(database).with_suffix('.adb') / 'ArticleLibrary.eod', *files])
+    if operation == 'snapshot-and-stage':
+        check_native_paths([folder / 'candidate' / 'Candidate.adb' / 'ArticleLibrary.eod'])
     folder.mkdir(parents=True, exist_ok=False)
     plan = ET.Element('nativePlan', operation=operation, database=str(database))
     for path in files:
@@ -137,20 +139,29 @@ def native_job(folder, operation, database, files=(), timeout=240):
             'Native planning operation failed; inspect native-result.xml')
     require(result.findtext('selectedDatabaseAtStart') == result.findtext('selectedDatabaseAtEnd'),
             'Native operation changed selected database')
-    return policy.read_snapshot(folder / 'snapshot.xml')
+    snapshot = policy.read_snapshot(folder / 'snapshot.xml')
+    require(same_path(snapshot['database'], database), 'Snapshot uses a different database')
+    if operation != 'snapshot-and-stage':
+        return snapshot
+    staged = policy.read_snapshot(folder / 'staged-snapshot.xml')
+    require(same_path(staged['database'], folder / 'candidate' / 'Candidate.alk'),
+            'Candidate snapshot uses a different database')
+    return snapshot, staged
 
 
-def selected_sources(plan, *, batch_partscheck=False, ca_bundle=None):
+def selected_sources(plan, *, batch_partscheck=False, ca_bundle=None, confirm_online=True):
     require(plan.get('operation') == 'catalog_match_only', 'Unexpected match plan')
     require(not [w for w in plan.get('warnings', []) if w.get('reason') != 'sheet_missing'], 'Unresolved input warnings')
     formal = [r for r in plan['items'] if r.get('sourceKind') == 'formal']
     require(bool(formal), 'No formal parts')
     require(plan.get('region') == 'cn' and plan.get('portalBase') == matcher.PORTALS['cn'],
             'Download receipt reconciliation requires the China catalog match plan')
-    catalog = matcher.Catalog('cn', 25, ca_bundle=ca_bundle)
-    models = list(dict.fromkeys(item['requestedModel'] for item in formal))
-    fresh_results = (catalog.match_batch(models) if batch_partscheck else
-                     {model: catalog.match_single(model) for model in models})
+    fresh_results = {}
+    if confirm_online:
+        catalog = matcher.Catalog('cn', 25, ca_bundle=ca_bundle)
+        models = list(dict.fromkeys(item['requestedModel'] for item in formal))
+        fresh_results = (catalog.match_batch(models) if batch_partscheck else
+                         {model: catalog.match_single(model) for model in models})
     selected = {}
     for item in formal:
         require(item.get('matchStatus') == 'matched' and item.get('eligibleForProject') is True, 'Unresolved formal part')
@@ -164,6 +175,9 @@ def selected_sources(plan, *, batch_partscheck=False, ca_bundle=None):
             require(metadata == selected[item['partNumber']]['identity'], 'Conflicting source identities for one part')
             continue
         require(metadata['portalVersion'] is not None, 'Source plan lacks portal revision token')
+        if not confirm_online:
+            selected[item['partNumber']] = {'identity': metadata}
+            continue
         fresh = fresh_results[item['requestedModel']]
         exact = [c for c in fresh.get('candidates', []) if c['portalId'] == item['portalId']]
         require(not fresh.get('error') and len(exact) == 1, 'Post-download exact source check failed')
@@ -232,6 +246,60 @@ def current_resource_graph(state):
             return None
         rows.append(dict(resource, sha256=sha(path), bytes=path.stat().st_size))
     return policy.resource_graph_manifest(rows)['sha256']
+
+
+def verified_managed_skips(selected, state, snapshot, path_map):
+    """Only skip exact, unchanged catalog identities with verified native and file baselines."""
+    variants = {}
+    for item in snapshot['entities'].values():
+        if item['kind'] == 'part':
+            variants.setdefault(item['number'], []).append(item)
+
+    def matches(item, identity):
+        saved = state['entities'].get(item['key'], {})
+        enrolled = saved.get('identity', {})
+        version = identity['portalVersion']
+        if (type(version) not in (str, int) or version == '' or
+                type(saved.get('portalVersion')) is not type(version) or saved.get('portalVersion') != version or
+                not saved.get('lastSuccessfulRun') or not saved.get('sourceFingerprint') or
+                item['nativeHash'] != saved.get('baselineNativeHash') or
+                item.get('hashAlgorithm') != saved.get('hashAlgorithm') or
+                item.get('manufacturer') != identity['manufacturer'] or
+                enrolled.get('manufacturer') != identity['manufacturer'] or
+                enrolled.get('portalRegion') != identity['portalRegion'] or
+                type(enrolled.get('portalId')) is not int or enrolled['portalId'] != identity['portalId'] or
+                (enrolled.get('uniqueId') and enrolled['uniqueId'] != item.get('uniqueId'))):
+            return False
+        expected_graph = saved.get('baselineResourceGraphHash')
+        if not expected_graph or not isinstance(saved.get('resources'), list):
+            return False
+        try:
+            current = actual_resource_files(item, path_map)
+            recorded = saved['resources']
+            if (policy.resource_graph_manifest(recorded)['sha256'] != expected_graph or
+                    policy.resource_graph_manifest(current)['sha256'] != expected_graph):
+                return False
+            recorded_paths = {row['locator']: row['path'] for row in recorded}
+            return all(row['locator'] in recorded_paths and
+                       same_path(row['path'], recorded_paths[row['locator']]) for row in current)
+        except (OSError, ValueError, KeyError, TypeError, ET.ParseError):
+            return False
+
+    skipped = {}
+    for number, chosen in selected.items():
+        identity = chosen['identity']
+        if identity['partNumber'] != number:
+            continue
+        distribution = variants.get(number, [])
+        if distribution and all(matches(item, identity) for item in distribution):
+            # A missing managed variant must never silently disappear from the review.
+            try:
+                stored_keys = {key for key in state['entities'] if json.loads(key)[:2] == ['part', number]}
+            except (ValueError, TypeError):
+                continue
+            if stored_keys == {item['key'] for item in distribution}:
+                skipped[number] = chosen
+    return skipped
 
 
 def migration_entries(path, database):
@@ -727,9 +795,17 @@ def execute_merge(output, database, managed_root, state, before, candidates, dec
             'state': str(managed_root / 'state.json')}
 
 
-def main(argv=None, *, require_selected_database=False,
-         allow_construction=False, batch_partscheck=False, bulk_inserts=False):
+def configure_native(config, launcher):
     global NATIVE, NATIVE_ENV
+    NATIVE_ENV = dict(os.environ)
+    for key, env in (('eplanPlatformBin', 'EPLAN_PLATFORM_BIN'), ('eplanVariantBin', 'EPLAN_VARIANT_BIN')):
+        if path := config.path_for(key, env=env):
+            NATIVE_ENV[env] = str(path)
+    NATIVE = launcher.resolve(strict=True)
+
+
+def main(argv=None, *, require_selected_database=False,
+         allow_construction=False, batch_partscheck=False, bulk_inserts=False, skipped_before_download=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--database', type=Path, required=True)
     parser.add_argument('--managed-dir', '--managed-root', dest='managed_dir', type=Path)
@@ -746,11 +822,7 @@ def main(argv=None, *, require_selected_database=False,
     args = parser.parse_args(argv)
     config = load_config(args.config)
     ca_bundle = config.path_for('caBundle', cli=args.ca_bundle)
-    NATIVE_ENV = dict(os.environ)
-    for key, env in (('eplanPlatformBin', 'EPLAN_PLATFORM_BIN'), ('eplanVariantBin', 'EPLAN_VARIANT_BIN')):
-        if path := config.path_for(key, env=env):
-            NATIVE_ENV[env] = str(path)
-    NATIVE = args.native_launcher.resolve(strict=True)
+    configure_native(config, args.native_launcher)
     database, output = args.database.resolve(strict=True), args.output.resolve()
     require(database.is_file() and database.suffix.lower() == '.alk', 'Choose an existing file-based EPLAN library')
     managed_root = config.path_for('managedDir', cli=args.managed_dir) or database.parent / 'EplanEngineeringDataPortal'
@@ -764,15 +836,8 @@ def main(argv=None, *, require_selected_database=False,
         with managed_lock(managed_root):
             recover_pending(managed_root, database, output, plan_only)
             state = load_state(managed_root, database)
-            report['stage'] = 'snapshot_before'
+            report['stage'] = 'preparing_sources'
             save_json(report_path, report)
-            before = native_job(output / 'before', 'snapshot', database)
-            if require_selected_database:
-                selection = ET.parse(output / 'before' / 'native-result.xml').getroot()
-                actual = selection.findtext('selectedDatabaseResolved') or selection.findtext('selectedDatabaseAtStart')
-                require(bool(actual) and same_path(actual, database),
-                        'EPLAN selected database differs from the configured production library')
-            preflight_managed_dependencies(before, state)
             selected = selected_sources(read_json(args.match_plan), batch_partscheck=batch_partscheck,
                                         ca_bundle=ca_bundle)
             persistent = managed_root / 'runs' / ('r-' + uuid.uuid4().hex[:16])
@@ -782,10 +847,28 @@ def main(argv=None, *, require_selected_database=False,
             packages = package_metadata(args.result, selected, evidence)
             migrations = migration_entries(args.migration_policy.resolve(), database) if args.migration_policy else {}
             files = [Path(row['path']) for row in evidence['preparedFiles']]
-            overlays, approvals, preserved = apply_overlays(files, before, state, packages, migrations, persistent)
             report['stage'] = 'stage_candidate'
             save_json(report_path, report)
-            staged = native_job(output / 'stage-1', 'stage', output / 'stage-1' / 'Candidate.alk', files)
+            if migrations:
+                before = native_job(output / 'before', 'snapshot', database)
+                overlays, approvals, preserved = apply_overlays(files, before, state, packages, migrations, persistent)
+                staged = native_job(output / 'stage-1', 'stage', output / 'stage-1' / 'Candidate.alk', files)
+                report['planningHost'] = 'separate-for-reviewed-migrations'
+            else:
+                # Without a reviewed migration, overlays are sourced from managed state alone.
+                overlays, approvals, preserved = apply_overlays(files, {'entities': {}}, state, packages, {}, persistent)
+                before, staged = native_job(output / 'before', 'snapshot-and-stage', database, files)
+                report['planningHost'] = 'snapshot-and-stage'
+            if require_selected_database:
+                selection = ET.parse(output / 'before' / 'native-result.xml').getroot()
+                actual = selection.findtext('selectedDatabaseResolved') or selection.findtext('selectedDatabaseAtStart')
+                require(bool(actual) and same_path(actual, database),
+                        'EPLAN selected database differs from the configured production library')
+            preflight_managed_dependencies(before, state)
+            if skipped_before_download:
+                require(verified_managed_skips(skipped_before_download, state, before,
+                                               native_path_map(output / 'before')) == skipped_before_download,
+                        'Previously skipped managed entries changed during download; rerun with fresh state')
             renames = namespace_dependencies(files, before, staged)
             if renames:
                 staged = native_job(output / 'stage-2', 'stage', output / 'stage-2' / 'Candidate.alk', files)

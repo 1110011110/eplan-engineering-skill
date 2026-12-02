@@ -16,7 +16,11 @@ internal static class EplanApiLauncher
         {
             Console.WriteLine("EplanApiLauncher [--platform-bin PATH] [--variant-bin PATH] [--version VERSION] [--worker DLL] [--worker-type TYPE] COMMAND ...");
             Console.WriteLine("Commands: inspect PROJECT.elk OUT.json | audit PROJECT.elk OUT.json");
-            Console.WriteLine("          export-pdf PROJECT.elk OUT.pdf [--scheme NAME] | probe-panel PROJECT.elk OUT.json");
+            Console.WriteLine("          export-pdf PROJECT.elk OUT.pdf [--scheme NAME] [--pages PAGE,...]");
+            Console.WriteLine("          probe-panel PROJECT.elk OUT.json | verify-panel-form PROJECT.elk OUT.json");
+            Console.WriteLine("          verify-all PROJECT.elk OUT-DIR [--tasks inspect,audit,probe-panel,export-pdf] [--scheme NAME]");
+            Console.WriteLine("          create-seed SOURCE.elk|SOURCE.zw1 OUT-DIR [--keep-pages PAGE,...] [--forms FILE.f18,...]");
+            Console.WriteLine("          generate-pages WORKING.elk SPEC.json OUT.json [--pages PAGE,...] [--cabinet ID,...] [--no-backup] [--macro-cache CACHE.json]");
             Console.WriteLine("Custom workers expose public static int Run(string platformBin, string variantBin, string[] arguments).");
             return 0;
         }
