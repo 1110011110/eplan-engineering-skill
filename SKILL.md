@@ -35,6 +35,23 @@ description: "规划和验收 EPLAN 电气工程。适用于工业自动化 A4 �
 3. 在已获授权的库或工程副本中，按功能样页先完成代表回路。核查连接、真 2D、动态部件属性和 PDF，再扩展批次。按具体项目的负载和环境核定选型。
 4. 独立回读原生对象、尺寸、连接与报表，再按交付范围检查 PDF 和存档。记录版本、输入、文件哈希、检查结果与待办。历史证据注明对应版本。
 
+## 交付门禁
+
+交付前明确档位并运行 `release_gate.py`。两档均须用已审核的规格核对全部规划设计页。正式检查保留 PDF 跨页跳转门禁。
+
+- `design-review` 交付原生工程、完整设计页、所有实装箱柜的 `/800` 原生安装板和可点击 PDF。安装板包含原生 `PAN`、`PANP` 和四列嵌入式清单。
+- `full-release` 另外交付原生目录和部件汇总，按实际端子、电缆和 PLC 生成配套原生报表。完成 `.zw1` 恢复、`.zw9` 新建并重刷报表、R01 BOM 对账与静态发布核验。
+
+接管公司母版时，在隔离副本执行 `create-seed --frame` 导入实际 `.fn1`，按需用 `--apply-frame` 更新保留页。开工前核对预计报表种类、原生模板和四列安装板表格。沿 R01 正式行、门户精确查号、项目 `parts.local.json`、`compile_intake_to_spec.py` 逐级交接。按资料补齐规格中的待核项，再进入批量生成和正式门禁。[企业模板和交付流程](references/04-native-workflow-and-qa.md)
+
+## 代表页通过后再批量出图
+
+原生出图依次使用 `setup.ps1`、`compile_intake_to_spec.py`、`EplanApiLauncher.exe generate-pages`、`verify-all` 和 `qa_pdf_visual.py`。先在隔离副本上只生成一页代表回路。通过 `probe-geometry` 读取实际图框、栅格及指定符号变体的原生引脚。布置和连线由标准生成器负责。禁止模型盲算绝对坐标、绕开生成器调用零散 API 或直接扩展到全套图纸。
+
+编译时用 `--layout-mode auto` 选择声明式生成，覆盖交流、24 V、直启和变频、伺服、网络、PLC、现场、安全、操作、总览、安装板和柜门。只使用已核实的器件、变体、端点、尺寸与拓扑。超出可自动表达范围的回路使用已批准的显式样页规格。纯文本模型依据 `verify-all` 的引脚、越框和近距未对齐明细，以及 PDF 报告中的 `repairHints` 修正规格。
+
+代表页须有标题和实际导通。`verify-all` 及 PDF 门禁均返回 `0`，且 `openDevicePins`、`floatingFunctions`、`outOfFramePlacements`、`missingPageTitles` 与 `multiplePowerSuppliesPerPage` 均为 `0`，才可扩展其余页面。图框容量不足时拆页并重新核对端点。按 [原生出图验收流程](references/04-native-workflow-and-qa.md) 留存生成、回读和 PDF 报告。
+
 ## 运行脚本与项目配置
 
 克隆技能后在 PowerShell 运行 `.\setup.ps1`，即可准备本机原生 CLI。缺少 Python 依赖时可运行 `.\setup.ps1 -InstallPythonDeps`。Python 入口为 `python scripts/bootstrap_runtime.py`，支持 `--dry-run` 与 `--rebuild`。EPLAN 2027 默认部署经 SHA256 校验的同仓自研程序，2025/2026 用本机编译器针对实际安装构建通用 API 工具。原生命令使用匹配的 EPLAN、本机启动程序集和相应许可证。
@@ -50,9 +67,10 @@ description: "规划和验收 EPLAN 电气工程。适用于工业自动化 A4 �
 | [公开精确查号](scripts/partscheck_match.py) | `python scripts/partscheck_match.py --model 6GK5008-0BA10-1AB2 --brand SIE --region global --check-2d` |
 | [本机环境预检](scripts/preflight_env.py) | `python scripts/preflight_env.py --eplan-version auto` |
 | [一键初始化](setup.ps1) | `.\setup.ps1 -DryRun` 或 `python scripts/bootstrap_runtime.py --dry-run` |
-| 原生工程命令 | `EplanApiLauncher.exe verify-all project.elk verify`。用 `create-seed` 建工作副本，`generate-pages` 按规格出图，`verify-panel-form` 查原生嵌入式清单，`build-reports` 更新报表和归档 |
+| 原生工程命令 | `EplanApiLauncher.exe verify-all project.elk verify`。用 `create-seed` 建工作副本，`probe-geometry` 查图框和符号几何，`generate-pages` 按规格出图，`verify-panel-form` 查原生嵌入式清单，`build-reports` 更新报表和归档 |
 | [DXF 与原生 2D 宏](references/05-eplan-api-playbook.md) | 原生命令 `render-dxf`、`create-2d-macro`。离线宏质检用 `python scripts/normalize_2d_macro.py --check device.ema` |
 | [工程与采购对账](scripts/diff_bom_procurement.py) | `python scripts/diff_bom_procurement.py --inspect verify/inspect.json --workbook intake.xlsx --fail-on-diff` |
+| [一键交付门禁](scripts/release_gate.py) | `python scripts/release_gate.py --project project.elk --plan project-spec.json --launcher runtime/local-bin/EplanApiLauncher.exe --output-dir review --delivery-mode design-review` |
 | [PDF 视觉门禁](scripts/qa_pdf_visual.py) | `python scripts/qa_pdf_visual.py export.pdf --workers auto --output visual.json` |
 | [生成交付包](scripts/package_release.py) | `python scripts/package_release.py --release-dir release --output-zip release.zip` |
 | [静态发布核验](scripts/inspect_release.py) | `python scripts/inspect_release.py --release-dir release --archive release.zip` |
@@ -60,4 +78,4 @@ description: "规划和验收 EPLAN 电气工程。适用于工业自动化 A4 �
 
 公开查号会把订货号和品牌发往所选门户。认证下载、写库、工程编辑、备份恢复和原生 API 操作用已授权的本机 EPLAN。用原生回读、PDF 门禁和现场适用的项目检查联合验收，核对独立备份与授权副本。
 
-编译规格后处理 `unresolvedItems`，按原生样页补足真实坐标、端点、部件和保护设定。按 [示例规格](templates/project-spec.example.json) 对照五类页面。保留经审定的页名，局部修改用 `--pages` 或 `--cabinet`。确认工作副本身份和回退条件后再生成。[批量生成与验收](references/04-native-workflow-and-qa.md)
+编译规格后处理 `unresolvedItems`，以原厂资料核定端点、部件和保护设定。先用 `--pages` 生成代表页，保留经审定的页名。确认工作副本身份和回退条件后再生成。对照 [24 V 自动布局示例](templates/project-spec.example-auto-power.json) 和 [五类显式规格示例](templates/project-spec.example.json)。

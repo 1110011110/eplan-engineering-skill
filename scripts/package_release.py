@@ -21,7 +21,7 @@ else:
     from inspect_release import file_digest, inspect, safe_name
 
 
-LOCK_SUFFIXES = (".lck", ".flk", ".slk", ".xlk")
+LOCK_SUFFIXES = (".lck",)
 ZIP_TIME = (1980, 1, 1, 0, 0, 0)
 RESERVED_NAME = re.compile(r"(?i)^(?:con|prn|aux|nul|(?:com|lpt)[1-9¹²³])(?:\.|$)")
 
@@ -45,7 +45,7 @@ def checked_entry(path: Path) -> os.stat_result:
     return observed
 
 
-def project_files(root: Path, manifest: Path, archive: Path) -> tuple[list[tuple[str, Path]], list[str]]:
+def project_files(root: Path, manifest: Path, archive: Path, staged_archive: Path | None = None) -> tuple[list[tuple[str, Path]], list[str]]:
     result = []
     locks = []
     seen = set()
@@ -57,7 +57,7 @@ def project_files(root: Path, manifest: Path, archive: Path) -> tuple[list[tuple
             if name.casefold() in seen:
                 raise ValueError(f"Duplicate case-insensitive artifact path: {name}")
             seen.add(name.casefold())
-            if path == manifest or path == archive:
+            if path in (manifest, archive, staged_archive):
                 if not stat.S_ISREG(observed.st_mode):
                     raise ValueError(f"Expected a regular output file: {name}")
                 continue
@@ -74,7 +74,7 @@ def project_files(root: Path, manifest: Path, archive: Path) -> tuple[list[tuple
                 result.append((name, path))
 
     visit(root)
-    if not result:
+    if not result and not locks:
         raise ValueError("No deliverable files found in the release directory")
     if any(PurePosixPath(name).name.casefold() == manifest.name.casefold() for name, _ in result):
         raise ValueError(f"Another artifact has the reserved manifest name: {manifest.name}")
@@ -115,13 +115,15 @@ def check_source(path: Path, name: str, snapshot: dict) -> None:
 
 
 def package(release_dir: Path, output_zip: Path, manifest_name: str = "manifest.json",
-            release_name: str = "v1.1.0") -> dict:
+            release_name: str | None = None) -> dict:
     root = Path(os.path.abspath(release_dir))
     if not stat.S_ISDIR(checked_entry(root).st_mode) or root.resolve() != root:
         raise ValueError("Supply a regular release directory without symbolic links")
     manifest_name = portable_name(manifest_name)
     if "/" in manifest_name or not manifest_name.lower().endswith(".json"):
         raise ValueError("Manifest name must be a single JSON filename")
+    if release_name is None:
+        release_name = root.name
     if not release_name.strip():
         raise ValueError("Release name cannot be empty")
     manifest_path = root / manifest_name
@@ -135,6 +137,8 @@ def package(release_dir: Path, output_zip: Path, manifest_name: str = "manifest.
         if not stat.S_ISREG(checked_entry(output).st_mode):
             raise ValueError("Archive output must be a regular file")
     files, locks = project_files(root, manifest_path, output)
+    if locks:
+        raise ValueError("Close the EPLAN project before packaging. Activity locks: " + ", ".join(locks))
     date = release_date(manifest_path, release_name)
 
     with tempfile.TemporaryDirectory(prefix="eplan-package-") as stage_dir:
@@ -152,8 +156,7 @@ def package(release_dir: Path, output_zip: Path, manifest_name: str = "manifest.
                               ensure_ascii=False, indent=2) + "\n"
         (staged / manifest_name).write_bytes(contents.encode("utf-8"))
 
-        # Verify the exact shipped snapshot. Live EPLAN locks on the source are recorded
-        # but excluded from the snapshot, so the standalone inspector applies normally.
+        # Verify the exact shipped snapshot and ensure it was not changed while building.
         with tempfile.TemporaryDirectory(prefix=".eplan-archive-", dir=output.parent) as zip_dir:
             candidate = Path(zip_dir) / "candidate.zip"
             write_archive(candidate, staged, [manifest_name, *(record["path"] for record in records)])
@@ -163,6 +166,9 @@ def package(release_dir: Path, output_zip: Path, manifest_name: str = "manifest.
                 raise ValueError("Package self-check failed: " + "; ".join(verified["errors"]))
             for (name, source), record in zip(files, records):
                 check_source(source, name, record)
+            current, locks = project_files(root, manifest_path, output, candidate)
+            if locks or current != files:
+                raise ValueError("Release inputs changed during packaging: " + (", ".join(locks) or "file inventory"))
 
             with tempfile.TemporaryDirectory(prefix=".eplan-manifest-", dir=root) as manifest_dir:
                 adjacent = Path(manifest_dir) / manifest_name
@@ -193,7 +199,7 @@ def main(argv=None) -> int:
     parser.add_argument("--release-dir", required=True, type=Path)
     parser.add_argument("--output-zip", required=True, type=Path)
     parser.add_argument("--manifest-name", default="manifest.json")
-    parser.add_argument("--release-name", default="v1.1.0")
+    parser.add_argument("--release-name", help="Release identifier, defaults to the deliverable directory name")
     args = parser.parse_args(argv)
     try:
         result = package(args.release_dir, args.output_zip, args.manifest_name, args.release_name)

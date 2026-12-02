@@ -16,7 +16,7 @@ using G = Eplan.EplApi.DataModel.Graphics;
 namespace EplanEngineering.Runtime
 {
     /// <summary>Builds selected standard pages in a caller-authorized, exclusively opened working project.</summary>
-    public static class EplanStandardGenerators
+    public static partial class EplanStandardGenerators
     {
         public sealed class GenerationResult
         {
@@ -34,12 +34,14 @@ namespace EplanEngineering.Runtime
             public string state { get; set; }
             public int nativeFunctions { get; set; }
             public int nativeConnections { get; set; }
+            public object layoutEvidence { get; set; }
             public string failedStage { get; set; }
             public List<string> unresolvedItems { get; set; }
         }
 
         private static readonly string[] Sections = {
-            "powerPages", "networkPages", "servoPages", "plcModulePages", "panelPages"
+            "powerPages", "networkPages", "servoPages", "plcModulePages", "panelPages",
+            "acPowerPages", "motorPages", "fieldPages", "safetyPages", "operatorPages", "overviewPages", "doorPages"
         };
         private static readonly Regex LocalPage = new Regex(@"^\d+(?:\.\d+)*$");
         private static readonly Regex Structure = new Regex(@"^[A-Za-z0-9_][A-Za-z0-9_.]*$");
@@ -72,6 +74,8 @@ namespace EplanEngineering.Runtime
                 new List<Tuple<string, string, Cable, string>>();
             public readonly Dictionary<string, string> WireNumbers = new Dictionary<string, string>(StringComparer.Ordinal);
             public readonly List<Tuple<PointD, PointD>> PathSegments = new List<Tuple<PointD, PointD>>();
+            public readonly Dictionary<string, string> AutoNets = new Dictionary<string, string>(StringComparer.Ordinal);
+            public object LayoutEvidence;
             public string Stage;
             public int NativeConnectionCount;
             public int MacroCacheHits;
@@ -126,6 +130,12 @@ namespace EplanEngineering.Runtime
                     unresolvedItems = Values(spec.Value, "unresolvedItems").Select(Describe).ToList()
                 };
                 outcomes.Add(outcome);
+                if (Name(spec.Value, "layoutMode") == "auto" &&
+                    (outcome.unresolvedItems.Count != 0 || result.unresolvedItems.Count != 0))
+                {
+                    outcome.unresolvedItems.Add("Resolve the review items in the compiled specification before automatic generation.");
+                    continue;
+                }
                 if (!HasDrawingInput(spec))
                 {
                     outcome.unresolvedItems.Add("Supply checked native placements and connections or measured layout dimensions.");
@@ -145,28 +155,59 @@ namespace EplanEngineering.Runtime
                     drawing.Stage = "create-page";
                     drawing.Page = CreatePage(drawing, projectOptions, counter);
                     {
-                        if (spec.Section == "panelPages")
+                        string layoutMode = Name(spec.Value, "layoutMode");
+                        bool auto = layoutMode == "auto";
+                        if (layoutMode.Length != 0 && layoutMode != "explicit" && !auto)
+                            throw new ArgumentException("layoutMode must be auto or explicit.");
+                        if (spec.Section == "overviewPages")
                         {
-                            drawing.Stage = "place-panel";
-                            Panel(drawing, cache);
+                            drawing.Stage = auto ? "auto-overview-layout" : "place-overview";
+                            Overview(drawing, auto);
+                        }
+                        else if (PanelSection(spec.Section))
+                        {
+                            drawing.Stage = auto ? "auto-panel-layout" : "place-panel";
+                            if (auto) AutoPanel(drawing, cache);
+                            else Panel(drawing, cache);
+                            if (spec.Section == "doorPages") PlaceDoorCutouts(drawing);
                         }
                         else
                         {
-                            foreach (var placement in Table(spec.Value, "placements"))
+                            if (auto)
                             {
-                                drawing.Stage = "place-" + Name(placement, "id");
-                                Place(drawing, placement);
+                                drawing.Stage = "auto-layout-" + spec.Section;
+                                switch (spec.Section)
+                                {
+                                    case "powerPages": AutoPower(drawing); break;
+                                    case "servoPages": AutoServo(drawing); break;
+                                    case "plcModulePages": AutoPlc(drawing); break;
+                                    case "networkPages": AutoNetwork(drawing); break;
+                                    case "acPowerPages":
+                                    case "motorPages":
+                                    case "fieldPages":
+                                    case "safetyPages":
+                                    case "operatorPages": AutoCircuit(drawing); break;
+                                    default: throw new ArgumentException("This page family requires a verified explicit layout.");
+                                }
                             }
-                            drawing.Stage = spec.Section;
-                            switch (spec.Section)
+                            else
                             {
-                                case "powerPages": Power(drawing); break;
-                                case "networkPages": Network(drawing); break;
-                                case "servoPages": Servo(drawing); break;
-                                case "plcModulePages": Plc(drawing); break;
+                                foreach (var placement in Table(spec.Value, "placements"))
+                                {
+                                    drawing.Stage = "place-" + Name(placement, "id");
+                                    Place(drawing, placement);
+                                }
+                                drawing.Stage = spec.Section;
+                                switch (spec.Section)
+                                {
+                                    case "powerPages": Power(drawing); break;
+                                    case "networkPages": Network(drawing); break;
+                                    case "servoPages": Servo(drawing); break;
+                                    case "plcModulePages": Plc(drawing); break;
+                                }
+                                foreach (var route in Table(spec.Value, "wireRoutes"))
+                                    Route(drawing, route);
                             }
-                            foreach (var route in Table(spec.Value, "wireRoutes"))
-                                Route(drawing, route);
                             drawing.Stage = "place-valve-cables";
                             foreach (var valve in Table(spec.Value, "valveCables"))
                                 PlaceValveCable(drawing, valve);
@@ -183,10 +224,14 @@ namespace EplanEngineering.Runtime
                             drawing.Stage = "readback-native-connections";
                             InspectConnections(drawing);
                         }
+                        if (auto && drawing.Missing.Count != 0)
+                            throw new InvalidOperationException("Automatic layout failed native validation: " +
+                                String.Join("; ", drawing.Missing));
 
+                        outcome.layoutEvidence = drawing.LayoutEvidence;
                         outcome.nativeFunctions = drawing.Page.Functions.Concat(drawing.Page.AllPlacements.OfType<Function>())
                             .Where(function => function.IsValid).Select(Id).Distinct().Count();
-                        if (outcome.nativeFunctions == 0 && spec.Section != "panelPages")
+                        if (outcome.nativeFunctions == 0 && !PanelSection(spec.Section) && spec.Section != "overviewPages")
                             throw new InvalidOperationException("No native functions could be placed.");
                         outcome.nativeConnections = drawing.NativeConnectionCount;
                         if (existing != null)
@@ -251,7 +296,7 @@ namespace EplanEngineering.Runtime
                 replacement.Name = prior;
                 if (replacement.Name != prior)
                     throw new InvalidOperationException("Native page rename did not preserve the requested identity.");
-                if (spec.Section != "panelPages")
+                if (!PanelSection(spec.Section) && spec.Section != "overviewPages")
                 {
                     InspectConnections(drawing);
                     if (drawing.Missing.Count != 0)
@@ -269,8 +314,7 @@ namespace EplanEngineering.Runtime
 
         private static void EnsureCompatiblePage(Page existing, SpecPage spec)
         {
-            var expected = spec.Section == "panelPages" ? DocumentTypeManager.DocumentType.PanelLayout :
-                DocumentTypeManager.DocumentType.Circuit;
+            var expected = StandardPageType(spec.Section);
             if (existing.PageType != expected)
                 throw new InvalidOperationException("Refusing to replace a selected page of a different document type.");
             if (!Boolean(spec.Value, "replaceExisting", false))
@@ -311,11 +355,12 @@ namespace EplanEngineering.Runtime
 
         private static bool HasDrawingInput(SpecPage page)
         {
-            return Table(page.Value, "placements").Any() ||
+            return Name(page.Value, "layoutMode") != "" || Table(page.Value, "placements").Any() ||
                 (page.Section == "plcModulePages" && Table(page.Value, "points").Any()) ||
                 (page.Section == "networkPages" && Table(page.Value, "links").Any()) ||
-                (page.Section == "panelPages" && Number(page.Value, "widthMm", 0) > 0 &&
-                Number(page.Value, "heightMm", 0) > 0);
+                (PanelSection(page.Section) && Number(page.Value, "widthMm", 0) > 0 &&
+                Number(page.Value, "heightMm", 0) > 0) ||
+                (page.Section == "overviewPages" && (Has(page.Value, "dxfPath") || Object(page.Value, "overviewTopology").Count != 0));
         }
 
         private static Page CreatePage(Drawing drawing, IDictionary<string, object> options, string counter)
@@ -326,8 +371,7 @@ namespace EplanEngineering.Runtime
             properties.DESIGNATION_LOCATION = spec.Cabinet;
             properties.PAGE_COUNTER = counter;
             var page = new Page();
-            page.Create(drawing.Project, spec.Section == "panelPages" ? DocumentTypeManager.DocumentType.PanelLayout :
-                DocumentTypeManager.DocumentType.Circuit, properties);
+            page.Create(drawing.Project, StandardPageType(spec.Section), properties);
             string expected = "=" + spec.Function + "+" + spec.Cabinet + "/" + counter;
             if (!String.Equals(page.Name, expected, StringComparison.OrdinalIgnoreCase))
                 throw new InvalidOperationException("The host page structure generated a different page name: " + page.Name);
@@ -340,6 +384,17 @@ namespace EplanEngineering.Runtime
             if (frame.Length != 0)
                 page.Properties.PAGE_FORMPLOT = Path.GetFileNameWithoutExtension(frame);
             return page;
+        }
+
+        private static bool PanelSection(string section)
+        {
+            return section == "panelPages" || section == "doorPages";
+        }
+
+        private static DocumentTypeManager.DocumentType StandardPageType(string section)
+        {
+            if (PanelSection(section)) return DocumentTypeManager.DocumentType.PanelLayout;
+            return section == "overviewPages" ? DocumentTypeManager.DocumentType.Graphics : DocumentTypeManager.DocumentType.Circuit;
         }
 
         private static void Place(Drawing drawing, IDictionary<string, object> row)
@@ -474,9 +529,34 @@ namespace EplanEngineering.Runtime
                 item.RemoveArticleReference(reference);
             if (!item.ArticleReferences.Any(reference => reference.PartNr == part && reference.VariantNr == variant))
                 item.AddArticleReference(part, variant, 1);
+            if (Name(drawing.Spec.Value, "layoutMode") == "auto" && item.VisibleName.Length == 0)
+            {
+                string fullName = item.Name;
+                int location = fullName.IndexOf('+');
+                item.VisibleName = location >= 0 ? fullName.Substring(location) : fullName;
+                if (!String.Equals(fullName, item.Name, StringComparison.Ordinal))
+                    item.Name = fullName;
+                item.SwitchLocalPropertyPlacements(true);
+                foreach (var placement in item.PropertyPlacements.Where(value => value.DisplayedProperty.AsInt == 20010).ToArray())
+                    placement.Remove();
+                EplanApiToolkit.ShowProperty(item, Property(20010), item is BoxedDevice
+                    ? new PointD(4, -3) : new PointD(6, 1), 1.6, G.TextBase.JustificationType.TopLeft);
+            }
             var partLabel = Object(row, "partLabel");
-            EplanApiToolkit.ShowPart(item, partLabel.Count == 0 ? new PointD(6, -4) : Point(partLabel),
-                Number(partLabel, "height", 1.6));
+            var partOffset = partLabel.Count == 0 ? new PointD(6, -4) : Point(partLabel);
+            var partHeight = Number(partLabel, "height", 1.6);
+            if (item is BoxedDevice && drawing.Spec.Section == "powerPages" &&
+                Name(drawing.Spec.Value, "layoutMode") == "auto")
+            {
+                // EPLAN does not render the indexed article placement on this black-box variant.
+                // Read the actual article assignment when adding the automatic display label.
+                string assignedPart = item.Properties.FUNC_ARTICLE_PARTNR[1];
+                if (assignedPart != part)
+                    throw new InvalidOperationException("The native box article differs from the verified part: " + id + ".");
+                Label(drawing.Page, assignedPart, new PointD(item.Location.X + partOffset.X,
+                    item.Location.Y + partOffset.Y), partHeight);
+            }
+            else EplanApiToolkit.ShowPart(item, partOffset, partHeight);
             var functionLabel = Object(row, "functionLabel");
             if (description.Length != 0 && functionLabel.Count != 0)
             {
@@ -518,6 +598,11 @@ namespace EplanEngineering.Runtime
                     function.Name = newName;
                 else if (function is Terminal && name.StartsWith(oldName + ":", StringComparison.Ordinal))
                     function.Name = newName + name.Substring(oldName.Length);
+                else if (drawing.Spec.Section == "networkPages" && Name(drawing.Spec.Value, "layoutMode") == "auto" &&
+                    IsSwitchAuxiliaryPin(function) && (name.StartsWith(oldName + ":", StringComparison.OrdinalIgnoreCase) ||
+                    name.StartsWith(oldName + "-", StringComparison.OrdinalIgnoreCase)))
+                    function.Name = newName + (name.StartsWith(oldName + ":", StringComparison.OrdinalIgnoreCase) ?
+                        name.Substring(oldName.Length) : "");
                 else
                     drawing.Missing.Add(id + ": macro contains additional identities requiring review.");
             }
@@ -558,7 +643,8 @@ namespace EplanEngineering.Runtime
             }
         }
 
-        private static void Power(Drawing drawing)
+        private static void Power(Drawing drawing, IDictionary<string, object> generatedDistribution = null,
+            IDictionary<string, object>[] generatedCombBranches = null)
         {
             string supplyId = Name(drawing.Spec.Value, "supplyId");
             var sources = Table(drawing.Spec.Value, "placements").Where(row => Name(row, "role") == "supply").ToArray();
@@ -577,24 +663,19 @@ namespace EplanEngineering.Runtime
             var branches = Table(drawing.Spec.Value, "branches").ToArray();
             if (branches.Length == 0)
                 drawing.Missing.Add("Supply has no documented physical branch terminals and downstream groups.");
-            var distribution = Object(drawing.Spec.Value, "distribution");
+            var distribution = generatedDistribution ?? Object(drawing.Spec.Value, "distribution");
             if (distribution.Count != 0 && branches.Length != 0)
             {
                 double y = Number(distribution, "railY");
-                var negative = PlaceComb(drawing, branches, Object(distribution, "returnFeed"), "return", y);
-                var positive = PlaceComb(drawing, branches, Object(distribution, "positiveFeed"), "positive", y);
+                var negative = PlaceComb(drawing, generatedCombBranches ?? branches, Object(distribution, "returnFeed"), "return", y);
+                var positive = PlaceComb(drawing, generatedCombBranches ?? branches, Object(distribution, "positiveFeed"), "positive", y);
                 if (negative != null && positive != null && negative.Item2 >= positive.Item1)
                     throw new ArgumentException("Keep the two comb rails disjoint, with 0 V entirely left of +24 V.");
             }
             var seen = new HashSet<string>(StringComparer.Ordinal);
             foreach (var branch in branches)
             {
-                int number = Integer(branch, "number", 0);
-                int segment = Integer(branch, "segment", 0);
-                if (number < 1 || number > 99 || segment < 0 || segment > 99)
-                    throw new ArgumentException("Branch and optional transfer segment must be two-digit values.");
-                string suffix = group.ToString("00", Invariant) + number.ToString("00", Invariant) +
-                    (segment == 0 ? "" : segment.ToString("00", Invariant));
+                string suffix = PowerBranchSuffix(branch, group);
                 if (!seen.Add(suffix))
                     throw new ArgumentException("Duplicate 24 V branch or transfer segment: " + suffix);
                 string positive = Name(branch, "positive");
@@ -619,6 +700,16 @@ namespace EplanEngineering.Runtime
             }
         }
 
+        private static string PowerBranchSuffix(IDictionary<string, object> branch, int group)
+        {
+            int number = Integer(branch, "number", 0);
+            int segment = Integer(branch, "segment", 0);
+            if (number < 1 || number > 99 || segment < 0 || segment > 99)
+                throw new ArgumentException("Branch and optional transfer segment must be two-digit values.");
+            return group.ToString("00", Invariant) + number.ToString("00", Invariant) +
+                (segment == 0 ? "" : segment.ToString("00", Invariant));
+        }
+
         private static Tuple<double, double> PlaceComb(Drawing drawing, IEnumerable<IDictionary<string, object>> branches,
             IDictionary<string, object> source, string field, double railY)
         {
@@ -640,6 +731,8 @@ namespace EplanEngineering.Runtime
                     return null;
                 }
                 var target = new Dictionary<string, object> { { "pin", Name(branch, field + "Pin") } };
+                if (Has(branch, field + "PinIndex"))
+                    target["pinIndex"] = branch[field + "PinIndex"];
                 int index = PinIndex(endpoint, target);
                 exits.Add(Tuple.Create(endpoint, index, AbsolutePin(endpoint, index)));
             }
@@ -679,9 +772,9 @@ namespace EplanEngineering.Runtime
         private static void Network(Drawing drawing)
         {
             string switchId = Name(drawing.Spec.Value, "switchId");
-            if (switchId.Length == 0 || !drawing.Functions.ContainsKey(switchId))
+            if (switchId.Length != 0 && !drawing.Functions.ContainsKey(switchId))
                 drawing.Missing.Add("Switch must have an approved physical placement.");
-            else if (!drawing.InsertedMacros.Contains(switchId))
+            else if (switchId.Length != 0 && !drawing.InsertedMacros.Contains(switchId))
                 drawing.Missing.Add("Switch shown as a schematic box. Verify the actual 2D macro and port locations before release.");
             var links = Table(drawing.Spec.Value, "links").ToArray();
             if (links.Length == 0)
@@ -961,6 +1054,10 @@ namespace EplanEngineering.Runtime
 
         private static bool IsOutput(IDictionary<string, object> point)
         {
+            if (Name(point, "moduleSide") == "top" &&
+                (Name(point, "direction").Equals("POWER", StringComparison.OrdinalIgnoreCase) ||
+                 Name(point, "direction").Equals("COMMON", StringComparison.OrdinalIgnoreCase)))
+                return true;
             switch (Required(point, "direction").ToUpperInvariant())
             {
                 case "DO": case "AO": case "FDO": case "OUTPUT": return true;
@@ -969,7 +1066,7 @@ namespace EplanEngineering.Runtime
             }
         }
 
-        private static void Panel(Drawing drawing, EplanApiToolkit.MacroOriginOffsetCache cache)
+        private static void Panel(Drawing drawing, EplanApiToolkit.MacroOriginOffsetCache cache, bool auto = false)
         {
             var spec = drawing.Spec.Value;
             double width = Positive(spec, "widthMm");
@@ -977,14 +1074,15 @@ namespace EplanEngineering.Runtime
             double scale = Positive(spec, "scale");
             var origin = new PointD(Number(spec, "x", 10 * scale), Number(spec, "y", 12 * scale));
             var edge = new PointD(origin.X + width, origin.Y + height);
-            if (edge.X / scale > 297 || edge.Y / scale > 210 || origin.X < 0 || origin.Y < 0)
+            if (!auto && (edge.X / scale > 297 || edge.Y / scale > 210 || origin.X < 0 || origin.Y < 0))
                 throw new ArgumentException("Measured panel and chosen scale must fit A4 landscape.");
             drawing.Page.Properties.PAGE_SCALE = scale;
             string panelTag = Name(spec, "panelTag");
             var panel = new Function();
             panel.Create(drawing.Page, Variant(drawing, "SPECIAL", "PAN", 0), origin, edge);
             panel.Name = drawing.Tag(panelTag.Length == 0 ? drawing.Spec.Counter + "UE1" : panelTag);
-            panel.Properties.FUNC_TEXT = Text(Name(spec, "title"));
+            if (!auto)
+                panel.Properties.FUNC_TEXT = Text(Name(spec, "title"));
             var placed = new List<Function>();
             var zones = Table(spec, "expansionZones").ToArray();
             double? networkY = null;
@@ -1082,11 +1180,18 @@ namespace EplanEngineering.Runtime
                 Label(drawing.Page, label.Length == 0 ? "I/O expansion reserve" : label,
                     new PointD(point.X + scale, point.Y + scale), 1.4 * scale);
             }
+            var articleLabels = new HashSet<string>(placed.SelectMany(article => article.ArticleReferences).Select(item => item.PartNr),
+                StringComparer.Ordinal);
             EplanApiToolkit.CleanMacroMetadata(drawing.Page.AllFirstLevelPlacements,
                 text => !(text is G.PropertyPlacement) &&
-                    Regex.IsMatch(MacroLabel(text), @"(?i)\.(?:ema|emp)\b|\bpanel layout\b|^\s*variant [A-H]\s*$"));
+                    (Regex.IsMatch(MacroLabel(text), @"(?i)\.(?:ema|emp)\b|\bpanel layout\b|^\s*variant [A-H]\s*$") ||
+                        (auto && articleLabels.Contains(MacroLabel(text)))));
             if (placed.Count != 0)
+            {
                 EplanApiToolkit.NumberPanelRows(panel, placed, 4);
+                if (auto)
+                    PositionAutomaticPanelLegends(placed, scale, Boolean(spec, "alternateLegendSide", false));
+            }
             string form = Name(spec, "embeddedForm");
             if (form.Length != 0)
             {
@@ -1125,6 +1230,8 @@ namespace EplanEngineering.Runtime
         private static string MacroPath(Project project, IDictionary<string, object> row,
             IDictionary<string, object> device, string specificKey)
         {
+            if (specificKey == "schematicMacroPath" && Boolean(row, "nativeSymbolOnly", false))
+                return "";
             string macro = First(row, specificKey, "macroPath");
             if (macro.Length == 0)
                 macro = First(device, specificKey, "macroPath");
@@ -1180,24 +1287,28 @@ namespace EplanEngineering.Runtime
             NativePath(drawing, vertices);
             string number = Name(route, "number");
             if (number.Length != 0)
-            {
-                var middle = new PointD((vertices[0].X + vertices[1].X) / 2, (vertices[0].Y + vertices[1].Y) / 2);
-                var definition = (ConnectionDefinitionPoint)SymbolReference.Create(Variant(drawing, "SPECIAL", "CDPNG", 0), drawing.Page);
-                definition.Location = middle;
-                bool assigned = false;
-                try { definition.Properties.CDP_CON_DESIGNATION = number; assigned = true; }
-                catch (BaseException) { }
-                if (!assigned)
-                    try { definition.Properties.CONNECTION_DESIGNATION = number; assigned = true; }
-                    catch (BaseException) { }
-                if (assigned)
-                    EplanApiToolkit.ShowProperty(definition, Property(31011), new PointD(-1, 0), 1.45,
-                        G.TextBase.JustificationType.MiddleRight);
-                else
-                    drawing.Missing.Add("Wire designation " + number + " requires the host's native label property.");
-                drawing.WireNumbers.Add(Id(a) + ":" + p.ToString(Invariant) + "|" + Id(b) + ":" + q.ToString(Invariant), number);
-            }
+                PlaceWireNumber(drawing, a, p, b, q, number,
+                    new PointD((vertices[0].X + vertices[1].X) / 2, (vertices[0].Y + vertices[1].Y) / 2));
             Expect(drawing, a, p, b, q);
+        }
+
+        private static void PlaceWireNumber(Drawing drawing, SymbolReference a, int p, SymbolReference b, int q,
+            string number, PointD point)
+        {
+            var definition = (ConnectionDefinitionPoint)SymbolReference.Create(Variant(drawing, "SPECIAL", "CDPNG", 0), drawing.Page);
+            definition.Location = point;
+            bool assigned = false;
+            try { definition.Properties.CDP_CON_DESIGNATION = number; assigned = true; }
+            catch (BaseException) { }
+            if (!assigned)
+                try { definition.Properties.CONNECTION_DESIGNATION = number; assigned = true; }
+                catch (BaseException) { }
+            if (assigned)
+                EplanApiToolkit.ShowProperty(definition, Property(31011), new PointD(-1, 0), 1.45,
+                    G.TextBase.JustificationType.MiddleRight);
+            else
+                drawing.Missing.Add("Wire designation " + number + " requires the host's native label property.");
+            drawing.WireNumbers.Add(Id(a) + ":" + p.ToString(Invariant) + "|" + Id(b) + ":" + q.ToString(Invariant), number);
         }
 
         private static void PlaceValveCable(Drawing drawing, IDictionary<string, object> spec)
@@ -1312,6 +1423,7 @@ namespace EplanEngineering.Runtime
             var connections = Connections(drawing);
             drawing.NativeConnectionCount = connections.Length;
             var pairs = new HashSet<string>(StringComparer.Ordinal);
+            var nativeNets = new EplanProjectCli.ConnectedGroups();
             var cablePairs = new HashSet<Tuple<string, string, string, string>>();
             var cableTally = new Dictionary<string, int>(StringComparer.Ordinal);
             foreach (var connection in connections)
@@ -1322,6 +1434,12 @@ namespace EplanEngineering.Runtime
                     string b = Id(connection.EndSymbolReference) + ":" + connection.EndIndex.ToString(Invariant);
                     pairs.Add(a + "|" + b);
                     pairs.Add(b + "|" + a);
+                    string netA, netB;
+                    if (drawing.AutoNets.TryGetValue(a, out netA) && drawing.AutoNets.TryGetValue(b, out netB))
+                    {
+                        if (netA == netB) nativeNets.Join(a, b);
+                        else drawing.Missing.Add("Native auto layout joined distinct declared nets: " + a + " to " + b + ".");
+                    }
                     var routedCable = connection.CableDefinitionLine;
                     if (routedCable != null && routedCable.IsValid)
                     {
@@ -1342,7 +1460,8 @@ namespace EplanEngineering.Runtime
                 }
             }
             foreach (var expected in drawing.ExpectedConnections)
-                if (!pairs.Contains(expected.Item1 + "|" + expected.Item2))
+                if (!pairs.Contains(expected.Item1 + "|" + expected.Item2) &&
+                    nativeNets.Root(expected.Item1) != nativeNets.Root(expected.Item2))
                     drawing.Missing.Add("Native readback did not resolve " + expected.Item1 + " to " + expected.Item2 + ".");
             foreach (var expected in drawing.ExpectedCableConnections)
                 if (!cablePairs.Contains(Tuple.Create(expected.Item1, expected.Item2, expected.Item3.Name, expected.Item4)))

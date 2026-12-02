@@ -25,21 +25,29 @@ class PackageReleaseTests(unittest.TestCase):
         self.artifact = self.root / "evidence.txt"
         self.artifact.write_bytes(b"Test evidence\n")
 
-    def test_repeatable_and_excludes_all_activity_locks(self):
-        locks = ("run.lck", "run.FLK", "run.slK", "run.xlk", ".lck", ".flk", ".slk", ".xlk")
-        for item in locks:
+    def test_repeatable_and_preserves_native_storage_descriptors(self):
+        descriptors = ("functions.FLK", "symbols.slK", "settings.xlk")
+        for item in descriptors:
             (self.root / item).touch()
-        with patch.dict(os.environ, {"SOURCE_DATE_EPOCH": "1704067200"}):
+        with patch.object(os, "environ", {**os.environ, "SOURCE_DATE_EPOCH": "1704067200"}):
             first = package(self.root, self.archive, "release.json", "test")
             os.utime(self.artifact, (1_700_000_000, 1_700_000_000))
             second = package(self.root, self.archive, "release.json", "test")
         self.assertEqual(first["sha256"], second["sha256"])
-        self.assertEqual(first["excludedLocks"], sorted(locks))
+        self.assertEqual(first["excludedLocks"], [])
         with zipfile.ZipFile(self.archive) as archive:
-            self.assertEqual(archive.namelist(), ["evidence.txt", "release.json"])
+            self.assertEqual(archive.namelist(), sorted(["evidence.txt", "release.json", *descriptors]))
             manifest = json.loads(archive.read("release.json"))
             self.assertEqual(manifest["date"], "2024-01-01")
             self.assertEqual(manifest["files"][0]["bytes"], self.artifact.stat().st_size)
+
+    def test_activity_lock_blocks_packaging_and_preserves_existing_package(self):
+        package(self.root, self.archive)
+        previous = self.archive.read_bytes()
+        (self.root / "project.LcK").touch()
+        with self.assertRaisesRegex(ValueError, "Activity locks: project.LcK"):
+            package(self.root, self.archive)
+        self.assertEqual(self.archive.read_bytes(), previous)
 
     def test_independent_release_inspection(self):
         result = package(self.root, self.archive)

@@ -23,7 +23,8 @@ namespace EplanEngineering.Runtime
                 throw new ArgumentException("Supply a command, input and output. Run the launcher with --help.");
             string command = arguments[0];
             if (!new[] { "inspect", "audit", "probe-panel", "export-pdf", "verify-all", "create-seed",
-                "verify-panel-form", "generate-pages", "build-reports", "render-dxf", "create-2d-macro" }.Contains(command))
+                "verify-panel-form", "generate-pages", "build-reports", "render-dxf", "create-2d-macro",
+                "probe-geometry" }.Contains(command))
                 throw new ArgumentException("Unknown command: " + command);
             int positionals = command == "generate-pages" ? 4 : command == "render-dxf" || command == "create-2d-macro" ? 5 : 3;
             if (arguments.Length < positionals)
@@ -32,12 +33,14 @@ namespace EplanEngineering.Runtime
             switch (command)
             {
                 case "export-pdf": permitted = new[] { "--scheme", "--pages" }; break;
-                case "verify-all": permitted = new[] { "--tasks", "--scheme" }; break;
-                case "create-seed": permitted = new[] { "--keep-pages", "--forms" }; break;
+                case "audit": permitted = new[] { "--delivery-mode", "--plan", "--expected-frame" }; break;
+                case "verify-all": permitted = new[] { "--tasks", "--scheme", "--delivery-mode", "--plan", "--expected-frame" }; break;
+                case "create-seed": permitted = new[] { "--keep-pages", "--forms", "--frame", "--apply-frame" }; break;
                 case "generate-pages": permitted = new[] { "--pages", "--cabinet", "--no-backup", "--macro-cache" }; break;
                 case "build-reports": permitted = new[] { "--forms", "--export-pdf", "--scheme", "--backup-zw1",
-                    "--base-zw9", "--verify-restore" }; break;
+                    "--base-zw9", "--verify-restore", "--verify-base", "--allow-incomplete", "--plan" }; break;
                 case "render-dxf": permitted = new[] { "--scale", "--offset", "--create-page", "--no-backup" }; break;
+                case "probe-geometry": permitted = new[] { "--page", "--library", "--symbol", "--variant" }; break;
                 default: permitted = new string[0]; break;
             }
             var options = ParseOptions(arguments, positionals, permitted);
@@ -52,6 +55,17 @@ namespace EplanEngineering.Runtime
                 throw new DirectoryNotFoundException("The companion EPLAN .edb project directory is missing.");
             string suffix = command == "export-pdf" ? ".pdf" : ".json";
             bool directoryOutput = command == "verify-all" || command == "create-seed" || command == "build-reports";
+            string plan = Option(options, "--plan");
+            if (plan != null)
+            {
+                plan = Path.GetFullPath(plan);
+                string[] generated = command == "verify-all" ?
+                    new[] { "audit.json", "inspect.json", "verify-all.json", "probe-panel.json", "project.pdf" } :
+                    new[] { "build-reports.json", "project.pdf", "project.zw1", "project.zw9" };
+                if (directoryOutput ? generated.Any(name => Path.Combine(output, name).Equals(plan, StringComparison.OrdinalIgnoreCase)) :
+                    output.Equals(plan, StringComparison.OrdinalIgnoreCase))
+                    throw new ArgumentException("The verification output must differ from the supplied page plan.");
+            }
             if ((!directoryOutput && !String.Equals(Path.GetExtension(output), suffix, StringComparison.OrdinalIgnoreCase)) ||
                 output.Equals(database, StringComparison.OrdinalIgnoreCase) ||
                 output.StartsWith(database + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
@@ -61,7 +75,7 @@ namespace EplanEngineering.Runtime
                 CheckSeedDestination(input, output);
             if (command == "generate-pages" || command == "build-reports" || command == "render-dxf")
                 AuthorizeWorkingCopy(input, new JavaScriptSerializer());
-            if (command == "create-2d-macro")
+            if (command == "create-2d-macro" || command == "probe-geometry")
             {
                 EnsureOutputOutsideDatabase(input);
                 if ((File.GetAttributes(database) & FileAttributes.ReparsePoint) != 0)
@@ -86,11 +100,15 @@ namespace EplanEngineering.Runtime
                         return RenderDxf(manager, input, arguments[2], Path.GetFullPath(arguments[3]), output, options, version);
                     if (command == "create-2d-macro")
                         return Create2dMacro(manager, input, Path.GetFullPath(arguments[2]), Path.GetFullPath(arguments[3]), output, version);
+                    if (command == "probe-geometry")
+                        return ProbeGeometry(manager, input, output, options, version);
                     var project = manager.OpenProject(input, ProjectManager.OpenMode.ReadOnly, false);
                     if (project == null || !project.IsValid)
-                        throw new InvalidOperationException("EPLAN did not open the project read-only.");
+                        throw new InvalidOperationException("EPLAN did not open the project.");
                     try
                     {
+                        if (!project.IsReadOnly)
+                            throw new InvalidOperationException("EPLAN did not open the project read-only.");
                         var pages = project.Pages.Where(page => page.IsValid).ToArray();
                         if (command == "export-pdf")
                         {
@@ -111,7 +129,7 @@ namespace EplanEngineering.Runtime
                         {
                             var connections = new DMObjectsFinder(project).GetConnections(null).Where(connection => connection.IsValid).ToArray();
                             if (command == "audit")
-                                data = Audit(project, pages, connections, out result);
+                                data = Audit(project, pages, connections, options, out result);
                             else
                                 data = Inspect(project, pages, connections);
                         }
@@ -267,7 +285,8 @@ namespace EplanEngineering.Runtime
             catch (BaseException ex) { return new { reference, status = "unreadable", detail = ex.Message }; }
         }
 
-        private static object Audit(Project project, Page[] pages, Connection[] connections, out int exit)
+        private static object Audit(Project project, Page[] pages, Connection[] connections,
+            Dictionary<string, string> options, out int exit)
         {
             var functions = pages.SelectMany(page => page.Functions).Where(item => item.IsValid).ToArray();
             var wireConnections = connections.Where(connection => Read(() => connection.RepresentationType) == "Circuit" &&
@@ -293,6 +312,10 @@ namespace EplanEngineering.Runtime
                 }
             }
 
+            var geometry = AuditGeometry(pages, functions, wireConnections, pinSet);
+            var deliverables = InspectDeliverables(project, pages, options);
+            var standards = AuditDrawingStandards(pages, functions, wireConnections,
+                Option(options, "--expected-frame"), Option(options, "--delivery-mode") != null);
             var mainCables = functions.OfType<Cable>().Where(item => item.IsMainFunction).ToArray();
             var zeroCables = mainCables.Where(item => !cableSet.Contains(item.Name)).Select(Device).ToArray();
             var duplicateCables = mainCables.GroupBy(item => item.Name, StringComparer.Ordinal).Where(group => group.Count() > 1)
@@ -305,7 +328,8 @@ namespace EplanEngineering.Runtime
                 .Select(pin => new { device = Device(pin.item), index = pin.index, pin = pin.pin })).ToArray();
 
             var terminals = functions.OfType<Terminal>().Where(item => item.IsPlaced &&
-                item.Page.PageType == DocumentTypeManager.DocumentType.Circuit && !IsSpare(item));
+                item.Page.PageType == DocumentTypeManager.DocumentType.Circuit && !IsSpare(item) &&
+                !geometry.UnusedAuxiliaryObjectIds.Contains(Id(item)));
             var incompleteTerminals = terminals.Select(item =>
                 new { item, internalCount = item.InternalConnections.Length, externalCount = item.ExternalConnections.Length,
                     nativeBridges = CountTerminalJumpers(item) })
@@ -340,18 +364,39 @@ namespace EplanEngineering.Runtime
                 wireConnections.Length == 0;
             int findings = zeroCables.Length + duplicateCables.Length + missingCableTypes.Length + openBreakers.Length +
                 incompleteTerminals.Length + unpaired.Length + wrongStar.Length + macros.Length + missingParts.Length +
-                (emptySchematicGraph ? 1 : 0);
+                (emptySchematicGraph ? 1 : 0) + geometry.Findings + standards.Findings + deliverables.requiredFailures;
             exit = findings == 0 ? 0 : 2;
             return new
             {
                 counts = new { pages = pages.Length, connections = connections.Length, circuitConnections = wireConnections.Length,
-                    mainCables = mainCables.Length, findings },
+                    mainCables = mainCables.Length, findings,
+                    openDevicePins = geometry.OpenDevicePins.Length, floatingFunctions = geometry.FloatingFunctions.Length,
+                    outOfFramePlacements = geometry.OutOfFramePlacements.Length, nearMissPins = geometry.NearMissPins.Length,
+                    missingPageTitles = geometry.MissingPageTitles.Length, multiplePowerSuppliesPerPage = geometry.Multiple24VSupplies.Length,
+                    unavailablePageFrames = geometry.UnavailablePageFrames.Length,
+                    unreadablePlacementBounds = geometry.UnreadablePlacementBounds.Length,
+                    unusedAuxiliaryPins = geometry.UnusedAuxiliaryPins.Length,
+                    inconsistentPlotFrames = standards.InconsistentPlotFrames.Length,
+                    missingTitleBlockFields = standards.MissingTitleBlockFields.Length,
+                    pageBandViolations = standards.PageBandViolations.Length,
+                    visibleNamePrefixMismatches = standards.VisibleNamePrefixMismatches.Length,
+                    wireColorMismatches = standards.WireColorMismatches.Length,
+                    cableCoreOverrides = standards.CableCoreOverrides.Length },
                 passed = findings == 0, zeroSchematicConnections = emptySchematicGraph,
                 zeroConn = zeroCables, dupMainCables = duplicateCables, openBrkPins = openBreakers,
                 singleSideTerms = incompleteTerminals, unpairedIP = unpaired, interruptionStarMismatch = wrongStar,
                 MacroBox = macros, missingPartNr = missingParts, FUNC_CABLETYPE = missingCableTypes,
                 PAN = panels, PANP = articlePlacements,
-                scope = "Saved circuit connections; findings require review of intended spare/unused engineering points and approved topology."
+                openDevicePins = geometry.OpenDevicePins, floatingFunctions = geometry.FloatingFunctions,
+                outOfFramePlacements = geometry.OutOfFramePlacements, nearMissPins = geometry.NearMissPins,
+                missingPageTitles = geometry.MissingPageTitles, multiplePowerSuppliesPerPage = geometry.Multiple24VSupplies,
+                unavailablePageFrames = geometry.UnavailablePageFrames, unreadablePlacementBounds = geometry.UnreadablePlacementBounds,
+                unusedAuxiliaryPins = geometry.UnusedAuxiliaryPins,
+                inconsistentPlotFrames = standards.InconsistentPlotFrames, missingTitleBlockFields = standards.MissingTitleBlockFields,
+                pageBandViolations = standards.PageBandViolations, visibleNamePrefixMismatches = standards.VisibleNamePrefixMismatches,
+                wireColorMismatches = standards.WireColorMismatches, cableCoreOverrides = standards.CableCoreOverrides,
+                deliverables,
+                scope = "Saved circuit connections and native placement geometry. Near misses are diagnostic, not inferred connections."
             };
         }
 

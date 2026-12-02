@@ -30,7 +30,13 @@ IDENTITY = re.compile(r"[A-Za-z0-9_][-A-Za-z0-9_.]*")
 PAGE_NAME = re.compile(r"=[A-Za-z0-9_][-A-Za-z0-9_.]*\+[A-Za-z0-9_][-A-Za-z0-9_.]*/[1-9]\d*(?:\.\d+)?")
 POINT_TYPES = {"DI": "DI", "DO": "DO", "AI": "AI", "AO": "AO", "F-DI": "DI", "F-DO": "DO"}
 NETWORK_PURPOSES = {"PROFINET", "ETHERNET", "MODBUS TCP", "ETHERNET/IP", "工业以太网", "网络通信"}
-PAGE_KINDS = ("powerPages", "networkPages", "servoPages", "plcModulePages", "panelPages")
+PAGE_BANDS = {
+    "overviewPages": (1, 2), "acPowerPages": (10, 19), "powerPages": (20, 49),
+    "motorPages": (50, 99), "servoPages": (50, 99), "networkPages": (105, 149),
+    "plcModulePages": (150, 199), "fieldPages": (200, 599), "safetyPages": (600, 699),
+    "operatorPages": (700, 749), "panelPages": (800, 800), "doorPages": (805, 805),
+}
+PAGE_KINDS = tuple(PAGE_BANDS)
 
 
 @dataclass
@@ -88,7 +94,187 @@ def read_object(path):
     return result
 
 
-def compile_spec(path, rules, catalog, *, project_overrides=None):
+def confirmed_auto_power(page):
+    """Recognize topology supplied by an engineer before the native pin and fit gates."""
+    placements, branches = page.get("placements"), page.get("branches")
+    topology = page.get("powerTopology")
+    if (not page.get("group") or not page.get("supplyId") or not placements or not branches
+            or not isinstance(topology, dict) or any(page.get(key) for key in ("wireRoutes", "distribution", "valveCables"))):
+        return False
+    if not isinstance(placements, list) or not isinstance(branches, list):
+        return False
+    if not all(isinstance(row, dict) and isinstance(row.get("id"), str) and row["id"]
+               and not {"x", "y", "box"} & row.keys()
+               for row in placements):
+        return False
+    placed = {row["id"] for row in placements}
+    protector = topology.get("positiveProtection")
+    if not isinstance(protector, dict):
+        return False
+    endpoints = (topology.get("sourceReturn"), topology.get("sourcePositive"), protector.get("input"),
+                 protector.get("output"))
+    if not all(isinstance(endpoint, dict) and isinstance(endpoint.get("id"), str)
+               and endpoint["id"] in placed and endpoint.get("pin") for endpoint in endpoints):
+        return False
+    return all(isinstance(branch, dict) and all(isinstance(branch.get(role), str)
+               and branch[role] in placed and branch.get(f"{role}Pin") for role in ("positive", "return"))
+               for branch in branches)
+
+
+def compile_auto_power(page, source_id, roots, records, power_records, devices):
+    """Build a native topology for the reviewed 24 VDC source/protector/load pattern."""
+    if len(roots) != 1 or not records:
+        return "24v_auto_requires_one_source_and_direct_branches"
+    root_id, root = roots[0]
+    branch_ids = {ident for ident, _, _, _ in records}
+    if (root_id in branch_ids or any(segment for _, _, _, segment in records)
+            or any(row.at(3) == root_id and ident not in branch_ids for ident, row in power_records.items())):
+        return "24v_auto_requires_same_cabinet_direct_branches"
+    if any(row.at(3) in branch_ids for row in power_records.values()):
+        return "24v_auto_requires_same_cabinet_direct_branches"
+
+    source = devices[source_id]
+    catalog = source.get("catalog") or {}
+    cabinet = page["cabinet"]
+    return_endpoint = f"{source_id}:-V"
+    evidence = catalog.get("source")
+    if (catalog.get("category") != "power-supply" or not {"+V", "-V"} <= catalog.get("pins", {}).keys()
+            or not isinstance(evidence, dict) or not evidence.get("url") or not evidence.get("section")
+            or source["cabinet"] != cabinet or root.at(4) not in ("", cabinet)
+            or root.at(5) != f"{source_id}:+V" or root.at(12) != return_endpoint):
+        return "24v_auto_requires_exact_supply_and_return_pin_evidence"
+
+    protectors = {row.at(11) for _, row, _, _ in records}
+    if len(protectors) != 1 or (protector_id := next(iter(protectors))) not in devices or protector_id == source_id:
+        return "24v_auto_requires_one_explicit_protector"
+    if root.at(11) not in ("", protector_id) or split_ids(root.at(7)) != [protector_id]:
+        return "24v_auto_requires_explicit_supply_to_protector_topology"
+    protector = devices[protector_id]
+    protector_pins = checked_auto_pinout(protector, "protector", ("input", "output"))
+    if protector["cabinet"] != cabinet or protector_pins is None:
+        return "24v_auto_requires_verified_protector_pinout"
+
+    load_pins = {}
+    for ident, row, _, _ in records:
+        targets = split_ids(row.at(7))
+        if (len(targets) != 1 or targets[0] in {source_id, protector_id} or targets[0] in load_pins
+                or row.at(4) not in ("", cabinet) or row.at(5) != f"{protector_id}:{protector_pins['output']}"
+                or row.at(12) != return_endpoint or not row.at(15)):
+            return "24v_auto_requires_explicit_protected_load_and_return_topology"
+        load = devices.get(targets[0]) or {}
+        pins = checked_auto_pinout(load, "load", ("positive", "return"))
+        if load.get("cabinet") != cabinet or pins is None:
+            return "24v_auto_requires_verified_load_pinout"
+        load_pins[targets[0]] = pins
+    selected_ids = [source_id, protector_id, *load_pins]
+    tags = [devices[ident].get("tag") for ident in selected_ids]
+    if (not all(tag for tag in tags) or len({tag.casefold() for tag in tags}) != len(tags)
+            or any(not devices[ident].get("partNumber") or not devices[ident].get("variant") for ident in selected_ids)):
+        return "24v_auto_requires_unique_device_tags_and_exact_eplan_article_variants"
+    if not root.at(15) or not 1 <= page["proposedGroup"] <= 99 or len(records) > 99:
+        return "24v_auto_requires_verified_distribution_and_valid_numbering"
+
+    def dcp(device_id, role, pin, caption, direction):
+        return {"id": f"{device_id}:{pin}", "deviceId": device_id, "role": role,
+                "library": "SPECIAL", "symbol": "DCP", "variant": direction, "pins": [pin],
+                "pinEvidence": caption, "inheritDescription": role != "auxiliary"}
+
+    source_caption = f"{catalog['orderNumber']}: {evidence['section']} ({evidence['url']})"
+    negative = dcp(source_id, "supply", "-V", source_caption, 2)
+    positive = dcp(source_id, "auxiliary", "+V", source_caption, 2)
+    placements = [negative, positive, {"id": protector_id, "deviceId": protector_id, "role": "main",
+                   "library": "IEC_symbol", "symbol": "FA1", "variant": 0,
+                   "pins": [protector_pins["input"], protector_pins["output"]],
+                   "pinEvidence": protector_pins["pinEvidence"]}]
+    by_id = {row["id"]: row for row in page["branches"]}
+    for branch_id, row, _, _ in records:
+        load = split_ids(row.at(7))[0]
+        pins = load_pins[load]
+        return_row = dcp(load, "main", pins["return"], pins["pinEvidence"], 0)
+        positive_row = dcp(load, "auxiliary", pins["positive"], pins["pinEvidence"], 0)
+        placements.extend((return_row, positive_row))
+        by_id[branch_id].update({"return": return_row["id"], "returnPin": pins["return"],
+                                 "positive": positive_row["id"], "positivePin": pins["positive"]})
+    page.update({"group": page["proposedGroup"], "supplyId": negative["id"], "deviceIds": selected_ids,
+                 "placements": placements, "powerTopology": {
+                     "sourceReturn": {"id": negative["id"], "pin": "-V"},
+                     "sourcePositive": {"id": positive["id"], "pin": "+V"},
+                     "positiveProtection": {"input": {"id": protector_id, "pin": protector_pins["input"]},
+                                            "output": {"id": protector_id, "pin": protector_pins["output"]}}}})
+    return None
+
+
+def checked_auto_pinout(device, role, pins):
+    catalog = device.get("catalog") or {}
+    verified = catalog.get("autoPower")
+    if not isinstance(verified, dict) or verified.get("role") != role:
+        return None
+    if any(not isinstance(verified.get(key), str) or not verified[key].strip() for key in (*pins, "pinEvidence")):
+        return None
+    if verified[pins[0]] == verified[pins[1]]:
+        return None
+    return verified
+
+
+def fill_servo_strands(page, records, drive, motor, catalog):
+    """Resolve R01 interface rows through already-reviewed native symbols."""
+    if not page.get("placements"):
+        return
+    verified = defaultdict(list)
+    for row in page["placements"]:
+        if row.get("pinEvidence") and row.get("id") and row.get("deviceId"):
+            for pin in row.get("pins", ()):
+                verified[row["deviceId"], pin].append(row["id"])
+
+    def endpoint(device, port, pin):
+        qualified = f"{port}:{pin}" if port and not pin.startswith(port + ":") else pin
+        for designation in dict.fromkeys((qualified, pin)):
+            ids = verified.get((device, designation), ())
+            if ids:
+                return {"id": ids[0], "pin": designation} if len(ids) == 1 else None
+        return None
+
+    for index, harness in enumerate(page.get("harnesses", ()), 1):
+        if harness.get("strands"):
+            continue
+        record = records.get(harness.get("id"))
+        if record is None:
+            continue
+        interfaces = harness.get("interfaces", ())
+        strands = []
+        for interface in interfaces:
+            source = interface["sourceDeviceId"]
+            target = interface["targetDeviceId"]
+            if {source, target} != {drive, motor} or not interface.get("core") or not interface.get("pinEvidence"):
+                break
+            start = endpoint(source, interface["sourcePort"], interface["sourcePin"])
+            end = endpoint(target, interface["targetPort"], interface["targetPin"])
+            if not start or not end:
+                break
+            if source != drive:
+                start, end = end, start
+            strands.append({"from": start, "to": end, "core": interface["core"], "designation": interface["signal"]})
+        wire_count = number(record.at(10))
+        article = find_part(catalog, record.at(9)) or {}
+        part = harness.get("partNumber") or article.get("eplanPartNumber")
+        if len(strands) != len(interfaces) or len(strands) < 2 or not part or (
+                wire_count is None or int(wire_count) != wire_count or wire_count < len(strands) or
+                wire_count != len(strands) and not harness.get("unusedCoresVerified")):
+            continue
+        if any(len({strand[field] for strand in strands}) != len(strands) for field in ("core", "designation")):
+            continue
+        counter = page["page"].rsplit("/", 1)[1].split(".", 1)[0]
+        harness.update(tag=harness.get("tag") or f"{counter}W{index}", partNumber=part, strands=strands,
+                       wireCount=int(wire_count),
+                       pinEvidence=harness.get("pinEvidence") or ", ".join(dict.fromkeys(
+                           item["pinEvidence"] for item in interfaces)))
+        if not harness.get("variant") and article.get("variant"):
+            harness["variant"] = article["variant"]
+
+
+def compile_spec(path, rules, catalog, *, project_overrides=None, layout_mode=None):
+    if layout_mode not in (None, "auto", "explicit"):
+        raise ValueError("layout_mode must be auto or explicit")
     checked = intake.inspect(path)
     if not checked["workbookUnchanged"]:
         raise ValueError("The workbook changed during inspection.")
@@ -160,8 +346,6 @@ def compile_spec(path, rules, catalog, *, project_overrides=None):
     reserved = {entry["page"] for entry in page_overrides.values() if isinstance(entry, dict)
                 and isinstance(entry.get("page"), str)}
     indices = defaultdict(int)
-    initial_bands = {"powerPages": (20, 49), "servoPages": (50, 99), "networkPages": (105, 149),
-                     "plcModulePages": (150, 199), "panelPages": (800, 899)}
     bands = rules.get("pageBands", [])
     numbering = rules.get("powerNumbering", {})
 
@@ -197,7 +381,7 @@ def compile_spec(path, rules, catalog, *, project_overrides=None):
         preset = page_overrides.get(ident, {})
         if not isinstance(preset, dict):
             raise ValueError(f"Invalid override for {ident}")
-        first, last = band(*initial_bands[kind]) or (None, None)
+        first, last = band(*PAGE_BANDS[kind]) or (None, None)
         if "page" in preset:
             name = preset["page"]
         elif first is not None:
@@ -217,23 +401,65 @@ def compile_spec(path, rules, catalog, *, project_overrides=None):
         if not isinstance(name, str) or not PAGE_NAME.fullmatch(name) or not name.startswith(f"={func}+{cabinet}/"):
             issue(row, "page", "invalid_or_mismatched_page_name", ident)
             return
+        counter = int(name.rsplit("/", 1)[1].split(".", 1)[0])
+        if first is not None and not first <= counter <= last:
+            issue(row, "page", "page_outside_standard_family_band", ident)
+            return
         if name in occupied:
             issue(row, "page", "duplicate_page_name", f"{occupied[name]}, {ident}")
             return
         occupied[name] = ident
+        defaults = {"layoutMode": layout_mode} if layout_mode is not None else {}
         page = merge_record({"id": ident, "page": name, "cabinet": cabinet, "function": func,
-                             "title": title, **data}, preset)
+                             "title": title, **defaults, **data}, preset)
         page.update(id=ident, page=name, cabinet=cabinet, function=func)
         pages[kind].append(page)
         return page
 
+    def require_circuit(page, row, ident):
+        if page is None:
+            return
+        topology = page.get("circuitTopology", {})
+        native_routes = (topology.get("routes") or topology.get("valveCables")
+                         if page.get("layoutMode") == "auto"
+                         else page.get("wireRoutes") or page.get("valveCables"))
+        if not (page.get("placements") and native_routes):
+            issue(row, "placements/routes", "verified_native_circuit_topology_required", ident)
+
     # Preserve formal routes and signal IDs. A prose connection or catalog candidate is not a native pin route.
     power = tables["电源分支"]
+    def alternating(row):
+        voltage = number(row.at(8))
+        configuration = " ".join((row.at(2), row.at(8), row.at(9)))
+        return bool(re.search(r"(?i)\bAC\b|交流", configuration) or
+                    voltage in (110, 120, 208, 220, 230, 240, 380, 400, 415, 440, 460, 480) and
+                    not re.search(r"(?i)\bDC\b|直流", configuration))
+
+    def control_supply(row):
+        return number(row.at(8)) == 24 and not alternating(row)
+
+    ac_rows = defaultdict(list)
+    for ident, row in power.items():
+        voltage = number(row.at(8))
+        if voltage and alternating(row):
+            ac_rows[row.at(6)].append({"id": ident, "parentId": row.at(3), "voltage": voltage,
+                "supplyEndpoint": row.at(5), "phaseConfiguration": row.at(9), "targets": split_ids(row.at(7)),
+                "protection": row.at(11), "conductorScheme": row.at(13), "cableId": row.at(14)})
+    for cabinet, branches in sorted(ac_rows.items()):
+        ident = f"ac:{cabinet}"
+        page = add_page("acPowerPages", ident, cabinet, "AC incoming and distribution", {"branches": branches})
+        require_circuit(page, locations.get(cabinet), ident)
     groups = defaultdict(list)
     for ident, row in power.items():
-        if number(row.at(8)) == 24 and ("电源" in row.at(2) or "供电" in row.at(2)) and row.at(5):
+        if control_supply(row) and ("电源" in row.at(2) or "供电" in row.at(2)) and row.at(5):
             supply = row.at(5).split(":", 1)[0].strip()
-            if supply in devices and devices[supply]["category"] == "电源":
+            is_supply = supply in devices and devices[supply]["category"] == "电源"
+            parent = power.get(row.at(3))
+            if parent and control_supply(parent):
+                parent_supply = parent.at(5).split(":", 1)[0].strip()
+                if not is_supply or supply == parent_supply:
+                    continue
+            if is_supply:
                 groups[(row.at(6), supply)].append((ident, row))
             else:
                 issue(row, "supplyId", "24v_source_requires_exact_device", ident)
@@ -246,11 +472,11 @@ def compile_spec(path, rules, catalog, *, project_overrides=None):
         group = supply_counts[cabinet]
         root_ids = {key for key, _ in roots}
         branches = [(key, row) for root, _ in roots for key, row in by_parent[root]
-                    if key not in root_ids and row.at(6) == cabinet and number(row.at(8)) == 24] or roots
+                    if key not in root_ids and row.at(6) == cabinet and control_supply(row)] or roots
         branch_map = {key: position for position, (key, _) in enumerate(branches, 1)}
         segments = [(key, row, index, segment) for key_parent, index in branch_map.items()
                     for segment, (key, row) in enumerate(by_parent[key_parent], 1)
-                    if key not in root_ids and key not in branch_map and number(row.at(8)) == 24]
+                    if key not in root_ids and key not in branch_map and control_supply(row)]
         data = []
         records = [(key, row, branch_map[key], 0) for key, row in branches] + segments
         for key, row, branch, segment in records:
@@ -261,10 +487,22 @@ def compile_spec(path, rules, catalog, *, project_overrides=None):
                          group <= 99 and branch <= 99 and segment <= 99 else None})
             if not row.at(12) or not row.at(15):
                 issue(row, "returnDomain/distribution", "24v_branch_needs_explicit_physical_distribution", key)
-        planned = add_page("powerPages", f"power:{cabinet}:{supply}", cabinet, "24 VDC distribution",
-                           {"supplyId": supply, "deviceIds": [supply], "proposedGroup": group, "branches": data})
-        if planned and not (planned.get("group") and planned.get("placements") and planned.get("wireRoutes")):
-            issue(locations.get(cabinet), "group/wireRoutes", "power_group_and_terminal_paths_require_confirmation", supply)
+        ident = f"power:{cabinet}:{supply}"
+        definition = {"supplyId": supply, "deviceIds": [supply], "proposedGroup": group, "branches": data}
+        if layout_mode is not None:
+            definition["layoutMode"] = layout_mode
+        planned = add_page("powerPages", ident, cabinet, "24 VDC distribution", definition)
+        if planned:
+            if planned.get("layoutMode") == "auto":
+                if not any(key in page_overrides.get(ident, {}) for key in ("placements", "powerTopology", "branches",
+                                                                           "wireRoutes", "distribution")):
+                    auto_issue = compile_auto_power(planned, supply, roots, records, power, devices)
+                    if auto_issue:
+                        issue(roots[0][1], "powerTopology", auto_issue, supply)
+                if not confirmed_auto_power(planned):
+                    issue(locations.get(cabinet), "powerTopology", "power_auto_topology_requires_verified_pins", supply)
+            elif not (planned.get("group") and planned.get("placements") and planned.get("wireRoutes")):
+                issue(locations.get(cabinet), "group/wireRoutes", "power_group_and_terminal_paths_require_confirmation", supply)
 
     cables = tables["电缆网络"]
     interface_rows = defaultdict(list)
@@ -276,21 +514,23 @@ def compile_spec(path, rules, catalog, *, project_overrides=None):
             interface_rows[row.at(2)].append(detail)
         else:
             issue(row, "interfaces", "incomplete_pin_or_evidence", key)
-    by_cab = defaultdict(list)
+    by_network = defaultdict(list)
     seen_ports = {}
     for key, row in cables.items():
         endpoints = (row.at(3), row.at(5))
         if any(endpoint not in devices and endpoint not in locations for endpoint in endpoints):
             issue(row, "endpoints", "unknown_cable_endpoint", key)
-        switch = next((devices[e] for e in endpoints if e in devices and devices[e]["category"] == "交换机"), None)
+        switches = [e for e in endpoints if e in devices and devices[e]["category"] == "交换机"]
         purpose = row.at(2).upper()
         if purpose not in NETWORK_PURPOSES:
-            if switch is not None and purpose in {"", "其他"}:
+            if switches and purpose in {"", "其他"}:
                 issue(row, "用途", "switch_cable_requires_explicit_purpose", key)
             continue
-        cabinet = switch["cabinet"] if switch is not None else ""
+        switch = switches[0] if switches else None
+        origin = switch or endpoints[0]
+        cabinet = devices[origin]["cabinet"] if origin in devices else origin if origin in locations else ""
         if not cabinet:
-            issue(row, "switchId", "network_requires_explicit_switch_device", key)
+            issue(row, "endpoints", "network_requires_explicit_endpoint_location", key)
             continue
         if not row.at(4) or not row.at(6):
             issue(row, "port", "network_ports_required_on_both_ends", key)
@@ -300,25 +540,28 @@ def compile_spec(path, rules, catalog, *, project_overrides=None):
                 if endpoint in seen_ports and seen_ports[endpoint] != key:
                     issue(row, "port", "reused_physical_network_port", key)
                 seen_ports[endpoint] = key
-        by_cab[cabinet].append({"id": key, "sourceDeviceId": endpoints[0], "sourcePort": row.at(4),
+        by_network[(cabinet, switch)].append({"id": key, "sourceDeviceId": endpoints[0], "sourcePort": row.at(4),
                                 "targetDeviceId": endpoints[1], "targetPort": row.at(6), "cableType": row.at(9),
                                 "lengthMeters": number(row.at(7)), "portEvidence": row.at(14) or None,
-                                "interfaces": interface_rows[key], "physicalLinkKey": [list(endpoint) for endpoint in ends]})
-    for cabinet, links in sorted(by_cab.items()):
+                                "interfaces": interface_rows[key], "physicalLinkKey": [list(endpoint) for endpoint in ends],
+                                "switchBackbone": len(switches) == 2})
+    for (cabinet, switch), links in sorted(by_network.items(), key=lambda item: (item[0][0], item[0][1] or "")):
         refs = list(dict.fromkeys(endpoint for link in links for endpoint in (link["sourceDeviceId"], link["targetDeviceId"])))
-        switches = [ref for ref in refs if devices.get(ref, {}).get("category") == "交换机"]
-        planned = add_page("networkPages", f"network:{cabinet}", cabinet, "Industrial network", {
-            "deviceIds": refs, "switchId": switches[0] if len(switches) == 1 else None, "links": links,
+        distinct_groups = sum(key[0] == cabinet for key in by_network)
+        ident = f"network:{cabinet}" if distinct_groups == 1 else f"network:{cabinet}:{switch or 'direct'}"
+        planned = add_page("networkPages", ident, cabinet, "Industrial network", {
+            "deviceIds": refs, "switchId": switch, "links": links,
         })
         fields = {"sourceX", "sourceY", "targetX", "targetY", "sourceVariant", "targetVariant"}
-        if planned and not (planned.get("links") and all(
-                fields <= link.keys() and link.get("portEvidence") for link in planned["links"])):
+        if planned and not (planned.get("links") and all(link.get("portEvidence") and link.get("cableType") and
+                (planned.get("layoutMode") == "auto" or fields <= link.keys()) for link in planned["links"]) and (
+                planned.get("layoutMode") != "auto" or not planned.get("switchId") or planned.get("placements"))):
             issue(locations.get(cabinet), "portCoordinates", "native_port_positions_need_actual_graphics", cabinet)
 
     for ident, row in sorted(tables["驱动电机"].items()):
         drive, motor = row.at(2), row.at(3)
         if drive not in devices or motor not in devices:
-            issue(row, "drive/motor", "unknown_servo_endpoint", ident)
+            issue(row, "drive/motor", "unknown_drive_endpoint", ident)
             continue
         cabinet = devices[drive]["cabinet"]
         harnesses = []
@@ -331,14 +574,27 @@ def compile_spec(path, rules, catalog, *, project_overrides=None):
         safety_rows = [{"id": key, "controllerId": safety.at(7), "outputDescription": safety.at(9),
                         "evidence": safety.at(15)}
                        for key, safety in tables["安全功能"].items() if ident in split_ids(safety.at(8))]
-        planned = add_page("servoPages", f"servo:{ident}", cabinet, devices[drive]["name"] or ident,
+        drive_type = row.at(4)
+        servo = "伺服" in drive_type or (not re.search(r"直启|变频|软启动|(?i:\bvfd\b|direct)", drive_type)
+                                        and "伺服" in devices[drive]["category"])
+        kind, prefix = ("servoPages", "servo") if servo else ("motorPages", "motor")
+        planned = add_page(kind, f"{prefix}:{ident}", cabinet, devices[drive]["name"] or ident,
                            {"driveId": drive, "motorId": motor, "deviceIds": [drive, motor], "supplyId": row.at(9),
-                            "brake": row.at(10), "harnesses": harnesses, "safetyEvidence": safety_rows, "stoChannels": []})
-        if planned and (row.at(13) or safety_rows) and not (planned.get("stoEvidence") and (
+                            "driveType": drive_type, "brake": row.at(10), "harnesses": harnesses,
+                            "safetyEvidence": safety_rows, "stoChannels": []})
+        if not servo:
+            require_circuit(planned, row, ident)
+            continue
+        if planned and planned.get("layoutMode") == "auto":
+            formal = {harness["id"]: harness for harness in harnesses}
+            planned["harnesses"] = [merge_record(formal.get(item.get("id"), {}), item)
+                                    for item in planned.get("harnesses", ())]
+            fill_servo_strands(planned, cables, drive, motor, catalog)
+        if planned and (row.at(13) or safety_rows or planned.get("layoutMode") == "auto") and not (planned.get("stoEvidence") and (
                 len(planned.get("stoChannels", [])) == 2 or planned.get("stoApplicable") is False)):
             issue(row, "stoChannels", "verify_two_explicit_independent_native_sto_routes", ident)
-        if planned and not (planned.get("harnesses") and all(
-                cable.get("interfaces") or (cable.get("pinEvidence") and cable.get("strands"))
+        if planned and not (planned.get("placements") and planned.get("harnesses") and all(
+                cable.get("pinEvidence") and cable.get("strands") and cable.get("tag") and cable.get("partNumber")
                 for cable in planned["harnesses"])):
             issue(row, "harnesses", "verified_harness_pin_routes_required", ident)
 
@@ -355,9 +611,11 @@ def compile_spec(path, rules, catalog, *, project_overrides=None):
         by_module[module].append({"id": ident, "address": row.at(10), "channel": row.at(9),
                                   "direction": direction, "functionText": row.at(3), "polarity": row.at(5),
                                   "fieldDeviceId": row.at(2), "fieldPin": row.at(16), "usage": row.at(11)})
-        if not row.at(10):
+        if re.search(r"备用|未接线|spare", row.at(11), re.I):
+            by_module[module][-1].update(spare=True, spareEvidence=f"R01 {ident} {row.at(11)}")
+        elif not row.at(10):
             issue(row, "address", "point_address_requires_project_assignment", ident)
-        else:
+        elif row.at(10):
             address_key = (row.at(7), row.at(10).upper())
             if address_key in used_addresses:
                 issue(row, "address", "duplicate_address_in_station", ident)
@@ -375,20 +633,54 @@ def compile_spec(path, rules, catalog, *, project_overrides=None):
                                     {"definitionGroup", "definitionId"} <= point.keys()) for point in planned["points"]):
                 issue(row, "points", "native_module_pin_definitions_require_terminal_evidence", module)
 
+    for ident, row in sorted(tables["安全功能"].items()):
+        controller = devices.get(row.at(7))
+        if controller is None:
+            issue(row, "safetyController", "safety_page_requires_explicit_controller", ident)
+            continue
+        page = add_page("safetyPages", f"safety:{ident}", controller["cabinet"], row.at(2) or ident,
+                        {"triggerIds": split_ids(row.at(3)), "controllerId": row.at(7),
+                         "channels": [row.at(5), row.at(6)], "controlledIds": split_ids(row.at(8)),
+                         "reset": row.at(10), "feedback": row.at(11), "outputDescription": row.at(9),
+                         "safetyEvidence": row.at(15)})
+        require_circuit(page, row, ident)
+
     for cabinet in cabinets:
         ident = cabinet["id"]
         panel_devices = [dev["id"] for dev in devices.values()
                          if dev["cabinet"] == ident and dev["mountingFace"] == "柜内"]
-        if not ident.lower().startswith("c") or not panel_devices:
-            continue
+        door_devices = [dev["id"] for dev in devices.values() if dev["cabinet"] == ident and dev["mountingFace"] == "柜门"]
+        field_devices = [dev["id"] for dev in devices.values() if dev["cabinet"] == ident and
+                         dev["mountingFace"] == "设备现场" and re.search(r"阀|传感器|检测|开关", dev["category"])]
+        for kind, prefix, title, ids in (
+            ("fieldPages", "field", "Field actuators and sensors", field_devices),
+            ("operatorPages", "operator", "Operator and door devices", door_devices),
+        ):
+            if ids:
+                page = add_page(kind, f"{prefix}:{ident}", ident, title, {"deviceIds": ids})
+                require_circuit(page, locations[ident], ident)
         expansion = rules.get("panelLayout", {}).get("plcIoExpansion", {})
-        planned = add_page("panelPages", f"panel:{ident}", ident, "Mounting panel",
-                           {"deviceIds": panel_devices, "placements": [], "expansionZones": [],
-                            "preferNetworkDevicesSameRow": bool(expansion.get("preferNetworkDevicesSameRow")),
-                            "plcIoExpansion": expansion})
-        if planned and not (planned.get("placements") and
-                            all(number(planned.get(key)) for key in ("widthMm", "heightMm", "scale"))):
-            issue(locations[ident], "placements", "panel_needs_exact_usable_area_and_rail_coordinates", ident)
+        for kind, prefix, title, ids in (("panelPages", "panel", "Mounting panel", panel_devices),
+                                          ("doorPages", "door", "Cabinet door", door_devices)):
+            if not ids:
+                continue
+            planned = add_page(kind, f"{prefix}:{ident}", ident, title,
+                               {"deviceIds": ids, "placements": [],
+                                "preferNetworkDevicesSameRow": bool(expansion.get("preferNetworkDevicesSameRow")),
+                                "plcIoExpansion": expansion})
+            if planned and not (planned.get("placements") and
+                    all(number(planned.get(key)) for key in ("widthMm", "heightMm", "scale")) and
+                    (planned.get("layoutMode") != "auto" or planned.get("rails"))):
+                issue(locations[ident], "placements", "panel_needs_exact_usable_area_and_rail_coordinates", f"{prefix}:{ident}")
+            if kind == "doorPages" and planned and not all(planned.get(key) for key in
+                    ("dxfPath", "dxfRegistration", "dxfEvidence", "embeddedForm")):
+                issue(locations[ident], "dxfRegistration", "door_needs_reviewed_dxf_registration_and_legend", ident)
+
+    for ident, preset in sorted(page_overrides.items()):
+        if ident.startswith("overview:") and isinstance(preset, dict):
+            page = add_page("overviewPages", ident, preset.get("cabinet"), preset.get("title", "Equipment overview"), {})
+            if page and not (page.get("dxfPath") and page.get("dxfEvidence") or page.get("overviewTopology")):
+                issue(None, "overview", "overview_requires_verified_geometry", ident)
 
     unused_overrides = set(page_overrides) - set(occupied.values())
     for ident in sorted(unused_overrides):
@@ -407,6 +699,8 @@ def main(argv=None):
     parser.add_argument("--overrides", type=Path)
     parser.add_argument("--catalog", type=Path, default=DEFAULT_CATALOG)
     parser.add_argument("--parts-overrides", type=Path)
+    parser.add_argument("--layout-mode", choices=("auto", "explicit"),
+                        help="Select the default layout mode for pages with reviewed topology and assets.")
     args = parser.parse_args(argv)
     try:
         project = args.overrides or (Path(STANDARD_OVERRIDES) if Path(STANDARD_OVERRIDES).is_file() else None)
@@ -415,7 +709,8 @@ def main(argv=None):
             raise ValueError("Output must be distinct from inputs.")
         overrides = read_object(project) if project else {}
         rules = merge_record(read_object(args.rules), {k: v for k, v in overrides.items() if k != "generation"})
-        spec = compile_spec(args.workbook, rules, load_catalog(args.catalog, local_parts), project_overrides=overrides)
+        spec = compile_spec(args.workbook, rules, load_catalog(args.catalog, local_parts),
+                            project_overrides=overrides, layout_mode=args.layout_mode)
         write_report(args.output, json.dumps(spec, ensure_ascii=False, indent=2) + "\n")
         print(json.dumps({"output": str(args.output), "unresolved": len(spec["unresolvedItems"])}, ensure_ascii=False))
         return 0

@@ -28,7 +28,8 @@ namespace EplanEngineering.Runtime
                 if (!permitted.Contains(option) || options.ContainsKey(option))
                     throw new ArgumentException("Unknown or duplicate option: " + option);
                 if (option == "--no-backup" || option == "--export-pdf" || option == "--backup-zw1" ||
-                    option == "--base-zw9" || option == "--verify-restore" || option == "--create-page")
+                    option == "--base-zw9" || option == "--verify-restore" || option == "--verify-base" ||
+                    option == "--allow-incomplete" || option == "--apply-frame" || option == "--create-page")
                     options.Add(option, "true");
                 else if (++i == arguments.Length || String.IsNullOrWhiteSpace(arguments[i]) ||
                     arguments[i].StartsWith("--", StringComparison.Ordinal))
@@ -91,9 +92,17 @@ namespace EplanEngineering.Runtime
             var unsupported = tasks.Where(task => !supported.Contains(task)).ToArray();
             if (unsupported.Length > 0)
                 throw new ArgumentException("Unknown verification tasks: " + String.Join(", ", unsupported));
+            if (new[] { "--delivery-mode", "--plan", "--expected-frame" }.Any(options.ContainsKey) &&
+                !tasks.Contains("audit"))
+                tasks = tasks.Concat(new[] { "audit" }).ToArray();
             if (options.ContainsKey("--scheme") && !tasks.Contains("export-pdf"))
                 throw new ArgumentException("--scheme requires export-pdf in --tasks.");
 
+            string summary = Path.Combine(directory, "verify-all.json");
+            if (options.ContainsKey("--plan") && tasks.Select(task => Path.Combine(directory,
+                task == "export-pdf" ? "project.pdf" : task + ".json")).Concat(new[] { summary })
+                .Any(path => String.Equals(Path.GetFullPath(options["--plan"]), path, StringComparison.OrdinalIgnoreCase)))
+                throw new ArgumentException("--plan must be separate from verification output files.");
             Directory.CreateDirectory(directory);
             Connection[] connections = null;
             Exception connectionError = null;
@@ -124,7 +133,7 @@ namespace EplanEngineering.Runtime
                             throw new InvalidOperationException("Reading the project connections failed.", connectionError);
                         int status = 0;
                         object data = task == "inspect" ? Inspect(project, pages, connections) : task == "audit"
-                            ? Audit(project, pages, connections, out status) : ProbePanel(project, pages);
+                            ? Audit(project, pages, connections, options, out status) : ProbePanel(project, pages);
                         WriteProjectReport(destination, task, version, project.ProjectName, true, data);
                         result.exitCode = status;
                     }
@@ -139,12 +148,12 @@ namespace EplanEngineering.Runtime
                 results.Add(result);
             }
             int exit = results.Any(result => result.exitCode == 1) ? 1 : results.Any(result => result.exitCode == 2) ? 2 : 0;
-            string summary = Path.Combine(directory, "verify-all.json");
             EnsureOutputOutsideDatabase(summary);
             WriteProjectReport(summary, "verify-all", version, project.ProjectName, true, new
             {
                 passed = exit == 0, exitCode = exit, elapsedMs = total.ElapsedMilliseconds, connectionReadMs,
-                pages = pages.Length, connections = connections == null ? (int?)null : connections.Length, tasks = results.ToArray()
+                pages = pages.Length, connections = connections == null ? (int?)null : connections.Length,
+                deliveryMode = Option(options, "--delivery-mode"), tasks = results.ToArray()
             });
             Console.WriteLine(summary);
             return exit;
@@ -167,9 +176,11 @@ namespace EplanEngineering.Runtime
         {
             var requested = ListOption(options, "--keep-pages");
             var forms = ListOption(options, "--forms");
-            if (forms.Any(form => Path.GetFileName(form) != form ||
-                !String.Equals(Path.GetExtension(form), ".f18", StringComparison.OrdinalIgnoreCase)))
-                throw new ArgumentException("--forms expects installed .f18 form names without a directory.");
+            ValidateReportFormNames(forms);
+            string frame = ResolveInstalledFrame(Option(options, "--frame"));
+            bool applyFrame = options.ContainsKey("--apply-frame");
+            if (applyFrame && frame == null)
+                throw new ArgumentException("--apply-frame requires --frame.");
             string projectName = Path.GetFileNameWithoutExtension(input);
             string projectPath = Path.Combine(outputDirectory, projectName + ".elk");
             Directory.CreateDirectory(outputDirectory);
@@ -182,22 +193,21 @@ namespace EplanEngineering.Runtime
 
             var project = manager.OpenProject(projectPath, ProjectManager.OpenMode.Exclusive, false);
             string[] retained;
+            string[] importedForms;
             int removed = 0;
-            var imported = new List<string>();
             try
             {
                 var pages = project.Pages.Where(page => page.IsValid).ToArray();
                 var keptPages = SelectPages(pages, requested);
                 retained = keptPages.Select(page => page.Name).ToArray();
-                if (forms.Length > 0)
+                importedForms = ImportProjectMasterData(project, forms);
+                if (frame != null)
                 {
-                    var names = new StringCollection();
-                    names.AddRange(forms);
-                    var masterdata = new Masterdata();
-                    var errors = masterdata.AddToProjectEx(project, names);
-                    if (errors.Count != 0)
-                        throw new IOException("Native form import failed: " + String.Join(", ", errors.Keys.Cast<object>()));
-                    imported.AddRange(forms);
+                    ImportProjectMasterData(project, new[] { frame });
+                    SetDefaultPlotFrame(project, frame);
+                    if (applyFrame)
+                        foreach (var page in keptPages)
+                            page.Properties.PAGE_FORMPLOT = Path.GetFileNameWithoutExtension(frame);
                 }
                 var keep = new HashSet<string>(retained, StringComparer.Ordinal);
                 foreach (var page in pages.Where(page => !keep.Contains(page.Name)))
@@ -214,20 +224,66 @@ namespace EplanEngineering.Runtime
                 var names = new HashSet<string>(check.Pages.Where(page => page.IsValid).Select(page => page.Name), StringComparer.Ordinal);
                 if (!names.SetEquals(retained))
                     throw new InvalidOperationException("The reopened seed does not match the requested page set.");
-                if (imported.Count != 0)
+                if (forms.Length != 0 || frame != null)
                 {
-                    var available = new HashSet<string>(new Masterdata().get_ProjectEntries(check)
-                        .Cast<string>().Select(Path.GetFileName), StringComparer.OrdinalIgnoreCase);
-                    if (imported.Any(form => !available.Contains(form)))
-                        throw new InvalidOperationException("The reopened seed does not contain every requested .f18 form.");
+                    var available = ProjectFormNames(new Masterdata(), check);
+                    if (forms.Any(form => !available.Contains(form)) || (frame != null && !available.Contains(frame)))
+                        throw new InvalidOperationException("The reopened seed does not contain all requested master data.");
+                    if (frame != null && (!SameFrameName(ReadDefaultPlotFrame(check), frame) ||
+                        (applyFrame && check.Pages.Where(page => page.IsValid).Any(page => !SameFrameName(
+                            Read(() => page.PlotFrame.Name), frame)))))
+                        throw new InvalidOperationException("The reopened seed did not retain the requested project or page plot frame.");
                 }
             }
             finally { check.Close(); }
             WriteProjectReport(Path.Combine(outputDirectory, "seed-report.json"), "create-seed", version, projectName, false,
                 new { passed = true, project = projectPath, source = input,
-                    keptPages = retained, removedPages = removed, embeddedForms = imported.ToArray() });
+                    keptPages = retained, removedPages = removed, embeddedForms = forms, importedForms,
+                    plotFrame = frame, applyFrame, defaultFrameVerified = frame != null });
             Console.WriteLine(projectPath);
             return 0;
+        }
+
+        private static string DefaultPlotFrameKey(ProjectSettings settings)
+        {
+            foreach (string key in new[] { "TrDMProject.Frame", "PROJECT.TrDMProject.Frame" })
+                if (settings.ExistSetting(key))
+                    return key;
+            throw new InvalidOperationException("The EPLAN project has no native standard plot frame setting.");
+        }
+
+        private static void SetDefaultPlotFrame(Project project, string frame)
+        {
+            using (var settings = new ProjectSettings(project))
+                settings.SetStringSetting(DefaultPlotFrameKey(settings), frame, 0);
+        }
+
+        private static string ReadDefaultPlotFrame(Project project)
+        {
+            using (var settings = new ProjectSettings(project))
+                return settings.GetStringSetting(DefaultPlotFrameKey(settings), 0);
+        }
+
+        private static bool SameFrameName(string left, string right)
+        {
+            return String.Equals(Path.GetFileNameWithoutExtension(left), Path.GetFileNameWithoutExtension(right),
+                StringComparison.OrdinalIgnoreCase);
+        }
+
+        private static string ResolveInstalledFrame(string requested)
+        {
+            if (requested == null) return null;
+            string name = Path.GetFileName(requested);
+            if (!Regex.IsMatch(name, @"^[^<>:""/\\|?*\x00-\x1f]+\.fn1$", RegexOptions.IgnoreCase))
+                throw new ArgumentException("--frame requires a .fn1 master data file.");
+            if (name == requested) return name;
+            string activeFrames = PathMap.SubstitutePath("$(MD_FRAMES)");
+            string installed = Path.GetFullPath(Path.Combine(activeFrames, name));
+            if (!Path.IsPathRooted(activeFrames) || !File.Exists(installed) ||
+                !String.Equals(Path.GetFullPath(requested), installed, StringComparison.OrdinalIgnoreCase))
+                throw new ArgumentException("EPLAN imports plot frames by name from its configured plot-frame directory. " +
+                    "Use an embedded name or the actual installed .fn1 master data file.");
+            return name;
         }
 
         private static int GeneratePages(ProjectManager manager, string input, string specPath, string output,
@@ -294,7 +350,7 @@ namespace EplanEngineering.Runtime
                 {
                     var path = dictionary[key] as string;
                     if (!String.IsNullOrWhiteSpace(path) &&
-                        (key == "macroPath" || key == "panelMacroPath" || key == "schematicMacroPath"))
+                        (key == "macroPath" || key == "panelMacroPath" || key == "schematicMacroPath" || key == "dxfPath"))
                     {
                         if (path.StartsWith("$(", StringComparison.Ordinal))
                             path = PathMap.SubstitutePath(path);
@@ -379,53 +435,62 @@ namespace EplanEngineering.Runtime
         private static object VerifyPanelForm(Project project, Page[] pages, out int exit)
         {
             var layouts = pages.Where(page => page.PageType == DocumentTypeManager.DocumentType.PanelLayout).ToArray();
-            var articleTypes = project.Articles.GroupBy(article => article.PartNr, StringComparer.OrdinalIgnoreCase)
-                .ToDictionary(group => group.Key, group => group.Select(article =>
-                    Read(() => article.Properties.ARTICLE_TYPENR)).Where(value => !String.IsNullOrWhiteSpace(value))
-                    .Distinct(StringComparer.Ordinal).ToArray(), StringComparer.OrdinalIgnoreCase);
+            var articleTypes = PanelLegendArticleTypes(project);
             bool passed = layouts.Length > 0;
             var reportsByPage = new List<object>();
             foreach (var page in layouts)
             {
-                var panels = page.Functions.Where(item => Symbol(item) == "PAN").ToArray();
-                var items = page.Functions.Where(item => Symbol(item) == "PANP").ToArray();
-                var reports = ReportReferences(page.AllFirstLevelPlacements)
-                    .Where(reference => reference.ReportBlock != null &&
-                        reference.ReportBlock.Type == DocumentTypeManager.DocumentType.PanelLayoutCaption).ToArray();
-                var details = items.Select(item => new PanelLegendItem
-                {
-                    objectId = Id(item),
-                    device = item.Name,
-                    order = Read(() => item.Properties.FUNC_ARTICLEPLACEMENT_CAPTIONID),
-                    functionText = Read(() => item.Properties.FUNC_TEXT),
-                    part = Read(() => item.Properties.FUNC_ARTICLE_PARTNR[1])
-                }).ToArray();
-                bool validPage = panels.Length > 0 && items.Length > 0 && reports.Length > 0 &&
-                    details.All(item => !String.IsNullOrWhiteSpace(item.functionText));
-                var records = new List<object>();
-                var coveredItems = new HashSet<string>(StringComparer.Ordinal);
-                foreach (var report in reports)
-                {
-                    var evidence = ReadReportText(report).ToArray();
-                    var rows = MatchLegendRows(evidence, details, articleTypes);
-                    coveredItems.UnionWith(rows.Select(item => item.objectId));
-                    bool fourColumns = rows.Length > 0;
-                    validPage &= fourColumns;
-                    records.Add(new
-                    {
-                        referenceId = Id(report), form = report.ReportBlock.FormName,
-                        evaluatedFunctions = report.ReportBlock.Functions.Length, textCells = evidence.Length,
-                        fourColumns, matchedRows = rows.Length, fourColumnEvidence = rows
-                    });
-                }
-                validPage &= coveredItems.Count == details.Length;
+                bool validPage;
+                reportsByPage.Add(ReadPanelFormPage(page, articleTypes, out validPage));
                 passed &= validPage;
-                reportsByPage.Add(new { name = page.Name, passed = validPage, panels = panels.Length, placements = items.Length,
-                    populatedFunctionTexts = details.Count(item => !String.IsNullOrWhiteSpace(item.functionText)),
-                    functionTextProperty = 20011, matchedPlacements = coveredItems.Count, items = details, reports = records });
             }
             exit = passed ? 0 : 2;
             return new { passed, pages = reportsByPage };
+        }
+
+        private static Dictionary<string, string[]> PanelLegendArticleTypes(Project project)
+        {
+            return project.Articles.GroupBy(article => article.PartNr, StringComparer.OrdinalIgnoreCase)
+                .ToDictionary(group => group.Key, group => group.Select(article =>
+                    Read(() => article.Properties.ARTICLE_TYPENR)).Where(value => !String.IsNullOrWhiteSpace(value))
+                    .Distinct(StringComparer.Ordinal).ToArray(), StringComparer.OrdinalIgnoreCase);
+        }
+
+        private static object ReadPanelFormPage(Page page, Dictionary<string, string[]> articleTypes, out bool valid)
+        {
+            var panels = page.Functions.Where(item => Symbol(item) == "PAN").ToArray();
+            var items = page.Functions.Where(item => Symbol(item) == "PANP").ToArray();
+            var reports = PanelLegendReferences(page).ToArray();
+            var details = items.Select(item => new PanelLegendItem
+            {
+                objectId = Id(item),
+                device = item.Name,
+                order = Read(() => item.Properties.FUNC_ARTICLEPLACEMENT_CAPTIONID),
+                functionText = Read(() => item.Properties.FUNC_TEXT),
+                part = Read(() => item.Properties.FUNC_ARTICLE_PARTNR[1])
+            }).ToArray();
+            valid = panels.Length > 0 && items.Length > 0 && reports.Length > 0 &&
+                items.All(item => !item.IsMainFunction) && details.All(item => !String.IsNullOrWhiteSpace(item.functionText));
+            var records = new List<object>();
+            var coveredItems = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var report in reports)
+            {
+                var evidence = ReadReportText(report).ToArray();
+                var rows = MatchLegendRows(evidence, details, articleTypes);
+                coveredItems.UnionWith(rows.Select(item => item.objectId));
+                bool fourColumns = rows.Length > 0;
+                valid &= fourColumns;
+                records.Add(new
+                {
+                    referenceId = Id(report), form = report.ReportBlock.FormName,
+                    evaluatedFunctions = report.ReportBlock.Functions.Length, textCells = evidence.Length,
+                    fourColumns, matchedRows = rows.Length, fourColumnEvidence = rows
+                });
+            }
+            valid &= coveredItems.Count == details.Length;
+            return new { name = page.Name, passed = valid, panels = panels.Length, placements = items.Length,
+                populatedFunctionTexts = details.Count(item => !String.IsNullOrWhiteSpace(item.functionText)),
+                functionTextProperty = 20011, matchedPlacements = coveredItems.Count, items = details, reports = records };
         }
 
         private sealed class PanelLegendItem

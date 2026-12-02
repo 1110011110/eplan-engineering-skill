@@ -6,6 +6,7 @@ using System.Linq;
 using Eplan.EplApi.Base;
 using Eplan.EplApi.DataModel;
 using Eplan.EplApi.HEServices;
+using DocumentType = Eplan.EplApi.DataModel.DocumentTypeManager.DocumentType;
 
 namespace EplanEngineering.Runtime
 {
@@ -19,6 +20,18 @@ namespace EplanEngineering.Runtime
             public string[] reportIdentities { get; set; }
         }
 
+        private static readonly KeyValuePair<DocumentType, string>[] ReportFormExtensions = {
+            new KeyValuePair<DocumentType, string>(DocumentType.PartsSumList, ".f02"),
+            new KeyValuePair<DocumentType, string>(DocumentType.InterconnectDiagram, ".f09"),
+            new KeyValuePair<DocumentType, string>(DocumentType.CableOverview, ".f10"),
+            new KeyValuePair<DocumentType, string>(DocumentType.TerminalConnectiondiagram, ".f11"),
+            new KeyValuePair<DocumentType, string>(DocumentType.TerminalLineupDiagram, ".f12"),
+            new KeyValuePair<DocumentType, string>(DocumentType.TerminalStripOverview, ".f14"),
+            new KeyValuePair<DocumentType, string>(DocumentType.PLCDiagram, ".f19"),
+            new KeyValuePair<DocumentType, string>(DocumentType.PLCCardOverview, ".f20"),
+            new KeyValuePair<DocumentType, string>(DocumentType.TableOfContents, ".f06")
+        };
+
         private static int BuildReports(ProjectManager manager, string input, string output,
             Dictionary<string, string> options, string version)
         {
@@ -26,15 +39,16 @@ namespace EplanEngineering.Runtime
             bool backup = options.ContainsKey("--backup-zw1");
             bool createBase = options.ContainsKey("--base-zw9");
             bool verifyRestore = options.ContainsKey("--verify-restore");
+            bool verifyBase = options.ContainsKey("--verify-base") || (createBase && verifyRestore);
+            bool allowIncomplete = options.ContainsKey("--allow-incomplete");
             if (verifyRestore && !backup)
                 throw new ArgumentException("--verify-restore requires --backup-zw1.");
+            if (verifyBase && !createBase)
+                throw new ArgumentException("--verify-base requires --base-zw9.");
             if (options.ContainsKey("--scheme") && !export)
                 throw new ArgumentException("--scheme requires --export-pdf.");
             var forms = ListOption(options, "--forms");
-            if (forms.Any(form => Path.GetFileName(form) != form ||
-                !System.Text.RegularExpressions.Regex.IsMatch(form, @"^[^<>:""/\\|?*\x00-\x1f]+\.f\d{2}$",
-                    System.Text.RegularExpressions.RegexOptions.IgnoreCase)))
-                throw new ArgumentException("--forms requires installed form file names such as F18_001.f18.");
+            ValidateReportFormNames(forms);
 
             var names = new List<string>();
             if (export) names.Add("project.pdf");
@@ -47,6 +61,9 @@ namespace EplanEngineering.Runtime
                 EnsureOutputOutsideDatabase(target);
                 if (File.Exists(target) || Directory.Exists(target))
                     throw new IOException("Release output already exists: " + target);
+                if (options.ContainsKey("--plan") && String.Equals(Path.GetFullPath(options["--plan"]),
+                    target, StringComparison.OrdinalIgnoreCase))
+                    throw new ArgumentException("--plan must be separate from report output files.");
             }
 
             string staging = Path.Combine(output, ".eplan-reports-" + Guid.NewGuid().ToString("N"));
@@ -57,42 +74,92 @@ namespace EplanEngineering.Runtime
                 var project = OpenWritableProject(manager, input);
                 string projectName = project.ProjectName;
                 ReleaseSnapshot baseline;
+                DeliverySummary deliverables;
                 string[] addedForms;
+                string[] generatedTemplates;
                 int generatedLegends;
+                var reportErrors = new List<string>();
                 try
                 {
                     new Generate().Connections(project, true);
-                    addedForms = ImportReportForms(project, forms);
+                    addedForms = ImportProjectMasterData(project, forms);
                     using (var reports = new Reports())
-                        reports.GenerateProject(project);
-                    generatedLegends = EnsurePanelLegends(project, forms);
+                    {
+                        var required = RequiredReportTypes(ReportableFunctions(project)).ToArray();
+                        try
+                        {
+                            reports.GenerateProject(project);
+                            var present = PresentReportTypes(project.Pages);
+                            var missing = required.Where(type => !present.Contains(type)).ToArray();
+                            if (missing.Length != 0)
+                                reports.CreateReportsFromTemplates(project, missing);
+                        }
+                        catch (BaseException error) { reportErrors.Add("Existing report templates: " + error.Message); }
+                        catch (ApplicationException error) { reportErrors.Add("Existing report templates: " + error.Message); }
+                        generatedTemplates = FillMissingReportBlocks(project, reports, forms, required, reportErrors);
+                        var contentsPages = project.Pages.Where(page => page.IsValid && page.ReportBlock != null &&
+                            page.ReportBlock.Type == DocumentType.TableOfContents).ToArray();
+                        if (contentsPages.Length != 0 && generatedTemplates.Any(type => type != DocumentType.TableOfContents.ToString()))
+                        {
+                            try
+                            {
+                                foreach (var page in contentsPages)
+                                    if (page.IsValid) reports.Update(page);
+                            }
+                            catch (BaseException error) { reportErrors.Add("Table of contents update: " + error.Message); }
+                            catch (ApplicationException error) { reportErrors.Add("Table of contents update: " + error.Message); }
+                        }
+                    }
+                    try { generatedLegends = EnsurePanelLegends(project, forms); }
+                    catch (BaseException error) { generatedLegends = 0; reportErrors.Add(error.Message); }
+                    catch (InvalidOperationException error) { generatedLegends = 0; reportErrors.Add(error.Message); }
                     baseline = ReadReleaseSnapshot(project);
-                    if (export)
+                    deliverables = InspectDeliverables(project, project.Pages.Where(page => page.IsValid).ToArray(), options);
+                    if (export && (allowIncomplete || deliverables.fullReleaseReady))
                         WritePdf(project.Pages.Where(page => page.IsValid).ToArray(),
                             Path.Combine(staging, "project.pdf"), Option(options, "--scheme"));
                 }
                 finally { project.Close(); }
 
                 ReleaseSnapshot restored = null;
-                bool passed = true;
-                if (backup)
+                ReleaseSnapshot baseRestored = null;
+                var verificationErrors = new List<string>();
+                bool generateArtifacts = allowIncomplete || deliverables.fullReleaseReady;
+                if (backup && generateArtifacts)
                 {
                     string archive = WriteProjectArchive(input, staging, "project", false, "Project release backup");
                     if (verifyRestore)
                     {
-                        restored = ReadRestoredProject(manager, archive, Path.Combine(staging, "restore-verification"));
-                        passed = baseline.pageIdentities.SequenceEqual(restored.pageIdentities) &&
-                            baseline.reportIdentities.SequenceEqual(restored.reportIdentities);
+                        try { restored = ReadRestoredProject(manager, archive, Path.Combine(staging, "restore-verification")); }
+                        catch (BaseException error) { verificationErrors.Add("Backup restore: " + error.Message); }
+                        catch (InvalidOperationException error) { verificationErrors.Add("Backup restore: " + error.Message); }
+                        if (restored != null && !SameReleaseSnapshot(baseline, restored))
+                            verificationErrors.Add("The restored backup has different page or report identities.");
                     }
                 }
-                if (createBase)
-                    WriteProjectArchive(input, staging, "project", true, "Project release base");
+                if (createBase && generateArtifacts)
+                {
+                    string archive = WriteProjectArchive(input, staging, "project", true, "Project release base");
+                    if (verifyBase)
+                    {
+                        try { baseRestored = ReadRebuiltBase(manager, archive, Path.Combine(staging, "base-verification")); }
+                        catch (BaseException error) { verificationErrors.Add("Base project rebuild: " + error.Message); }
+                        catch (InvalidOperationException error) { verificationErrors.Add("Base project rebuild: " + error.Message); }
+                        if (baseRestored != null && !SameReleaseSnapshot(baseline, baseRestored))
+                            verificationErrors.Add("The rebuilt base has different page or report identities.");
+                    }
+                }
 
+                bool passed = generateArtifacts && verificationErrors.Count == 0;
                 var report = new
                 {
-                    passed, connectionsGenerated = true, requestedForms = forms, importedForms = addedForms,
+                    passed, allowIncomplete, connectionsGenerated = true, requestedForms = forms, importedForms = addedForms,
+                    createdReportTypes = generatedTemplates, reportErrors = reportErrors.ToArray(), deliverables,
                     panelLegendsGenerated = generatedLegends, projectSnapshot = baseline, restoredSnapshot = restored,
-                    restoreVerified = verifyRestore && passed, files = names.Where(name => name != "build-reports.json").ToArray()
+                    restoreVerified = verifyRestore && SameReleaseSnapshot(baseline, restored),
+                    baseVerified = verifyBase && SameReleaseSnapshot(baseline, baseRestored), baseRestoredSnapshot = baseRestored,
+                    verificationErrors = verificationErrors.ToArray(),
+                    files = passed ? names.Where(name => name != "build-reports.json").ToArray() : new string[0]
                 };
                 if (!passed)
                 {
@@ -117,21 +184,87 @@ namespace EplanEngineering.Runtime
             finally { Directory.Delete(staging, true); }
         }
 
-        private static string[] ImportReportForms(Project project, IEnumerable<string> forms)
+        private static void ValidateReportFormNames(IEnumerable<string> forms)
         {
+            if (forms.Any(form => Path.GetFileName(form) != form ||
+                !System.Text.RegularExpressions.Regex.IsMatch(form, @"^[^<>:""/\\|?*\x00-\x1f]+\.f\d{2}$",
+                    System.Text.RegularExpressions.RegexOptions.IgnoreCase)))
+                throw new ArgumentException("--forms requires installed form file names such as F18_001.f18.");
+        }
+
+        private static string[] FillMissingReportBlocks(Project project, Reports reports, string[] forms,
+            DocumentType[] required, List<string> errors)
+        {
+            var created = new List<string>();
+            var actual = PresentReportTypes(project.Pages.Where(page => page.IsValid));
+            foreach (var entry in ReportFormExtensions.Where(item => required.Contains(item.Key) && !actual.Contains(item.Key)))
+            {
+                var candidates = forms.Where(form => String.Equals(Path.GetExtension(form), entry.Value,
+                    StringComparison.OrdinalIgnoreCase)).ToArray();
+                if (candidates.Length != 1)
+                {
+                    if (candidates.Length > 1)
+                        errors.Add("Supply one approved " + entry.Value + " form for " + entry.Key + ".");
+                    continue;
+                }
+                try
+                {
+                    var block = new ReportBlock();
+                    block.Create(project);
+                    block.Type = entry.Key;
+                    block.FormName = Path.GetFileNameWithoutExtension(candidates[0]);
+                    var updateForm = typeof(ReportBlock).GetProperty("UpdateUsingThisForm");
+                    if (updateForm != null && updateForm.CanWrite)
+                        updateForm.SetValue(block, true, null);
+                    string start = NextReportPage(project, entry.Key);
+                    if (reports.CreateReport(block, start) && PresentReportTypes(project.Pages).Contains(entry.Key))
+                        created.Add(entry.Key.ToString());
+                    else
+                        errors.Add("No native " + entry.Key + " report was produced from " + candidates[0] + ".");
+                }
+                catch (BaseException error) { errors.Add(entry.Key + ": " + error.Message); }
+                catch (ApplicationException error) { errors.Add(entry.Key + ": " + error.Message); }
+                catch (InvalidOperationException error) { errors.Add(entry.Key + ": " + error.Message); }
+            }
+            return created.ToArray();
+        }
+
+        private static string NextReportPage(Project project, DocumentType type)
+        {
+            var pages = project.Pages.Where(page => page.IsValid).ToArray();
+            string original = pages.Where(IsDeliveryDesignPage).Select(page => page.Name)
+                .OrderBy(name => name, StringComparer.OrdinalIgnoreCase).FirstOrDefault() ?? "";
+            string prefix = original.Substring(0, original.LastIndexOf('/') + 1);
+            var used = new HashSet<string>(pages.Select(page => page.Name), StringComparer.OrdinalIgnoreCase);
+            int start = type == DocumentType.TableOfContents ? 900 : 910;
+            for (int counter = start; counter <= 999; ++counter)
+            {
+                string candidate = prefix + counter.ToString(System.Globalization.CultureInfo.InvariantCulture);
+                if (!used.Any(name => name.Equals(candidate, StringComparison.OrdinalIgnoreCase) ||
+                    name.StartsWith(candidate + ".", StringComparison.OrdinalIgnoreCase)))
+                    return candidate;
+            }
+            throw new InvalidOperationException("The report page band 900–999 has no free page in " + prefix + ".");
+        }
+
+        private static string[] ImportProjectMasterData(Project project, IEnumerable<string> files)
+        {
+            var requested = files.ToArray();
+            if (requested.Length == 0)
+                return requested;
             var masterdata = new Masterdata();
             var available = ProjectFormNames(masterdata, project);
-            var missing = forms.Where(form => !available.Contains(form)).ToArray();
+            var missing = requested.Where(file => !available.Contains(file)).ToArray();
             if (missing.Length == 0)
                 return missing;
             var names = new StringCollection();
             names.AddRange(missing);
             var errors = masterdata.AddToProjectEx(project, names);
             if (errors.Count != 0)
-                throw new IOException("Native form import failed: " + String.Join(", ", errors.Keys.Cast<object>()));
+                throw new IOException("Native project master data import failed: " + String.Join(", ", errors.Keys.Cast<object>()));
             available = ProjectFormNames(masterdata, project);
             if (missing.Any(form => !available.Contains(form)))
-                throw new IOException("The imported forms could not be read back from the project.");
+                throw new IOException("The imported master data could not be read back from the project.");
             return missing;
         }
 
@@ -170,14 +303,12 @@ namespace EplanEngineering.Runtime
                         throw new InvalidOperationException("An existing panel legend covers only part of a panel. Review the legend on " + page.Name + ".");
                     if (form == null)
                     {
-                        form = forms.FirstOrDefault(name => name.EndsWith(".f18", StringComparison.OrdinalIgnoreCase));
-                        if (form == null)
-                        {
-                            var available = ProjectFormNames(new Masterdata(), project);
-                            form = available.Where(name => name.EndsWith(".f18", StringComparison.OrdinalIgnoreCase))
-                                .OrderBy(name => name, StringComparer.OrdinalIgnoreCase).FirstOrDefault() ?? "F18_001.f18";
-                            ImportReportForms(project, new[] { form });
-                        }
+                        var candidates = forms.Where(name => name.EndsWith(".f18", StringComparison.OrdinalIgnoreCase)).ToArray();
+                        if (candidates.Length == 0)
+                            continue;
+                        if (candidates.Length > 1)
+                            throw new InvalidOperationException("Supply one approved four-column .f18 form for automatic legend generation.");
+                        form = candidates[0];
                     }
                     double scale = (double)page.Properties.PAGE_SCALE;
                     EplanApiToolkit.EmbedPanelLegend(project, page, panel, form, new PointD(right + 8 * scale, top - 5 * scale));
@@ -238,7 +369,46 @@ namespace EplanEngineering.Runtime
             var project = manager.OpenProject(Path.Combine(destination, "restored.elk"), ProjectManager.OpenMode.ReadOnly, false);
             if (project == null || !project.IsValid)
                 throw new InvalidOperationException("EPLAN could not open the project restored from the archive.");
-            try { return ReadReleaseSnapshot(project); }
+            try
+            {
+                if (!project.IsReadOnly)
+                    throw new InvalidOperationException("The restored backup was not reopened read-only.");
+                return ReadReleaseSnapshot(project);
+            }
+            finally { project.Close(); }
+        }
+
+        private static bool SameReleaseSnapshot(ReleaseSnapshot first, ReleaseSnapshot second)
+        {
+            return first != null && second != null && first.pageIdentities.SequenceEqual(second.pageIdentities) &&
+                first.reportIdentities.SequenceEqual(second.reportIdentities);
+        }
+
+        private static ReleaseSnapshot ReadRebuiltBase(ProjectManager manager, string archive, string destination)
+        {
+            Directory.CreateDirectory(destination);
+            string input = Path.Combine(destination, "rebuilt.elk");
+            var project = manager.CreateProject(input, archive);
+            if (project == null || !project.IsValid)
+                throw new InvalidOperationException("EPLAN could not create a project from the saved base.");
+            try
+            {
+                if (project.IsReadOnly)
+                    throw new InvalidOperationException("The rebuilt base could not be opened for report regeneration.");
+                new Generate().Connections(project, true);
+                using (var reports = new Reports())
+                    reports.GenerateProject(project);
+            }
+            finally { project.Close(); }
+            project = manager.OpenProject(input, ProjectManager.OpenMode.ReadOnly, false);
+            if (project == null || !project.IsValid)
+                throw new InvalidOperationException("EPLAN could not reopen the rebuilt project.");
+            try
+            {
+                if (!project.IsReadOnly)
+                    throw new InvalidOperationException("The rebuilt base was not reopened read-only.");
+                return ReadReleaseSnapshot(project);
+            }
             finally { project.Close(); }
         }
     }

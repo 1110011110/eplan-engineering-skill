@@ -1,0 +1,223 @@
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Text;
+using System.Text.RegularExpressions;
+using System.Web.Script.Serialization;
+using Eplan.EplApi.DataModel;
+using Eplan.EplApi.DataModel.EObjects;
+using DocumentType = Eplan.EplApi.DataModel.DocumentTypeManager.DocumentType;
+
+namespace EplanEngineering.Runtime
+{
+    public static partial class EplanProjectCli
+    {
+        private sealed class DeliverySummary
+        {
+            public string mode { get; set; }
+            public bool planChecked { get; set; }
+            public string[] plannedDesignPages { get; set; }
+            public string[] missingPlannedPages { get; set; }
+            public string[] cabinetsRequiringPanelLayout { get; set; }
+            public string[] cabinetsWithoutPanelLayout { get; set; }
+            public string[] invalidPanelLayouts { get; set; }
+            public string[] presentReportTypes { get; set; }
+            public string[] missingRequiredReports { get; set; }
+            public bool reportReady { get; set; }
+            public bool designReviewReady { get; set; }
+            public bool fullReleaseReady { get; set; }
+            public object[] designPages { get; set; }
+            public int[] designPdfPageIndexes { get; set; }
+            public int[] panelPdfPageIndexes { get; set; }
+            public int[] schematicPdfPageIndexes { get; set; }
+            public string[] repairActions { get; set; }
+            public int requiredFailures { get; set; }
+        }
+
+        private static DeliverySummary InspectDeliverables(Project project, Page[] pages, Dictionary<string, string> options)
+        {
+            string mode = Option(options, "--delivery-mode");
+            if (mode != null && mode != "design-review" && mode != "full-release")
+                throw new ArgumentException("--delivery-mode must be design-review or full-release.");
+            string planPath = Option(options, "--plan");
+            var cabinetIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            string[] planned = new string[0];
+            if (planPath != null)
+            {
+                var serializer = new JavaScriptSerializer { MaxJsonLength = Int32.MaxValue, RecursionLimit = 192 };
+                var spec = serializer.DeserializeObject(File.ReadAllText(planPath, Encoding.UTF8)) as IDictionary<string, object>;
+                if (spec == null)
+                    throw new InvalidDataException("--plan requires an approved project-spec JSON object.");
+                planned = EplanStandardGenerators.PlannedDeliveryPages(spec);
+                foreach (var cabinet in planned.Where(IsMountingPlatePage).Select(NativeCabinet).Where(id => id.Length != 0))
+                    cabinetIds.Add(cabinet);
+                object devices;
+                if (spec.TryGetValue("devices", out devices))
+                {
+                    var rows = devices as IList;
+                    if (rows == null)
+                        throw new InvalidDataException("The plan devices field must be an array of objects.");
+                    foreach (var row in rows)
+                    {
+                        var device = row as IDictionary<string, object>;
+                        if (device == null)
+                            throw new InvalidDataException("The plan devices field must contain objects.");
+                        if ((MarkerValue(device, "mountingFace") as string) != "柜内")
+                            continue;
+                        string cabinet = MarkerValue(device, "cabinet") as string;
+                        if (String.IsNullOrWhiteSpace(cabinet))
+                            throw new InvalidDataException("An in-cabinet device is missing its plan cabinet ID.");
+                        cabinetIds.Add(cabinet.TrimStart('+'));
+                    }
+                }
+            }
+
+            var functions = pages.Where(IsDeliveryDesignPage).SelectMany(page => page.Functions)
+                .Where(item => item.IsValid && item.IsPlaced && !item.IsTemplate).ToArray();
+            if (planPath == null)
+                foreach (var item in functions.Where(RequiresCabinetLayout))
+                {
+                    string cabinet = NativeCabinet(item.Name);
+                    if (cabinet.Length != 0)
+                        cabinetIds.Add(cabinet);
+                }
+
+            var panels = pages.Where(page => page.PageType == DocumentType.PanelLayout && IsMountingPlatePage(page.Name))
+                .GroupBy(page => NativeCabinet(page.Name), StringComparer.OrdinalIgnoreCase)
+                .ToDictionary(group => group.Key, group => group.ToArray(), StringComparer.OrdinalIgnoreCase);
+            var missingPanels = cabinetIds.Where(cabinet => !panels.ContainsKey(cabinet))
+                .OrderBy(item => item, StringComparer.OrdinalIgnoreCase).ToArray();
+            var installedPanels = cabinetIds.Where(panels.ContainsKey).SelectMany(cabinet => panels[cabinet]).ToArray();
+            var invalidPanels = new List<string>();
+            if (installedPanels.Length != 0)
+            {
+                var types = PanelLegendArticleTypes(project);
+                foreach (var page in installedPanels)
+                {
+                    bool valid;
+                    ReadPanelFormPage(page, types, out valid);
+                    if (!valid) invalidPanels.Add(page.Name);
+                }
+            }
+
+            var reports = PresentReportTypes(pages);
+            var missingReports = RequiredReportTypes(ReportableFunctions(project)).Where(type => !reports.Contains(type))
+                .Select(type => type.ToString()).ToArray();
+            var allDesign = pages.Select((page, index) => new { native = page, pdfPageIndex = index + 1 })
+                .Where(row => IsDeliveryDesignPage(row.native)).ToArray();
+            var actual = new HashSet<string>(allDesign.Select(row => row.native.Name), StringComparer.OrdinalIgnoreCase);
+            var missingPlanned = planned.Where(name => !actual.Contains(name)).ToArray();
+            int designFailures = missingPanels.Length + invalidPanels.Count + missingPlanned.Length + (allDesign.Length == 0 ? 1 : 0);
+            var actions = missingPlanned.Select(name => "Generate and verify planned design page " + name + ".")
+                .Concat(missingPanels.Select(cabinet => "Generate native /800 with PAN, PANP, and a verified four-column embedded legend for " + cabinet + "."))
+                .Concat(invalidPanels.Select(name => "Complete PAN, PANP and the four-column embedded legend on " + name + "."))
+                .Concat(missingReports.Select(type => "Add the approved " + type + " report template or supply its matching installed form with --forms."))
+                .ToList();
+            if (allDesign.Length == 0) actions.Add("Generate the project design pages before delivery.");
+            return new DeliverySummary {
+                mode = mode, planChecked = planPath != null, plannedDesignPages = planned, missingPlannedPages = missingPlanned,
+                cabinetsRequiringPanelLayout = cabinetIds.OrderBy(item => item, StringComparer.OrdinalIgnoreCase).ToArray(),
+                cabinetsWithoutPanelLayout = missingPanels, invalidPanelLayouts = invalidPanels.ToArray(),
+                presentReportTypes = reports.Select(type => type.ToString()).OrderBy(item => item, StringComparer.Ordinal).ToArray(),
+                missingRequiredReports = missingReports, reportReady = missingReports.Length == 0,
+                designReviewReady = designFailures == 0, fullReleaseReady = designFailures == 0 && missingReports.Length == 0,
+                designPages = allDesign.Select(row => (object)new { page = row.native.Name, type = row.native.PageType.ToString(), row.pdfPageIndex }).ToArray(),
+                designPdfPageIndexes = allDesign.Select(row => row.pdfPageIndex).ToArray(),
+                panelPdfPageIndexes = allDesign.Where(row => row.native.PageType == DocumentType.PanelLayout).Select(row => row.pdfPageIndex).ToArray(),
+                schematicPdfPageIndexes = allDesign.Where(row => row.native.PageType == DocumentType.Circuit ||
+                    row.native.PageType == DocumentType.CircuitSingleLine || row.native.PageType == DocumentType.CircuitFluid)
+                    .Select(row => row.pdfPageIndex).ToArray(),
+                repairActions = actions.ToArray(),
+                requiredFailures = mode == null ? 0 : designFailures + (mode == "full-release" ? missingReports.Length : 0)
+            };
+        }
+
+        internal static bool IsMountingPlatePage(string name)
+        {
+            return Regex.IsMatch(name ?? "", @"(?:^|/)0*800$");
+        }
+
+        private static string NativeCabinet(string name)
+        {
+            var match = Regex.Match(name ?? "", @"\+([^+/&-]+)(?=[/&-]|$)");
+            return match.Success ? match.Groups[1].Value : "";
+        }
+
+        private static bool IsDeliveryDesignPage(Page page)
+        {
+            return page.IsValid && (page.ReportBlock == null || !page.ReportBlock.IsValid) &&
+                page.PageType != DocumentType.TitlePage && page.PageType != DocumentType.TableOfContents &&
+                page.PageType != DocumentType.ExternalDocument && !DocumentTypeManager.IsEvaluationPage(page.PageType);
+        }
+
+        private static bool RequiresCabinetLayout(Function item)
+        {
+            if (item.Page.PageType == DocumentType.PanelLayout && IsMountingPlatePage(item.Page.Name))
+                return Symbol(item) == "PANP";
+            if (item.Page.PageType != DocumentType.Circuit || item is Cable || item is ConnectionDefinitionPoint)
+                return false;
+            if (item is Terminal || item is TerminalStrip)
+                return true;
+            string category = Read(() => item.FunctionCategory);
+            return item.IsMainFunction && category.IndexOf("motor", StringComparison.OrdinalIgnoreCase) < 0 &&
+                item.ArticleReferences.Any(reference => !String.IsNullOrWhiteSpace(reference.PartNr));
+        }
+
+        private static Function[] ReportableFunctions(Project project)
+        {
+            return new DMObjectsFinder(project).GetFunctions(null)
+                .Where(item => item.IsValid && !item.IsTemplate && (item is Terminal || item is TerminalStrip ||
+                    item is Cable || item is PLC || Symbol(item) == "PLCCP")).ToArray();
+        }
+
+        private static HashSet<DocumentType> PresentReportTypes(IEnumerable<Page> pages)
+        {
+            // A manually created report-typed page cannot substitute for a native report block.
+            return new HashSet<DocumentType>(pages.Select(page => page.ReportBlock)
+                .Where(block => block != null && block.IsValid && !String.IsNullOrWhiteSpace(block.FormName))
+                .Select(block => block.Type));
+        }
+
+        private static IEnumerable<DocumentType> RequiredReportTypes(Function[] functions)
+        {
+            if (functions.Any(item => item is Terminal || item is TerminalStrip))
+            {
+                yield return DocumentType.TerminalLineupDiagram;
+                yield return DocumentType.TerminalConnectiondiagram;
+                yield return DocumentType.TerminalStripOverview;
+            }
+            if (functions.Any(item => item is Cable))
+            {
+                yield return DocumentType.CableOverview;
+                yield return DocumentType.InterconnectDiagram;
+            }
+            if (functions.Any(item => item is PLC || Symbol(item) == "PLCCP"))
+            {
+                yield return DocumentType.PLCDiagram;
+                yield return DocumentType.PLCCardOverview;
+            }
+            yield return DocumentType.PartsSumList;
+            yield return DocumentType.TableOfContents;
+        }
+    }
+
+    public static partial class EplanStandardGenerators
+    {
+        internal static string[] PlannedDeliveryPages(IDictionary<string, object> specification)
+        {
+            if (Integer(specification, "schemaVersion", 0) != 1)
+                throw new InvalidDataException("--plan requires project-spec schema version 1.");
+            var options = Object(specification, "project");
+            var cabinets = Table(specification, "cabinets").ToDictionary(
+                row => First(row, "id", "cabinet", "location"), StringComparer.OrdinalIgnoreCase);
+            var names = Sections.SelectMany(section => Table(specification, section)
+                .Select(page => ReadPage(page, section, options, cabinets).Name)).ToArray();
+            if (names.Length == 0 || names.Distinct(StringComparer.OrdinalIgnoreCase).Count() != names.Length)
+                throw new InvalidDataException("--plan must identify a nonempty set of unique design pages.");
+            return names;
+        }
+    }
+}

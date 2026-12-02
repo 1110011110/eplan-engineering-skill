@@ -7,6 +7,25 @@
     "drawingRulesUpdated": "2026-11-27"
   },
   "title": "工业自动化 EPLAN A4 默认制图与配线标准",
+  "deliveryModes": {
+    "design-review": {
+      "required": ["plannedDesignPages", "nativeProject", "panelLayoutsForInstalledCabinets",
+        "nativePANandPANP", "fourColumnEmbeddedPanelLegend", "interactivePdf", "nativeAudit", "pdfAudit"],
+      "panelPage": 800,
+      "jumpCheckRequired": true
+    },
+    "full-release": {
+      "extends": "design-review",
+      "required": ["nativeReports", "zw1Archive", "zw1RestoreVerified", "zw9Base", "zw9RebuildVerified",
+        "procurementReconciliation", "releaseZip", "staticVerification"],
+      "reportTypes": {
+        "always": ["PartsSumList", "TableOfContents"],
+        "terminals": ["TerminalLineupDiagram", "TerminalConnectiondiagram", "TerminalStripOverview"],
+        "cables": ["CableOverview", "InterconnectDiagram"],
+        "plc": ["PLCDiagram", "PLCCardOverview"]
+      }
+    }
+  },
   "applicability": {
     "precedence": [
       "用户指定的制图标准",

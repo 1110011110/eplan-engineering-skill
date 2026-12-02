@@ -19,6 +19,7 @@ else:
 
 
 POINTS_PER_MM = 72 / 25.4
+FRAME_TOLERANCE_PT = .7
 
 
 def pages_argument(value):
@@ -98,7 +99,20 @@ def frame_box(pdf, paper, drawings, spec):
                         candidates.append(pdf.Rect(x0,t,x1,b))
     candidates = [r for r in candidates if r.width > .72 * paper.width and r.height > .72 * paper.height
                   and paper.contains(r)]
-    return (min(candidates, key=lambda r: r.get_area()), "vector") if candidates else (paper, "paper")
+    if not candidates:
+        return paper, "paper"
+    frame = min(candidates, key=lambda r: r.get_area())
+    rules = [frame.y0]
+    for y, left, right in sorted(horizontal):
+        # A rule that spans both measured rails can bound a template header or title block.
+        if abs(left - frame.x0) < 4 and abs(right - frame.x1) < 4 and rules[-1] + 1 < y < frame.y1 - 1:
+            rules.append(y)
+    rules.append(frame.y1)
+    bands = [(top, bottom) for top, bottom in zip(rules, rules[1:]) if bottom - top > .55 * frame.height]
+    if len(bands) == 1:
+        top, bottom = bands[0]
+        frame = pdf.Rect(frame.x0, top, frame.x1, bottom)
+    return frame, "vector"
 
 
 def spans(pdf, page):
@@ -125,36 +139,248 @@ def overlaps(items, fraction):
             shared = (bbox & next_box).get_area()
             smaller = min(bbox.get_area(), next_box.get_area())
             if shared > 0 and shared / smaller > fraction:
-                result.append({"texts": [label, next_label], "fraction": round(shared / smaller, 4)})
+                result.append({
+                    "texts": [label, next_label], "fraction": round(shared / smaller, 4),
+                    "textBoundsMm": [bounds_mm(bbox), bounds_mm(next_box)],
+                    "intersectionBoundsMm": bounds_mm(bbox & next_box),
+                })
     return result
 
 
 def jumps(pdf, page, page_xrefs, names):
     document = page.parent
-    link_count = sum(link["kind"] in (pdf.LINK_GOTO, pdf.LINK_NAMED) and
-                     (0 <= link.get("page", -1) < len(document) or link.get("name") in names)
-                     for link in page.get_links())
+    def valid(destination):
+        return type(destination) is int and 0 <= destination < len(document) and destination != page.number
+
+    def named_target(name):
+        entry = names.get(name, {})
+        return entry.get("page", -1) if isinstance(entry, dict) else -1
+
+    link_count = invalid_links = 0
+    for link in page.get_links():
+        if link["kind"] not in (pdf.LINK_GOTO, pdf.LINK_NAMED):
+            continue
+        target = link.get("page", -1)
+        if target == -1:
+            target = named_target(link.get("name") or link.get("nameddest"))
+        if valid(target):
+            link_count += 1
+        else:
+            invalid_links += 1
 
     def has_destination(kind, action):
         if kind == "xref":
             action = document.xref_object(int(action.split()[0]))
         if not re.search(r"/S\s*/GoTo\b", action):
-            return False
+            return None
         target = re.search(r"/D\s*\[\s*(\d+)\s+\d+\s+R\b", action)
         if target:
-            return int(target[1]) in page_xrefs
+            return valid(page_xrefs.get(int(target[1]), -1))
         named = re.search(r"/D\s*(?:/([^\s<>\[\]()]+)|\(([^()]*)\))", action)
-        return bool(named and (named[1] or named[2]) in names)
+        return bool(named and valid(named_target(named[1] or named[2])))
 
     widgets = 0
     for widget in page.widgets():
         kind, action = document.xref_get_key(widget.xref, "A")
         trigger_kind, trigger = document.xref_get_key(widget.xref, "AA/U")
-        widgets += has_destination(kind, action) or has_destination(trigger_kind, trigger)
-    return widgets, link_count
+        actions = (has_destination(kind, action), has_destination(trigger_kind, trigger))
+        widgets += any(result is True for result in actions)
+        invalid_links += sum(result is False for result in actions)
+    return widgets, link_count, invalid_links
 
 
-def page_metrics(pdf, page, thresholds, frame_spec, page_xrefs, names, *, dense, panel):
+REPORT_TITLE = re.compile(
+    r"(?im)^\s*(?:Table of Contents|Title Page|Cover Sheet|System Overview|Device Overview|"
+    r"Parts (?:List|Summary)|Terminal (?:Diagram|Overview)|Cable Overview|PLC Overview|"
+    r"目录|总目录|封面|机械布置|走线总览|设备总览|端子排总览|端子连接图|电缆总览|部件汇总表)\s*$")
+FULL_PAGE = re.compile(r"(?m)^\s*[=+][^\n]{1,100}?/\s*(\d{1,4})(?:\.\d+)?\s*$")
+PAGE_COUNTER = re.compile(r"(?im)^\s*(?:页号|Page (?:no\.?|number))\s*[:：]?\s*(\d{1,4})(?:\.\d+)?\s*$")
+
+
+def classify_page(text):
+    if REPORT_TITLE.search(text):
+        return "reference"
+    number = PAGE_COUNTER.search(text) or FULL_PAGE.search(text)
+    if number:
+        counter = int(number[1])
+        if counter <= 9 or counter >= 900:
+            return "reference"
+        if 800 <= counter <= 899:
+            return "panel"
+    if re.search(r"(?im)^\s*(?:(?:Mounting Panel|Panel Layout|Cabinet Layout)\b[^\n]*|"
+                 r"[^\n]{0,30}(?:安装板|底板布局|箱柜布局|柜门布置)[^\n]{0,30})\s*$", text):
+        return "panel"
+    return "schematic"
+
+
+def bounds_mm(rect):
+    return [round(coordinate / POINTS_PER_MM, 3) for coordinate in rect]
+
+
+def frame_outline(path, frame, tolerance):
+    """Recognize an enclosing frame outline or full-length rails outside the frame."""
+    items = path["items"]
+    if not items:
+        return False
+    for item in items:
+        if item[0] == "re":
+            box = item[1]
+            if (box.x0 > frame.x0 + tolerance or box.x1 < frame.x1 - tolerance
+                    or box.y0 > frame.y0 + tolerance or box.y1 < frame.y1 - tolerance):
+                return False
+        elif item[0] == "l":
+            a, b = item[1:3]
+            horizontal = (
+                abs(a.y - b.y) <= tolerance
+                and min(a.x, b.x) <= frame.x0 + tolerance and max(a.x, b.x) >= frame.x1 - tolerance
+                and (a.y <= frame.y0 + tolerance or a.y >= frame.y1 - tolerance)
+            )
+            vertical = (
+                abs(a.x - b.x) <= tolerance
+                and min(a.y, b.y) <= frame.y0 + tolerance and max(a.y, b.y) >= frame.y1 - tolerance
+                and (a.x <= frame.x0 + tolerance or a.x >= frame.x1 - tolerance)
+            )
+            if not (horizontal or vertical):
+                return False
+        else:
+            return False
+    return True
+
+
+def side_grid(drawings, text, frame, tolerance):
+    """Recognize bilateral zone ticks and labels by their measured plot-frame rails.
+
+    A single stroke near the edge can be a wire. Grid evidence requires matching
+    marks at several heights on both exterior rails. Their zone labels also need
+    paired short tokens in the two measured margin bands.
+    """
+    left_rails, right_rails, horizontals = [], [], []
+
+    def add_vertical(x, y0, y1):
+        if min(frame.y1, y1) - max(frame.y0, y0) < .8 * frame.height:
+            return
+        maximum_gap = .05 * frame.width
+        if tolerance < frame.x0 - x <= maximum_gap:
+            left_rails.append(x)
+        elif tolerance < x - frame.x1 <= maximum_gap:
+            right_rails.append(x)
+
+    for index, path in enumerate(drawings, 1):
+        for item in path["items"]:
+            if item[0] == "re":
+                box = item[1]
+                add_vertical(box.x0, box.y0, box.y1)
+                add_vertical(box.x1, box.y0, box.y1)
+            elif item[0] == "l":
+                a, b = item[1:3]
+                if abs(a.x - b.x) <= tolerance:
+                    add_vertical((a.x + b.x) / 2, min(a.y, b.y), max(a.y, b.y))
+                elif len(path["items"]) == 1 and abs(a.y - b.y) <= tolerance:
+                    horizontals.append((index, (a.y + b.y) / 2, min(a.x, b.x), max(a.x, b.x)))
+
+    if not left_rails or not right_rails:
+        return set(), set()
+    outer_left, outer_right = max(left_rails), min(right_rails)
+    inner_tolerance = max(tolerance, .5 * POINTS_PER_MM)
+    left_ticks, right_ticks = [], []
+    for index, y, x0, x1 in horizontals:
+        if not frame.y0 < y < frame.y1:
+            continue
+        if abs(x0 - outer_left) <= tolerance and abs(x1 - frame.x0) <= inner_tolerance:
+            left_ticks.append((index, y))
+        if abs(x1 - outer_right) <= tolerance and abs(x0 - frame.x1) <= inner_tolerance:
+            right_ticks.append((index, y))
+    pairs = []
+    for left, y in left_ticks:
+        matching_right = [(right, ry) for right, ry in right_ticks if abs(y - ry) <= tolerance]
+        if len(matching_right) != 1:
+            continue
+        right, ry = matching_right[0]
+        if sum(abs(ly - ry) <= tolerance for _, ly in left_ticks) == 1:
+            pairs.append((left, right, y))
+    heights = [y for _, _, y in pairs]
+    if len(heights) < 3 or max(heights) - min(heights) < .1 * frame.height:
+        return set(), set()
+    marks = {index for left, right, _ in pairs for index in (left, right)}
+
+    left_labels, right_labels = [], []
+    for index, (label, box) in enumerate(text):
+        if not re.fullmatch(r"[A-Z]|\d{1,2}", label) or not frame.y0 <= box.y0 <= box.y1 <= frame.y1:
+            continue
+        y = (box.y0 + box.y1) / 2
+        if outer_left - tolerance <= box.x0 and box.x1 <= frame.x0 + tolerance:
+            left_labels.append((index, label, y))
+        if frame.x1 - tolerance <= box.x0 and box.x1 <= outer_right + tolerance:
+            right_labels.append((index, label, y))
+    matching = [
+        (left, right, label) for left, label, y in left_labels for right, other, ry in right_labels
+        if label == other and abs(y - ry) <= tolerance
+    ]
+    if len({label for _, _, label in matching}) < 3:
+        return set(), set()
+    return marks, {index for left, right, _ in matching for index in (left, right)}
+
+
+def frame_repair(box, frame, area, tolerance, *, text=None, drawing_index=None):
+    """Report geometry across a frame edge and visible objects detached to either side."""
+    in_x_band = box.x1 > area.x0 + tolerance and box.x0 < area.x1 - tolerance
+    in_y_band = box.y1 > area.y0 + tolerance and box.y0 < area.y1 - tolerance
+    crossed_x = box.x1 > frame.x0 + tolerance and box.x0 < frame.x1 - tolerance
+    vector_box = drawing_index is not None and box.width > tolerance and box.height > tolerance
+    # Detached vector shapes in unreserved upper/lower bands need template review.
+    detached_y = vector_box and (
+        (box.y1 <= frame.y0 + tolerance and area.y0 <= frame.y0 + tolerance)
+        or (box.y0 >= frame.y1 - tolerance and area.y1 >= frame.y1 - tolerance)
+    )
+    overflowing = {}
+    if in_y_band:
+        overflowing.update(left=frame.x0 - box.x0, right=box.x1 - frame.x1)
+    if in_x_band and (in_y_band or detached_y):
+        overflowing.update(top=frame.y0 - box.y0, bottom=box.y1 - frame.y1)
+    overflowing = {side: delta for side, delta in overflowing.items() if delta > tolerance}
+    if not overflowing:
+        return None
+    if not crossed_x and not (box.width > tolerance and box.height > tolerance):
+        return None  # Exterior ticks and rail extensions are commonly frame decorations.
+    blocking = in_y_band and (crossed_x or drawing_index is not None)
+    result = {
+        "code": "outOfFrame", "severity": "error" if blocking else "review",
+        "objectKind": "text" if text is not None else "vector",
+        "bboxMm": bounds_mm(box), "frameBoundsMm": bounds_mm(frame),
+        "overflowMm": {side: round(delta / POINTS_PER_MM, 3) for side, delta in overflowing.items()},
+        "action": (
+            "Reflow this item or split the source drawing page, then re-export and verify the required margins."
+            if blocking else
+            "Confirm whether this item belongs to the plot frame. Reflow schematic content into the source work area."
+        ),
+    }
+    if text is not None:
+        result["text"] = text
+    else:
+        result["drawingIndex"] = drawing_index
+    if box.width <= frame.width and box.height <= frame.height:
+        dx = max(0, frame.x0 - box.x0) - max(0, box.x1 - frame.x1)
+        dy = max(0, frame.y0 - box.y0) - max(0, box.y1 - frame.y1)
+        result["suggestedShiftMm"] = {"x": round(dx / POINTS_PER_MM, 3), "y": round(dy / POINTS_PER_MM, 3)}
+    return result
+
+
+def connection_line_count(path, tolerance):
+    # PDF lines can be graphical strokes. Native pin/connection readback is authoritative.
+    if path.get("type") not in {"s", "fs"}:
+        return 0
+    minimum_length = 4 * POINTS_PER_MM
+    count = 0
+    for item in path["items"]:
+        if item[0] == "l":
+            a, b = item[1:3]
+            dx, dy = abs(a.x - b.x), abs(a.y - b.y)
+            count += min(dx, dy) <= tolerance and max(dx, dy) >= minimum_length
+    return count
+
+
+def page_metrics(pdf, page, thresholds, frame_spec, page_xrefs, names, *, dense, page_kind, allow_empty):
+    panel = page_kind == "panel"
     drawings = page.get_drawings()
     paper = page.rect * page.derotation_matrix
     frame, frame_source = frame_box(pdf, paper, drawings, frame_spec)
@@ -166,11 +392,20 @@ def page_metrics(pdf, page, thresholds, frame_spec, page_xrefs, names, *, dense,
                     frame.y1 - POINTS_PER_MM * insets.get("bottom", 0))
     if area.is_empty or not frame.contains(area):
         raise ValueError("contentInsetsMm must keep a nonempty area inside the frame")
-    tolerance = .7
+    tolerance = FRAME_TOLERANCE_PT
     text, text_lines = spans(pdf, page)
+    plot_frame, plot_source = (frame, frame_source)
+    if frame_source == "configuration":
+        plot_frame, plot_source = frame_box(pdf, paper, drawings, {})
+    grid_paths, grid_labels = side_grid(drawings, text, plot_frame, tolerance) if plot_source == "vector" else (set(), set())
     inspected = []
     clipped = []
-    for label, rect in text:
+    hints = []
+    for index, (label, rect) in enumerate(text):
+        if index in grid_labels:
+            continue
+        if hint := frame_repair(rect, frame, area, tolerance, text=label):
+            hints.append(hint)
         if rect.y1 <= area.y0 + tolerance or rect.y0 >= area.y1 - tolerance:
             continue
         if rect.x0 < area.x0 - tolerance and (rect.x1 > area.x0 + tolerance
@@ -180,9 +415,13 @@ def page_metrics(pdf, page, thresholds, frame_spec, page_xrefs, names, *, dense,
             inspected.append((label, rect))
 
     content = [rect for _, rect in inspected]
-    strokes = standard_strokes = 0
-    for path in drawings:
+    strokes = standard_strokes = vector_paths = connection_lines = 0
+    for drawing_index, path in enumerate(drawings, 1):
         bbox = path["rect"]
+        if drawing_index in grid_paths or frame_outline(path, frame, tolerance):
+            continue
+        if hint := frame_repair(bbox, frame, area, tolerance, drawing_index=drawing_index):
+            hints.append(hint)
         # Frame edges, trim marks and title-block paths are outside the configured work area.
         outside = (bbox.x1 <= area.x0 + tolerance or bbox.x0 >= area.x1 - tolerance
                    or bbox.y1 <= area.y0 + tolerance or bbox.y0 >= area.y1 - tolerance)
@@ -194,6 +433,8 @@ def page_metrics(pdf, page, thresholds, frame_spec, page_xrefs, names, *, dense,
             continue
         if bbox.width or bbox.height:
             content.append(bbox)
+            vector_paths += 1
+            connection_lines += connection_line_count(path, tolerance)
             if panel:
                 width = path.get("width") or 0
                 strokes += width > thresholds["maximumPanelStrokePt"]
@@ -215,11 +456,29 @@ def page_metrics(pdf, page, thresholds, frame_spec, page_xrefs, names, *, dense,
             "y": round((bounds[1] + bounds[3] - area.y0 - area.y1) / (2 * POINTS_PER_MM), 3),
         }
     collision = overlaps(inspected, thresholds.get("textOverlapFraction", .05))
+    overlap_severity = "error" if len(collision) > thresholds["maximumTextOverlapCount"] else "review"
+    for pair in collision:
+        hints.append({
+            "code": "textOverlap", "severity": overlap_severity, **pair,
+            "action": "Move one source text placement or rotate it where horizontal space is limited. Re-export and recheck the two bounds.",
+        })
+    counts = {"vectorPaths": vector_paths, "textSpans": len(inspected), "connectionLineCandidates": connection_lines}
+    if not bounds:
+        hints.append({
+            "code": "emptyPage", "severity": "error", "contentCounts": counts,
+            "action": "Check that the selected design page has a generated circuit or panel inside the work area and export that page again.",
+        })
+    elif page_kind == "schematic" and (not connection_lines or (vector_paths < 2 and connection_lines < 2)):
+        hints.append({
+            "code": "nearEmptyPage", "severity": "error" if not connection_lines and not allow_empty else "review",
+            "contentCounts": counts,
+            "action": "Confirm that this page should contain a schematic. In the source project, regenerate the circuit and run the native pin and connection audit.",
+        })
     draft = []
     for phrase in thresholds["draftPhrases"]:
         for line in text_lines:
             draft.extend([phrase] * line.casefold().count(phrase.casefold()))
-    widget, link = jumps(pdf, page, page_xrefs, names)
+    widget, link, invalid_links = jumps(pdf, page, page_xrefs, names)
     issues = []
     if len(clipped) > thresholds["maximumLeftClipCount"]:
         issues.append("leftClip")
@@ -233,29 +492,46 @@ def page_metrics(pdf, page, thresholds, frame_spec, page_xrefs, names, *, dense,
         issues.append("margin")
     if center and any(abs(value) > thresholds["maxCenterOffsetMm"][axis] for axis, value in center.items()):
         issues.append("center")
+        hints.append({
+            "code": "offCenter", "severity": "error", "offsetMm": center,
+            "suggestedShiftMm": {axis: -value for axis, value in center.items()},
+            "action": "Recenter the complete source layout by the indicated shift. Keep relative pin and wire positions, regenerate, and verify again.",
+        })
     if not bounds:
         issues.append("noDrawingContent")
+    if page_kind == "schematic" and not connection_lines and not allow_empty:
+        issues.append("nearEmptySchematic")
+    out_of_frame = [hint for hint in hints if hint["code"] == "outOfFrame"]
+    if any(hint["severity"] == "error" for hint in out_of_frame):
+        issues.append("outOfFramePlacements")
     return {
         "page": page.number + 1, "frameSource": frame_source, "contentAreaPt": list(area),
         "leftClip": len(clipped), "leftClipTexts": clipped, "overlaps": len(collision),
-        "overlapExamples": collision[:30], "draftHits": len(draft), "draftPhrases": draft,
+        "overlapExamples": [{"texts": pair["texts"], "fraction": pair["fraction"]} for pair in collision[:30]],
+        "draftHits": len(draft), "draftPhrases": draft,
         "marginsMm": margins, "centerOffsetMm": center, "dense": dense, "panel": panel,
         "strokeThresholdPt": thresholds["maximumPanelStrokePt"], "pathsOverStrokeThreshold": strokes,
         "paths_width_gt_0.8pt": standard_strokes,
-        "widgetGoTo": widget, "linkGoTo": link, "issues": issues,
+        "widgetGoTo": widget, "linkGoTo": link, "invalidGoTo": invalid_links,
+        "pageKind": page_kind, "issues": issues,
+        "outOfFrameItems": len(out_of_frame), "outOfFrameItemDetails": out_of_frame,
+        "_repairHints": hints,
     }
 
 
-def scan_pages(pdf, document, config, frame_spec, selected, dense, panels, render_dir):
-    page_xrefs = {document.page_xref(index) for index in range(len(document))}
+def scan_pages(pdf, document, config, frame_spec, selected, dense, panels, references, allow_empty, render_dir):
+    page_xrefs = {document.page_xref(index): index for index in range(len(document))}
     names = document.resolve_names()
     rows = []
     for number in selected:
         page = document[number-1]
-        panel = number in panels if panels is not None else bool(re.search(
-            r"/(?:800|805)\b|安装板|柜门布置|mounting panel|cabinet door", page.get_text(), re.I))
+        kind = classify_page(page.get_text())
+        if number in references:
+            kind = "reference"
+        elif panels is not None and number in panels:
+            kind = "panel"
         rows.append(page_metrics(pdf, page, config, frame_spec, page_xrefs, names,
-                                dense=number in dense, panel=panel))
+                                dense=number in dense, page_kind=kind, allow_empty=allow_empty))
         if render_dir:
             page.get_pixmap(dpi=180).save(render_dir / f"page-{number:04d}.png")
     return rows
@@ -278,11 +554,14 @@ def worker_count(value):
 
 
 def evaluate(pdf, document, policy, pages=None, dense=None, panels=None, *, jump_check=True, render_dir=None,
-             workers=1, source=None):
+             workers=1, source=None, jump_pages=None, allow_empty=False, reference_pages=None):
     count = len(document)
     selected = set(range(1, count+1)) if pages is None else pages
-    if not selected or any(n < 1 or n > count for n in selected | (dense or set()) | (panels or set())):
+    references = reference_pages or set()
+    if not selected or any(n < 1 or n > count for n in selected | (dense or set()) | (panels or set()) | references):
         raise ValueError("Page selection is empty or outside the document")
+    if jump_pages is not None and (not jump_pages or not jump_pages <= selected):
+        raise ValueError("Select jump pages from the pages included in visual QA")
     config = policy["qa"]["visual"]
     for value in (config["minimumJumpCoverage"], config.get("textOverlapFraction", .05)):
         if not math.isfinite(value) or not 0 <= value <= 1:
@@ -296,29 +575,50 @@ def evaluate(pdf, document, policy, pages=None, dense=None, panels=None, *, jump
     automatic = min(automatic, max(2, math.ceil(len(ordered) / 4)))
     maximum = min(len(ordered), workers if workers is not None else automatic)
     if source is None or maximum <= 1:
-        rows = scan_pages(pdf, document, config, frame_spec, ordered, dense or set(), panels, render_dir)
+        rows = scan_pages(pdf, document, config, frame_spec, ordered, dense or set(), panels, references, allow_empty, render_dir)
     else:
         # PyMuPDF documents are process-local and pages are read in contiguous shards.
         jobs = []
         for index in range(maximum):
             start, end = index * len(ordered) // maximum, (index + 1) * len(ordered) // maximum
-            jobs.append((source, config, frame_spec, ordered[start:end], dense or set(), panels, render_dir))
+            jobs.append((source, config, frame_spec, ordered[start:end], dense or set(), panels, references, allow_empty, render_dir))
         with ProcessPoolExecutor(max_workers=min(maximum, 61) if os.name == "nt" else maximum) as pool:
             rows = [row for shard in pool.map(scan_from_file, jobs) for row in shard]
     scheme = config.get("jumpMode", "widget")
     if scheme not in {"widget", "widget-or-link"}:
         raise ValueError("jumpMode must be widget or widget-or-link")
-    covered = sum(bool(row["widgetGoTo"] or (scheme == "widget-or-link" and row["linkGoTo"]))
-                  for row in rows)
-    rate = covered / len(rows)
+    eligible = {row["page"] for row in rows if row["pageKind"] == "schematic"} if jump_pages is None else jump_pages
+    jump_present = {row["page"]: bool(row["widgetGoTo"] or (scheme == "widget-or-link" and row["linkGoTo"]))
+                    for row in rows if row["page"] in eligible}
+    covered = sum(jump_present.values())
+    rate = covered / len(eligible) if eligible else 0.0
     failures = Counter(issue for row in rows for issue in row["issues"])
-    coverage_passed = not jump_check or rate >= config["minimumJumpCoverage"]
+    coverage_passed = not jump_check or bool(eligible) and rate >= config["minimumJumpCoverage"]
+    repair_hints = []
+    for row in rows:
+        repair_hints.extend({"page": row["page"], **hint} for hint in row.pop("_repairHints"))
+        if jump_check and row["page"] in eligible and row["invalidGoTo"]:
+            failures["invalidClickableJump"] += 1
+            repair_hints.append({"page": row["page"], "code": "invalidClickableJump", "severity": "error",
+                                 "count": row["invalidGoTo"],
+                                 "action": "Repair self-targeting or out-of-range GoTo actions and export the PDF again."})
+        if jump_check and jump_present.get(row["page"]) is False:
+            repair_hints.append({
+                "page": row["page"], "code": "missingClickableJump",
+                "severity": "review" if coverage_passed else "error", "mode": scheme,
+                "widgetGoTo": row["widgetGoTo"], "linkGoTo": row["linkGoTo"],
+                "action": "Regenerate this page's native cross-references, export interactive PDF with SimplifiedJump enabled, and test the destination.",
+            })
     return {
         "passed": not failures and coverage_passed, "pageCount": count, "pagesChecked": len(rows),
-        "issues": dict(failures), "jumpCoverage": {
-            "enabled": jump_check, "mode": scheme, "covered": covered, "eligible": len(rows),
+        "issues": dict(failures), "jumpCheckSkipped": not jump_check, "jumpCoverage": {
+            "enabled": jump_check, "mode": scheme, "covered": covered, "eligible": len(eligible),
+            "eligiblePages": sorted(eligible),
             "fraction": rate, "minimum": config["minimumJumpCoverage"], "passed": coverage_passed,
-        }, "pages": rows,
+        }, "pages": rows, "repairHints": repair_hints,
+        "outOfFrameItems": sum(row["outOfFrameItems"] for row in rows),
+        "outOfFrameItemDetails": [hint for hint in repair_hints if hint["code"] == "outOfFrame"],
+        "repairHintCoordinates": {"unit": "mm", "origin": "unrotated-pdf-top-left", "boundsOrder": ["x0", "y0", "x1", "y1"]},
     }
 
 
@@ -334,6 +634,9 @@ def main(argv=None):
     parser.add_argument("--render-dir", type=Path)
     parser.add_argument("--workers", type=worker_count, default=None, metavar="auto|N")
     parser.add_argument("--no-jump-check", action="store_true")
+    parser.add_argument("--jump-pages", type=pages_argument, help="One-based design pages expected to have cross-page jumps")
+    parser.add_argument("--reference-pages", type=pages_argument, help="Cover, overview and report pages excluded from the schematic wire gate")
+    parser.add_argument("--allow-empty-pages", action="store_true", help="Permit zero line candidates on schematic review pages")
     parser.add_argument("--output", type=Path)
     args = parser.parse_args(argv)
     try:
@@ -352,7 +655,8 @@ def main(argv=None):
         with pymupdf.open(source) as document:
             report = evaluate(pymupdf, document, settings(args.rules, overrides), args.schematic_pages,
                               args.dense_pages, args.panel_pages, jump_check=not args.no_jump_check,
-                              render_dir=args.render_dir, workers=args.workers, source=source)
+                              render_dir=args.render_dir, workers=args.workers, source=source,
+                              jump_pages=args.jump_pages, allow_empty=args.allow_empty_pages, reference_pages=args.reference_pages)
         after = source.stat()
         if (before.st_size, before.st_mtime_ns) != (after.st_size, after.st_mtime_ns):
             raise ValueError("Source PDF changed during inspection. Use a stable copy.")

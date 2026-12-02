@@ -55,8 +55,10 @@ python scripts/query_catalog.py --brand INO --category harness
 python scripts/inspect_intake.py --workbook intake.xlsx --check-refs --strict
 python scripts/compile_intake_to_spec.py --workbook intake.xlsx --output project-spec.json
 .\runtime\local-bin\EplanApiLauncher.exe create-seed approved-master.zw1 working --keep-pages '=DEMO+c01/1'
-.\runtime\local-bin\EplanApiLauncher.exe generate-pages working/approved-master.elk project-spec.json generation.json --macro-cache ../macro-offsets.local.json
+.\runtime\local-bin\EplanApiLauncher.exe probe-geometry working/approved-master.elk geometry.json
+.\runtime\local-bin\EplanApiLauncher.exe generate-pages working/approved-master.elk project-spec.json generation.json --pages '=DEMO+c01/20'
 .\runtime\local-bin\EplanApiLauncher.exe verify-all working/approved-master.elk verification
+python scripts/qa_pdf_visual.py verification/project.pdf --output verification/visual.json
 .\runtime\local-bin\EplanApiLauncher.exe verify-panel-form working/approved-master.elk panel-form.json
 .\runtime\local-bin\EplanApiLauncher.exe audit project.elk native-audit.json
 .\runtime\local-bin\EplanApiLauncher.exe probe-panel project.elk panel.json
@@ -67,14 +69,23 @@ python scripts/qa_pdf_visual.py export.pdf --workers auto --output visual.json
 python scripts/normalize_2d_macro.py --check device.ema
 python scripts/diff_bom_procurement.py --inspect verification/inspect.json --workbook intake.xlsx --output procurement.json
 .\runtime\local-bin\EplanApiLauncher.exe build-reports working/approved-master.elk release --backup-zw1 --verify-restore --export-pdf
-python scripts/package_release.py --release-dir release --output-zip release.zip --release-name v1.1.0
-python scripts/inspect_release.py --release-dir release --manifest release/manifest.json --archive release.zip
+python scripts/release_gate.py --project working/approved-master.elk --plan project-spec.json --launcher runtime/local-bin/EplanApiLauncher.exe --output-dir delivery --delivery-mode full-release --workbook intake.xlsx
+python scripts/package_release.py --release-dir release --output-zip release.zip
+python scripts/inspect_release.py --release-dir delivery/deliverables --archive delivery/release.zip --delivery-mode full-release
 python scripts/privacy_audit.py --root .
 ~~~
 
-`--check-refs` 深查正式记录的外键、回路环和同站 PLC 地址。原生回读与 R01 可以按订货号及主电缆逐项对账。交付打包自动生成 UTF-8 清单，排除活动锁并立即复核 ZIP。静态核验汇总文件的相对路径、大小、SHA256 以及 `logs/` 中的证据。脚本退出码 `0` 表示请求的检查通过。[交付流程](references/04-native-workflow-and-qa.md) · [贡献指南](CONTRIBUTING.md) · [版本记录](CHANGELOG.md)
+`--check-refs` 深查正式记录的外键、回路环和同站 PLC 地址。原生回读与 R01 可以按订货号及主电缆逐项对账。打包遇到活动锁即阻断，保留原生存储描述文件，并以 UTF-8 清单复核 ZIP。静态核验检查文件哈希和 QA 证据。[交付流程](references/04-native-workflow-and-qa.md) · [贡献指南](CONTRIBUTING.md) · [版本记录](CHANGELOG.md)
 
-将示例中的母版路径、保留页和生成目标改为真实工程中的值。R01 编译保留待补项。建立工作副本后，用实物针脚和已批准样页补足规格中的路由、布局及符号。局部生成用 `--pages` 或 `--cabinet`，原生 PDF 可用 `export-pdf --pages` 局部导出。生成默认先归档，`--no-backup` 适用于已有明确回退基线的副本。性能参数与报告验收见相应指南。[工程规格示例](templates/project-spec.example.json) · [目录数据](catalog/verified-parts.json) · [原生工作流](references/04-native-workflow-and-qa.md)
+示例中的母版、图框及完整页名按实际工程填写。R01 编译保留待补项。`--pages` 先限定一页代表回路，`verify-all` 和 PDF 门禁都通过后再扩展。生成默认先归档，`--no-backup` 适用于已有明确回退基线的副本。 [24 V 自动布局示例](templates/project-spec.example-auto-power.json) · [五类显式规格示例](templates/project-spec.example.json) · [原生工作流](references/04-native-workflow-and-qa.md)
+
+## 交付档位
+
+`design-review` 核对全部规划设计页、实装箱柜的原生 `/800` 安装板及四列清单，并检查交互 PDF。`full-release` 再检查原生报表、`.zw1` 恢复、`.zw9` 重建、BOM 对账和发布包。正式交付通过 `release_gate.py` 一次执行。接管企业图框和报表模板用 `create-seed --frame`、`--apply-frame` 与 `--forms`。[交付档位与企业模板](references/04-native-workflow-and-qa.md#设计审图与生产发布)
+
+## 纯文本模型出图
+
+标准 DeepSeek 等纯文本模型从 24 V 代表页开始，使用 `--layout-mode auto`。引擎接受交流、驱动、现场、安全、柜门和设备总览等十二类页的已审核拓扑和资产。依据 `verify-all` 的几何差值和 PDF 的 `repairHints` 修正。具备视觉输入的 Claude、GPT 或 Gemini 还可用渲染图复核布局和文字。[自动布局输入及验收](references/04-native-workflow-and-qa.md#原生几何与声明式自动布局)
 
 ## 自定义
 

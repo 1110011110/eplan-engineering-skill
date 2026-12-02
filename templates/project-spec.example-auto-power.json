@@ -1,0 +1,44 @@
+{
+  "schemaVersion": 1,
+  "project": {
+    "name": "24 VDC automatic page example",
+    "usage": "Illustrative DC distribution excerpt. Set the approved local plot frame and confirm device and protection selection before use."
+  },
+  "cabinets": [{"id": "c09", "function": "DEMO"}],
+  "devices": [
+    {"id": "supply-device", "tag": "20PS1", "partNumber": "MWP.NDR-120-24", "name": "24 VDC supply"},
+    {"id": "protector-device", "tag": "20QF1", "partNumber": "SE.A9F74106", "name": "DC branch protection"},
+    {"id": "load-device", "tag": "20K1", "partNumber": "SE.RXG12BD", "name": "24 VDC relay coil"}
+  ],
+  "powerPages": [
+    {
+      "id": "demo:auto-power",
+      "page": "=DEMO+c09/20",
+      "title": "24 VDC distribution",
+      "layoutMode": "auto",
+      "supplyId": "source-return",
+      "group": 1,
+      "powerTopology": {
+        "sourceReturn": {"id": "source-return", "pin": "-V"},
+        "sourcePositive": {"id": "source-positive", "pin": "+V"},
+        "positiveProtection": {
+          "input": {"id": "protector", "pin": "1"},
+          "output": {"id": "protector", "pin": "2"}
+        }
+      },
+      "placements": [
+        {"id": "source-return", "deviceId": "supply-device", "role": "supply", "library": "SPECIAL", "symbol": "DCP", "variant": 2,
+         "pins": ["-V"], "pinEvidence": "NDR-120-24 terminal assignment"},
+        {"id": "source-positive", "deviceId": "supply-device", "role": "auxiliary", "library": "SPECIAL", "symbol": "DCP", "variant": 2,
+         "pins": ["+V"], "pinEvidence": "NDR-120-24 terminal assignment", "inheritDescription": false},
+        {"id": "protector", "deviceId": "protector-device", "role": "main", "library": "IEC_symbol", "symbol": "FA1", "variant": 0,
+         "pins": ["1", "2"], "pinEvidence": "A9F74106 single-pole circuit-breaker terminal assignments"},
+        {"id": "branch-return", "deviceId": "load-device", "role": "main", "library": "SPECIAL", "symbol": "DCP", "variant": 0,
+         "pins": ["A2"], "pinEvidence": "RXG12BD coil terminal assignment"},
+        {"id": "branch-positive", "deviceId": "load-device", "role": "auxiliary", "library": "SPECIAL", "symbol": "DCP", "variant": 0,
+         "pins": ["A1"], "pinEvidence": "RXG12BD coil terminal assignment", "inheritDescription": false}
+      ],
+      "branches": [{"number": 1, "positive": "branch-positive", "positivePin": "A1", "return": "branch-return", "returnPin": "A2"}]
+    }
+  ]
+}

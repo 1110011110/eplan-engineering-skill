@@ -96,6 +96,23 @@ class InspectReleaseTests(unittest.TestCase):
         report = json.loads(result.stdout)
         self.assertEqual(report["files"][0]["path"], self.artifact)
 
+    def test_root_and_nested_qa_fail_on_explicit_failure_or_skipped_jump(self):
+        (self.root / "logs" / "nested").mkdir(parents=True)
+        (self.root / "audit.json").write_text('{"result":{"passed":false}}', encoding="utf-8")
+        (self.root / "logs" / "nested" / "visual.json").write_text(
+            '{"passed":true,"jumpCheckSkipped":true}', encoding="utf-8")
+        report = self.inspect()
+        self.assertFalse(report["staticReleasePassed"])
+        self.assertTrue(any("audit.json: $.result.passed" in error for error in report["errors"]))
+        self.assertTrue(any("logs/nested/visual.json: $.jumpCheckSkipped" in error for error in report["errors"]))
+
+    def test_full_release_rejects_a_manifest_without_archives_or_recovery(self):
+        report = inspect(argparse.Namespace(release_dir=self.root, manifest=None, archive=None, eplan_bin=None,
+                                           delivery_mode="full-release"))
+        self.assertFalse(report["staticReleasePassed"])
+        self.assertTrue(any(".zw9" in error for error in report["errors"]))
+        self.assertTrue(any("restore and base rebuild" in error for error in report["errors"]))
+
 
 if __name__ == "__main__":
     unittest.main()

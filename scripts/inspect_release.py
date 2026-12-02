@@ -221,8 +221,25 @@ def summarize_snapshot(path: Path) -> dict:
     return {"pages": len(pages), "reports": dict(reports), "frames": dict(frames)}
 
 
-def summarize_qa(path: Path) -> dict:
-    data = json.loads(path.read_text(encoding="utf-8-sig"))
+DELIVERY_MODES = ("none", "design-review", "full-release")
+QA_FILES = frozenset({"audit.json", "visual.json", "build-reports.json", "verify-all.json",
+                      "verify-panel-form.json", "bom-diff.json", "release-gate.json"})
+
+
+def evidence_flags(data, path="$"):
+    if isinstance(data, dict):
+        for key, value in data.items():
+            child = f"{path}.{key}"
+            if (key == "passed" and value is False) or (key == "jumpCheckSkipped" and value is True):
+                yield child
+            if isinstance(value, (dict, list)):
+                yield from evidence_flags(value, child)
+    elif isinstance(data, list):
+        for index, value in enumerate(data):
+            yield from evidence_flags(value, f"{path}[{index}]")
+
+
+def summarize_qa(data) -> dict:
     if not isinstance(data, dict):
         return {"records": len(data)} if isinstance(data, list) else {}
     summary = {}
@@ -234,6 +251,15 @@ def summarize_qa(path: Path) -> dict:
         if isinstance(data.get(key), (list, dict)):
             summary["checkCount"] = len(data[key])
             break
+    effective = data.get("result", data)
+    if isinstance(effective, dict):
+        for key in ("passed", "jumpCheckSkipped", "restoreVerified", "baseVerified"):
+            if isinstance(effective.get(key), bool):
+                summary[key] = effective[key]
+        if isinstance(effective.get("deliverables"), dict):
+            summary["deliverables"] = effective["deliverables"]
+        if isinstance(effective.get("jumpCoverage"), dict):
+            summary["jumpCoverage"] = effective["jumpCoverage"]
     return summary
 
 
@@ -244,20 +270,69 @@ def collect_evidence(root: Path, errors: list[str]) -> dict:
     except (OSError, ValueError, RuntimeError) as error:
         errors.append(f"Could not verify QA directory: {error}")
         return result
-    if not logs.is_dir():
-        return result
-    for candidate in sorted(logs.iterdir()):
+    candidates = [candidate for candidate in root.iterdir() if candidate.name.casefold() in QA_FILES]
+    if logs.is_dir():
+        candidates.extend(logs.rglob("*"))
+    for candidate in sorted(candidates):
         kind = candidate.suffix.lower()
         if kind not in {".json", ".xml"} or not candidate.is_file():
             continue
         try:
-            path = within(root, candidate.relative_to(root).as_posix())
-            summary = summarize_qa(path) if kind == ".json" else summarize_snapshot(path)
+            name = candidate.relative_to(root).as_posix()
+            path = within(root, name)
+            if kind == ".json":
+                document = json.loads(path.read_text(encoding="utf-8-sig"))
+                for flag in evidence_flags(document):
+                    errors.append(f"Failed QA evidence {name}: {flag}")
+                summary = summarize_qa(document)
+            else:
+                summary = summarize_snapshot(path)
             section = "qa" if kind == ".json" else "snapshots"
-            result[section][path.name] = {"sha256": file_digest(path), **summary}
+            result[section][name] = {"sha256": file_digest(path), **summary}
         except (ET.ParseError, OSError, ValueError, RuntimeError) as error:
             errors.append(f"Unreadable release evidence {candidate.name}: {error}")
     return result
+
+
+def check_delivery(result, mode, archive_supplied):
+    if mode == "none":
+        return
+    paths = {file["path"].casefold() for file in result["files"] if file["matches"]}
+    errors = result["errors"]
+    qa = result["qa"]
+    def evidence(name):
+        return [data for path, data in qa.items()
+                if path.casefold() in paths and PurePosixPath(path).name.casefold() == name]
+    def require(condition, description):
+        if not condition:
+            errors.append(f"{mode} requires {description}")
+
+    def active_jumps(data):
+        coverage = data.get("jumpCoverage", {})
+        return (data.get("passed") is True and data.get("jumpCheckSkipped") is False and
+                coverage.get("enabled") is True and coverage.get("passed") is True and
+                type(coverage.get("covered")) is int and coverage["covered"] > 0)
+
+    require(archive_supplied, "a verified release ZIP")
+    require(any(path.endswith(".elk") and any(other.startswith(path[:-4] + ".edb/") for other in paths)
+                for path in paths), "a native ELK and its companion EDB")
+    require(any(path.endswith(".pdf") for path in paths), "the interactive project PDF")
+    readiness = "designReviewReady" if mode == "design-review" else "fullReleaseReady"
+    require(any(data.get("passed") is True and data.get("deliverables", {}).get("planChecked") is True and
+                data.get("deliverables", {}).get(readiness) is True
+                for data in evidence("audit.json")), "passing native audit with " + readiness)
+    require(any(data.get("passed") is True for data in evidence("verify-all.json")), "passing verify-all evidence")
+    require(any(data.get("passed") is True for data in evidence("verify-panel-form.json")),
+            "passing panel form evidence")
+    require(any(active_jumps(data) for data in evidence("visual.json")),
+            "passing PDF QA with active cross-page link checks")
+    if mode == "full-release":
+        for suffix in (".zw1", ".zw9"):
+            require(any(path.endswith(suffix) for path in paths), f"a verified {suffix} artifact")
+        require(any(data.get("passed") is True and data.get("restoreVerified") is True and
+                    data.get("baseVerified") is True for data in evidence("build-reports.json")),
+                "both archive restore and base rebuild evidence")
+        require(any(data.get("passed") is True for data in evidence("bom-diff.json")), "passing BOM reconciliation")
 
 
 def inspect(args: argparse.Namespace) -> dict:
@@ -284,6 +359,10 @@ def inspect(args: argparse.Namespace) -> dict:
                 zlib.error, lzma.LZMAError) as error:
             errors.append(f"Archive could not be verified: {error}")
     result.update(collect_evidence(root, errors))
+    result["deliveryMode"] = getattr(args, "delivery_mode", "none")
+    if result["deliveryMode"] not in DELIVERY_MODES:
+        raise ValueError("Unknown release delivery mode")
+    check_delivery(result, result["deliveryMode"], bool(args.archive))
     if args.eplan_bin:
         result["eplanBin"] = {"path": str(args.eplan_bin), "directoryExists": args.eplan_bin.is_dir(),
                               "programExists": (args.eplan_bin / "Eplan.exe").is_file()}
@@ -299,6 +378,7 @@ def main() -> int:
     parser.add_argument("--release-dir", required=True, type=Path, help="Directory containing the files named by the manifest")
     parser.add_argument("--manifest", type=Path, help="Release manifest JSON with files/path/bytes/sha256")
     parser.add_argument("--archive", type=Path, help="Optional ZIP with an embedded manifest of the same name")
+    parser.add_argument("--delivery-mode", choices=DELIVERY_MODES, default="none")
     parser.add_argument("--eplan-bin", type=Path, help="Optional EPLAN installation Bin directory for static evidence")
     try:
         result = inspect(parser.parse_args())

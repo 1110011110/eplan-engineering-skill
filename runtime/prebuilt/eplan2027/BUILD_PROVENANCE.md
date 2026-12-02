@@ -4,7 +4,9 @@ The SHA256 manifest covers the repository-built artifacts in this directory. The
 
 The release build uses the EPLAN Platform 2027.0.3 API references and .NET SDK 10.0.400 Roslyn. Its Framework builds run without debug symbols and use deterministic compilation and path mapping. The add-in uses the SDK's deterministic build with debug symbols disabled. EPLAN and other vendor reference assemblies are resolved from the locally installed product. The manifest lists the only files this package distributes.
 
-The API kit compiler includes the drawing, cache, release, geometry and command partials plus the standard page generator in the same runtime assembly. The native macro command uses the .NET Framework XML library from the local machine. The native merge worker uses the same Framework compiler for the isolated snapshot-and-stage operation. Rebuild twice and compare every manifest entry before replacing the publishable files. Store generated seeds, project reports and working caches outside the repository package.
+The API kit compiler includes the drawing, cache, release, geometry and command partials plus the standard page generator in the same runtime assembly. The native macro command uses the .NET Framework XML library from the local machine. The native merge worker uses the same Framework compiler for the isolated snapshot-and-stage operation. Store generated seeds, project reports and working caches outside the repository package.
+
+The API launcher and runtime were built twice from the same reviewed release-gate sources. Both builds produced identical SHA256 digests. The runtime includes expanded native audit and delivery checks, isolated geometry probing, native report generation, archive and base-project verification, and the declarative generators. EPLAN 2027.0.3 acceptance used isolated copies for the multiline macro audit, the electrical geometry fixture, and the archive and base-project rebuild comparisons.
 
 From the repository root, rebuild with the same EPLAN build, Framework reference files and .NET SDK:
 

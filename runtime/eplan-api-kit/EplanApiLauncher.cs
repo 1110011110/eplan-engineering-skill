@@ -15,13 +15,15 @@ internal static class EplanApiLauncher
         if (arguments.Length == 0 || arguments[0] == "--help" || arguments[0] == "-h")
         {
             Console.WriteLine("EplanApiLauncher [--platform-bin PATH] [--variant-bin PATH] [--version VERSION] [--worker DLL] [--worker-type TYPE] COMMAND ...");
-            Console.WriteLine("Commands: inspect PROJECT.elk OUT.json | audit PROJECT.elk OUT.json");
+            Console.WriteLine("Commands: inspect PROJECT.elk OUT.json");
             Console.WriteLine("          export-pdf PROJECT.elk OUT.pdf [--scheme NAME] [--pages PAGE,...]");
             Console.WriteLine("          probe-panel PROJECT.elk OUT.json | verify-panel-form PROJECT.elk OUT.json");
-            Console.WriteLine("          verify-all PROJECT.elk OUT-DIR [--tasks inspect,audit,probe-panel,export-pdf] [--scheme NAME]");
-            Console.WriteLine("          create-seed SOURCE.elk|SOURCE.zw1 OUT-DIR [--keep-pages PAGE,...] [--forms FILE.f18,...]");
+            Console.WriteLine("          probe-geometry SEED.elk OUT.json [--page FULL-PAGE] [--library LIBRARY --symbol SYMBOL [--variant N]]");
+            Console.WriteLine("          audit PROJECT.elk OUT.json [--delivery-mode design-review|full-release] [--plan SPEC.json] [--expected-frame NAME]");
+            Console.WriteLine("          verify-all PROJECT.elk OUT-DIR [--tasks inspect,audit,probe-panel,export-pdf] [--scheme NAME] [--delivery-mode design-review|full-release] [--plan SPEC.json] [--expected-frame NAME]");
+            Console.WriteLine("          create-seed SOURCE.elk|SOURCE.zw1 OUT-DIR [--keep-pages PAGE,...] [--forms FILE.fNN,...] [--frame FILE.fn1] [--apply-frame]");
             Console.WriteLine("          generate-pages WORKING.elk SPEC.json OUT.json [--pages PAGE,...] [--cabinet ID,...] [--no-backup] [--macro-cache CACHE.json]");
-            Console.WriteLine("          build-reports WORKING.elk OUT-DIR [--forms FILE,...] [--export-pdf] [--scheme NAME] [--backup-zw1] [--base-zw9] [--verify-restore]");
+            Console.WriteLine("          build-reports WORKING.elk OUT-DIR [--forms FILE.fNN,...] [--plan SPEC.json] [--export-pdf] [--scheme NAME] [--backup-zw1] [--base-zw9] [--verify-restore] [--verify-base] [--allow-incomplete]");
             Console.WriteLine("          render-dxf WORKING.elk PAGE FILE.dxf OUT.json [--scale 1:10] [--offset X,Y] [--create-page] [--no-backup]");
             Console.WriteLine("          create-2d-macro SEED.elk MACRO-SPEC.json OUT.ema OUT.json");
             Console.WriteLine("Custom workers expose public static int Run(string platformBin, string variantBin, string[] arguments).");

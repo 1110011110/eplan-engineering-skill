@@ -56,8 +56,10 @@ python scripts/query_catalog.py --brand INO --category harness
 python scripts/inspect_intake.py --workbook intake.xlsx --check-refs --strict
 python scripts/compile_intake_to_spec.py --workbook intake.xlsx --output project-spec.json
 .\runtime\local-bin\EplanApiLauncher.exe create-seed approved-master.zw1 working --keep-pages '=DEMO+c01/1'
-.\runtime\local-bin\EplanApiLauncher.exe generate-pages working/approved-master.elk project-spec.json generation.json --macro-cache ../macro-offsets.local.json
+.\runtime\local-bin\EplanApiLauncher.exe probe-geometry working/approved-master.elk geometry.json
+.\runtime\local-bin\EplanApiLauncher.exe generate-pages working/approved-master.elk project-spec.json generation.json --pages '=DEMO+c01/20'
 .\runtime\local-bin\EplanApiLauncher.exe verify-all working/approved-master.elk verification
+python scripts/qa_pdf_visual.py verification/project.pdf --output verification/visual.json
 .\runtime\local-bin\EplanApiLauncher.exe verify-panel-form working/approved-master.elk panel-form.json
 .\runtime\local-bin\EplanApiLauncher.exe audit project.elk native-audit.json
 .\runtime\local-bin\EplanApiLauncher.exe probe-panel project.elk panel.json
@@ -68,14 +70,23 @@ python scripts/qa_pdf_visual.py export.pdf --workers auto --output visual.json
 python scripts/normalize_2d_macro.py --check device.ema
 python scripts/diff_bom_procurement.py --inspect verification/inspect.json --workbook intake.xlsx --output procurement.json
 .\runtime\local-bin\EplanApiLauncher.exe build-reports working/approved-master.elk release --backup-zw1 --verify-restore --export-pdf
-python scripts/package_release.py --release-dir release --output-zip release.zip --release-name v1.1.0
-python scripts/inspect_release.py --release-dir release --manifest release/manifest.json --archive release.zip
+python scripts/release_gate.py --project working/approved-master.elk --plan project-spec.json --launcher runtime/local-bin/EplanApiLauncher.exe --output-dir delivery --delivery-mode full-release --workbook intake.xlsx
+python scripts/package_release.py --release-dir release --output-zip release.zip
+python scripts/inspect_release.py --release-dir delivery/deliverables --archive delivery/release.zip --delivery-mode full-release
 python scripts/privacy_audit.py --root .
 ~~~
 
-`--check-refs` checks formal records for foreign keys, power loops and duplicate PLC addresses within each station. Reconcile native inspection and the R01 workbook by exact order number and main cable. The packager writes the UTF-8 manifest, excludes activity locks and verifies the ZIP. Static inspection checks relative paths, sizes, SHA256 and evidence under `logs/`. Exit code `0` means the requested checks passed. [Delivery workflow](references/04-native-workflow-and-qa.md) · [Contributing](CONTRIBUTING.md) · [Changelog](CHANGELOG.md)
+`--check-refs` checks formal records for foreign keys, power loops and duplicate PLC addresses within each station. Reconcile native inspection and the R01 workbook by exact order number and main cable. The packager blocks activity locks, preserves EPLAN storage descriptors and checks the ZIP against the UTF-8 manifest. Static inspection checks relative paths, byte counts, SHA256 and recorded QA. [Delivery workflow](references/04-native-workflow-and-qa.md) · [Contributing](CONTRIBUTING.md) · [Changelog](CHANGELOG.md)
 
-Use your real master path and page names. Resolve review items in the compiled specification, then apply verified placements and endpoints on a working copy. Use `--pages` or `--cabinet` for scoped generation, and `export-pdf --pages` for a review of changed pages. Generation backs up the project by default. Use `--no-backup` when a separate recovery baseline is ready. [Example specification](templates/project-spec.example.json) · [Shared part catalog](catalog/verified-parts.json) · [Native workflow](references/04-native-workflow-and-qa.md)
+Use the actual master, frame, and full page names from the project. Resolve review items in the compiled specification, then use `--pages` to generate one representative circuit on its own working copy. Run `verify-all` and the PDF check before generating more pages. Generation backs up the project by default. Use `--no-backup` when a separate recovery baseline is ready. [Automatic 24 V example](templates/project-spec.example-auto-power.json) · [Five explicit page specifications](templates/project-spec.example.json) · [Native workflow](references/04-native-workflow-and-qa.md)
+
+## Delivery modes
+
+`design-review` checks the reviewed page plan, native `/800` panel layouts with embedded four-column legends where required, and an interactive PDF. `full-release` adds native reports, verified `.zw1` restore, verified `.zw9` rebuild, BOM reconciliation and static package inspection. Run `release_gate.py` for either mode. Import the company plot frame and approved report forms with `create-seed --frame` and `--forms`. [Delivery requirements](references/04-native-workflow-and-qa.md#设计审图与生产发布)
+
+## Drafting with text-only models
+
+For a text-only model such as a standard DeepSeek model, begin with the 24 V single-supply example and compile in `--layout-mode auto`. The native generator accepts reviewed declarative specs for twelve page families, including AC, drives, field wiring, safety, cabinet doors and equipment overviews. Use the native findings and PDF `repairHints` to correct geometry and connectivity. Vision-capable Claude, GPT, and Gemini models can also check spacing and legibility against the rendered pages. Pass the representative-page gates before expanding the batch. [Automatic layout inputs and checks](references/04-native-workflow-and-qa.md#原生几何与声明式自动布局)
 
 ## Customize for your project
 
