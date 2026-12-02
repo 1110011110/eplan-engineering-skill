@@ -55,7 +55,11 @@ namespace Eplan.EplApi.DataModel {
         public object[] AllPlacements = new object[0];
     }
     public class Function { public bool IsValid = true, IsPlaced = true; }
-    public class Connection { public bool IsValid = true, IsTemplate; public string RepresentationType; }
+    public class Connection {
+        public bool IsValid = true, IsTemplate;
+        public string RepresentationType;
+        public EObjects.Cable CableDefinitionLine;
+    }
     public class DMObjectsFinder {
         public DMObjectsFinder(Project p) {}
         public Connection[] GetConnections(object filter) { return new Connection[0]; }
@@ -73,7 +77,10 @@ namespace Eplan.EplApi.DataModel {
         public Transaction CreateTransaction() { return new Transaction(); }
     }
 }
-namespace Eplan.EplApi.DataModel.EObjects { public class Terminal : Function {} }
+namespace Eplan.EplApi.DataModel.EObjects {
+    public class Terminal : Function {}
+    public class Cable : Function { public bool IsMainFunction; public string Name; }
+}
 namespace Eplan.EplApi.HEServices {
     public class Generate { public void Connections(Project project, bool all) {} }
 }

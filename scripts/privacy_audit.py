@@ -13,6 +13,7 @@ import re
 import subprocess
 import unicodedata
 from urllib.parse import unquote, urlsplit
+from zlib import crc32
 
 if __package__:
     from ._common import configure_stdio
@@ -54,6 +55,10 @@ PREBUILT = {
         "MergeOperations.dll", "BackupActionOperations.dll",
     }),
 }
+REFERENCE_PREVIEW = re.compile(r"examples/r05-reference/page-(?:010|020|050|105|150|800)\.png")
+PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
+MAX_PREVIEW_SIZE = 512 * 1024
+
 TEXT_SUFFIXES = {
     ".md", ".py", ".txt", ".json", ".yaml", ".yml", ".xml", ".toml", ".ini", ".csv", ".ps1", ".cs",
     ".csproj", ".props", ".targets", ".config", ".sha256", ".cmd", ".bat", ".sh", ".html",
@@ -293,6 +298,39 @@ def git_ignored_files(root: Path) -> set[str]:
     return {os.fsdecode(path) for path in result.stdout.split(b"\0") if path}
 
 
+def validate_reference_preview(path: Path) -> None:
+    """Admit reviewed page rasters with no PNG text, profiles, or embedded files."""
+    with path.open("rb") as handle:
+        image = handle.read(MAX_PREVIEW_SIZE + 1)
+    if len(image) > MAX_PREVIEW_SIZE or not image.startswith(PNG_SIGNATURE):
+        raise ValueError("Expected a PNG preview no larger than 512 KiB")
+    offset = len(PNG_SIGNATURE)
+    seen_data = False
+    while offset + 12 <= len(image):
+        length = int.from_bytes(image[offset:offset + 4], "big")
+        tag_start = offset + 4
+        tag = image[tag_start:tag_start + 4]
+        data_end = offset + 8 + length
+        if data_end + 4 > len(image):
+            break
+        crc = int.from_bytes(image[data_end:data_end + 4], "big")
+        if crc32(image[tag_start:data_end]) != crc:
+            raise ValueError("Invalid PNG chunk checksum")
+        first = offset == len(PNG_SIGNATURE)
+        offset = data_end + 4
+        if first:
+            if tag != b"IHDR" or length != 13:
+                break
+            continue
+        if tag == b"IDAT":
+            seen_data = seen_data or length > 0
+        elif tag == b"IEND" and length == 0 and offset == len(image) and seen_data:
+            return
+        elif tag != b"pHYs" or length != 9 or seen_data:
+            raise ValueError("Unexpected PNG chunk in a public reference preview")
+    raise ValueError("Incomplete PNG preview")
+
+
 def audit(root: Path, extra_terms=(), *, respect_gitignore: bool = False) -> dict:
     root = root.resolve()
     ignored_files = git_ignored_files(root) if respect_gitignore else set()
@@ -341,6 +379,15 @@ def audit(root: Path, extra_terms=(), *, respect_gitignore: bool = False) -> dic
                 findings.append({"path": shown, "kind": "symbolic-link"})
                 if name in folders:
                     folders.remove(name)
+                continue
+            if name in files and REFERENCE_PREVIEW.fullmatch(shown):
+                files_checked += 1
+                binaries_checked += 1
+                try:
+                    validate_reference_preview(path)
+                    entries.add(shown)
+                except (OSError, ValueError) as error:
+                    findings.append({"path": shown, "kind": "invalid-reference-preview", "reason": str(error)})
                 continue
             if path.suffix.lower() in BLOCKED and path not in permitted_binaries:
                 findings.append({"path": shown, "kind": "blocked-file"})

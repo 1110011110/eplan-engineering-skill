@@ -7,7 +7,7 @@
       "unit": "mm",
       "standard": "R05",
       "assetDirectory": "reference-assets",
-      "status": "offline-reference",
+      "status": "native-design-review",
       "hostChecks": [
         {
           "page": "/50",
@@ -15,7 +15,7 @@
         },
         {
           "page": "/105",
-          "item": "绑定带原生端口的 XB008 RT=1 宏或填入从实际宏实测的端口锚点。"
+          "item": "校验 XB008 RT=1 F 变体实测端口叠加及四条网络连接，按项目接入对应原生主功能。"
         },
         {
           "page": "/600",
@@ -23,18 +23,19 @@
         },
         {
           "page": "/800",
-          "item": "drive、outlet 另有待测装配外形，待准确尺寸后加入。继电器插座净距及组合端子排宏须回核。"
+          "item": "以原厂尺寸核对伺服驱动器和插座的外壳。装配时复核伺服接插件净空、现成原厂宏和组合端子排变体。"
         },
         {
           "page": "/800 and /805",
-          "item": "导入精确部件、RT=6 宏与四列嵌入式表格。按实际 A4 图框重算局部坐标。"
+          "item": "按示例尺寸准备 RT=6 外形和四列嵌入式表格。分别回读安装件、端子排变体、图面比例和清单列。"
         },
         {
           "page": "/10, /12, /20, /30, /150, /200 and /700",
           "item": "核对柜间与页间供电中断点。外部总进线、部分直流负载和柜间中断点由配套页补齐；标为备用的端子保持空余，开口按预期边界审查。"
         }
       ]
-    }
+    },
+    "plotFrame": "DEMO_A4_L_R01"
   },
   "cabinets": [
     {
@@ -68,7 +69,8 @@
         "width": 81,
         "height": 137,
         "depth": 80
-      }
+      },
+      "mountingFace": "柜内"
     },
     {
       "id": "feed-io",
@@ -84,7 +86,8 @@
         "width": 54,
         "height": 85,
         "depth": 78.5
-      }
+      },
+      "mountingFace": "柜内"
     },
     {
       "id": "feed-valve",
@@ -100,7 +103,8 @@
         "width": 54,
         "height": 85,
         "depth": 78.5
-      }
+      },
+      "mountingFace": "柜内"
     },
     {
       "id": "dc",
@@ -116,7 +120,8 @@
         "width": 40,
         "height": 125.2,
         "depth": 113.5
-      }
+      },
+      "mountingFace": "柜内"
     },
     {
       "id": "dc-breaker",
@@ -132,7 +137,8 @@
         "width": 18,
         "height": 85,
         "depth": 78.5
-      }
+      },
+      "mountingFace": "柜内"
     },
     {
       "id": "dc-xt",
@@ -148,7 +154,8 @@
         "width": 5.2,
         "height": 48.5,
         "depth": 36.5
-      }
+      },
+      "mountingFace": "柜内"
     },
     {
       "id": "aux",
@@ -164,7 +171,8 @@
         "width": 36,
         "height": 85,
         "depth": 78.5
-      }
+      },
+      "mountingFace": "柜内"
     },
     {
       "id": "outlet",
@@ -174,8 +182,14 @@
       "brand": "SE",
       "name": "导轨维护插座",
       "cabinet": "c01",
-      "mounting": "panel-pending",
-      "variant": "1"
+      "mounting": "panel",
+      "variant": "1",
+      "dimensionsMm": {
+        "width": 35.5,
+        "height": 82,
+        "depth": 65.5
+      },
+      "mountingFace": "柜内"
     },
     {
       "id": "drive",
@@ -185,8 +199,14 @@
       "brand": "INO",
       "name": "压装轴伺服驱动器",
       "cabinet": "c01",
-      "mounting": "panel-pending",
-      "variant": "1"
+      "mounting": "panel",
+      "variant": "1",
+      "dimensionsMm": {
+        "width": 50,
+        "height": 170,
+        "depth": 173
+      },
+      "mountingFace": "柜内"
     },
     {
       "id": "motor",
@@ -197,7 +217,8 @@
       "name": "压装轴伺服电机",
       "cabinet": "c01",
       "mounting": "field",
-      "variant": "1"
+      "variant": "1",
+      "mountingFace": "设备现场"
     },
     {
       "id": "brake",
@@ -213,7 +234,8 @@
         "width": 13,
         "height": 36.1,
         "depth": 28.8
-      }
+      },
+      "mountingFace": "柜内"
     },
     {
       "id": "brake-supply",
@@ -229,7 +251,8 @@
         "width": 32,
         "height": 125.2,
         "depth": 102
-      }
+      },
+      "mountingFace": "柜内"
     },
     {
       "id": "vfd-breaker",
@@ -245,7 +268,8 @@
         "width": 54,
         "height": 85,
         "depth": 78.5
-      }
+      },
+      "mountingFace": "柜内"
     },
     {
       "id": "vfd",
@@ -261,7 +285,8 @@
         "width": 105,
         "height": 142,
         "depth": 158
-      }
+      },
+      "mountingFace": "柜内"
     },
     {
       "id": "vfd-motor",
@@ -272,7 +297,8 @@
       "name": "输送三相电机",
       "cabinet": "c01",
       "mounting": "field",
-      "variant": "1"
+      "variant": "1",
+      "mountingFace": "设备现场"
     },
     {
       "id": "controller",
@@ -289,7 +315,8 @@
         "height": 147,
         "depth": 129
       },
-      "networkDevice": true
+      "networkDevice": true,
+      "mountingFace": "柜内"
     },
     {
       "id": "switch",
@@ -306,7 +333,8 @@
         "height": 100,
         "depth": 87
       },
-      "networkDevice": true
+      "networkDevice": true,
+      "mountingFace": "柜内"
     },
     {
       "id": "remote",
@@ -322,7 +350,8 @@
         "width": 50,
         "height": 117,
         "depth": 74
-      }
+      },
+      "mountingFace": "设备现场"
     },
     {
       "id": "gateway",
@@ -339,7 +368,8 @@
         "height": 89.2,
         "depth": 118.5
       },
-      "networkDevice": true
+      "networkDevice": true,
+      "mountingFace": "柜内"
     },
     {
       "id": "module",
@@ -355,7 +385,8 @@
         "width": 45,
         "height": 100,
         "depth": 81
-      }
+      },
+      "mountingFace": "柜内"
     },
     {
       "id": "module-cpu",
@@ -372,7 +403,8 @@
         "height": 100,
         "depth": 81
       },
-      "networkDevice": true
+      "networkDevice": true,
+      "mountingFace": "柜内"
     },
     {
       "id": "io-xt",
@@ -388,7 +420,8 @@
         "width": 5.2,
         "height": 48.5,
         "depth": 36.5
-      }
+      },
+      "mountingFace": "柜内"
     },
     {
       "id": "reset",
@@ -399,7 +432,8 @@
       "name": "复位请求按钮",
       "cabinet": "c01",
       "mounting": "door",
-      "variant": "1"
+      "variant": "1",
+      "mountingFace": "柜门"
     },
     {
       "id": "stop",
@@ -410,7 +444,8 @@
       "name": "急停操动器及第一 NC 触点",
       "cabinet": "c01",
       "mounting": "door",
-      "variant": "1"
+      "variant": "1",
+      "mountingFace": "柜门"
     },
     {
       "id": "sensor",
@@ -421,7 +456,8 @@
       "name": "入料位 PNP 接近开关",
       "cabinet": "c01",
       "mounting": "field",
-      "variant": "1"
+      "variant": "1",
+      "mountingFace": "设备现场"
     },
     {
       "id": "reed",
@@ -437,7 +473,8 @@
         "width": 4,
         "height": 2.8,
         "depth": 22
-      }
+      },
+      "mountingFace": "设备现场"
     },
     {
       "id": "valve-xt",
@@ -453,7 +490,8 @@
         "width": 5.2,
         "height": 48.5,
         "depth": 36.5
-      }
+      },
+      "mountingFace": "柜内"
     },
     {
       "id": "safety",
@@ -469,7 +507,8 @@
         "width": 22.5,
         "height": 101,
         "depth": 121
-      }
+      },
+      "mountingFace": "柜内"
     },
     {
       "id": "hmi",
@@ -486,7 +525,8 @@
         "height": 205,
         "depth": 64
       },
-      "networkDevice": false
+      "networkDevice": false,
+      "mountingFace": "柜门"
     },
     {
       "id": "valve-ka1",
@@ -502,7 +542,8 @@
         "width": 13,
         "height": 36.1,
         "depth": 28.8
-      }
+      },
+      "mountingFace": "柜内"
     },
     {
       "id": "valve1",
@@ -513,7 +554,8 @@
       "name": "夹紧电磁阀",
       "cabinet": "f02",
       "mounting": "field",
-      "variant": "1"
+      "variant": "1",
+      "mountingFace": "设备现场"
     },
     {
       "id": "valve-ka2",
@@ -529,7 +571,8 @@
         "width": 13,
         "height": 36.1,
         "depth": 28.8
-      }
+      },
+      "mountingFace": "柜内"
     },
     {
       "id": "valve2",
@@ -540,7 +583,8 @@
       "name": "松开电磁阀",
       "cabinet": "f02",
       "mounting": "field",
-      "variant": "1"
+      "variant": "1",
+      "mountingFace": "设备现场"
     },
     {
       "id": "valve-ka3",
@@ -556,7 +600,8 @@
         "width": 13,
         "height": 36.1,
         "depth": 28.8
-      }
+      },
+      "mountingFace": "柜内"
     },
     {
       "id": "valve3",
@@ -567,7 +612,8 @@
       "name": "进料止挡电磁阀",
       "cabinet": "f02",
       "mounting": "field",
-      "variant": "1"
+      "variant": "1",
+      "mountingFace": "设备现场"
     },
     {
       "id": "valve-ka4",
@@ -583,7 +629,8 @@
         "width": 13,
         "height": 36.1,
         "depth": 28.8
-      }
+      },
+      "mountingFace": "柜内"
     },
     {
       "id": "valve4",
@@ -594,7 +641,8 @@
       "name": "退料止挡电磁阀",
       "cabinet": "f02",
       "mounting": "field",
-      "variant": "1"
+      "variant": "1",
+      "mountingFace": "设备现场"
     },
     {
       "id": "stop-nc",
@@ -605,7 +653,8 @@
       "name": "急停第二 NC 接点模块",
       "cabinet": "c01",
       "mounting": "door",
-      "variant": "1"
+      "variant": "1",
+      "mountingFace": "柜门"
     }
   ],
   "overviewPages": [
@@ -698,7 +747,7 @@
           "role": "interruption",
           "library": "SPECIAL",
           "symbol": "BPIN",
-          "variant": 2,
+          "variant": 1,
           "tag": "SUPPLY-L1",
           "endpointCount": 2,
           "x": 76,
@@ -710,11 +759,11 @@
           "role": "interruption",
           "library": "SPECIAL",
           "symbol": "BPIN",
-          "variant": 0,
+          "variant": 3,
           "tag": "MAIN-L1",
           "endpointCount": 5,
           "x": 76,
-          "y": 60,
+          "y": 72,
           "description": "主控柜配电",
           "starSource": true
         },
@@ -740,7 +789,7 @@
           "role": "interruption",
           "library": "SPECIAL",
           "symbol": "BPIN",
-          "variant": 2,
+          "variant": 1,
           "tag": "SUPPLY-L2",
           "endpointCount": 2,
           "x": 108,
@@ -752,11 +801,11 @@
           "role": "interruption",
           "library": "SPECIAL",
           "symbol": "BPIN",
-          "variant": 0,
+          "variant": 3,
           "tag": "MAIN-L2",
           "endpointCount": 4,
           "x": 108,
-          "y": 60,
+          "y": 72,
           "description": "主控柜配电",
           "starSource": true
         },
@@ -782,7 +831,7 @@
           "role": "interruption",
           "library": "SPECIAL",
           "symbol": "BPIN",
-          "variant": 2,
+          "variant": 1,
           "tag": "SUPPLY-L3",
           "endpointCount": 2,
           "x": 140,
@@ -794,11 +843,11 @@
           "role": "interruption",
           "library": "SPECIAL",
           "symbol": "BPIN",
-          "variant": 0,
+          "variant": 3,
           "tag": "MAIN-L3",
           "endpointCount": 4,
           "x": 140,
-          "y": 60,
+          "y": 72,
           "description": "主控柜配电",
           "starSource": true
         },
@@ -824,7 +873,7 @@
           "role": "interruption",
           "library": "SPECIAL",
           "symbol": "BPIN",
-          "variant": 2,
+          "variant": 1,
           "tag": "SUPPLY-N",
           "endpointCount": 2,
           "x": 172,
@@ -836,11 +885,11 @@
           "role": "interruption",
           "library": "SPECIAL",
           "symbol": "BPIN",
-          "variant": 0,
+          "variant": 3,
           "tag": "MAIN-N",
           "endpointCount": 4,
           "x": 172,
-          "y": 60,
+          "y": 72,
           "description": "主控柜配电",
           "starSource": true
         },
@@ -849,7 +898,7 @@
           "role": "interruption",
           "library": "SPECIAL",
           "symbol": "BPIN",
-          "variant": 2,
+          "variant": 1,
           "tag": "SUPPLY-PE",
           "endpointCount": 2,
           "x": 204,
@@ -861,11 +910,11 @@
           "role": "interruption",
           "library": "SPECIAL",
           "symbol": "BPIN",
-          "variant": 0,
+          "variant": 3,
           "tag": "MAIN-PE",
-          "endpointCount": 7,
+          "endpointCount": 8,
           "x": 204,
-          "y": 60,
+          "y": 72,
           "description": "主控柜配电",
           "starSource": true
         }
@@ -964,7 +1013,7 @@
           "role": "interruption",
           "library": "SPECIAL",
           "symbol": "BPIN",
-          "variant": 2,
+          "variant": 1,
           "tag": "MAIN-L1",
           "endpointCount": 5,
           "x": 48,
@@ -975,7 +1024,7 @@
           "role": "interruption",
           "library": "SPECIAL",
           "symbol": "BPIN",
-          "variant": 0,
+          "variant": 3,
           "tag": "F01-L1",
           "endpointCount": 2,
           "x": 48,
@@ -1003,7 +1052,7 @@
           "role": "interruption",
           "library": "SPECIAL",
           "symbol": "BPIN",
-          "variant": 2,
+          "variant": 1,
           "tag": "MAIN-L2",
           "endpointCount": 4,
           "x": 69,
@@ -1014,7 +1063,7 @@
           "role": "interruption",
           "library": "SPECIAL",
           "symbol": "BPIN",
-          "variant": 0,
+          "variant": 3,
           "tag": "F01-L2",
           "endpointCount": 2,
           "x": 69,
@@ -1042,7 +1091,7 @@
           "role": "interruption",
           "library": "SPECIAL",
           "symbol": "BPIN",
-          "variant": 2,
+          "variant": 1,
           "tag": "MAIN-L3",
           "endpointCount": 4,
           "x": 90,
@@ -1053,7 +1102,7 @@
           "role": "interruption",
           "library": "SPECIAL",
           "symbol": "BPIN",
-          "variant": 0,
+          "variant": 3,
           "tag": "F01-L3",
           "endpointCount": 2,
           "x": 90,
@@ -1081,7 +1130,7 @@
           "role": "interruption",
           "library": "SPECIAL",
           "symbol": "BPIN",
-          "variant": 2,
+          "variant": 1,
           "tag": "MAIN-N",
           "endpointCount": 4,
           "x": 111,
@@ -1092,7 +1141,7 @@
           "role": "interruption",
           "library": "SPECIAL",
           "symbol": "BPIN",
-          "variant": 0,
+          "variant": 3,
           "tag": "F01-N",
           "endpointCount": 2,
           "x": 111,
@@ -1103,7 +1152,7 @@
           "role": "interruption",
           "library": "SPECIAL",
           "symbol": "BPIN",
-          "variant": 2,
+          "variant": 1,
           "tag": "MAIN-PE",
           "endpointCount": 7,
           "x": 132,
@@ -1114,7 +1163,7 @@
           "role": "interruption",
           "library": "SPECIAL",
           "symbol": "BPIN",
-          "variant": 0,
+          "variant": 3,
           "tag": "F01-PE",
           "endpointCount": 2,
           "x": 132,
@@ -1125,7 +1174,7 @@
           "role": "interruption",
           "library": "SPECIAL",
           "symbol": "BPIN",
-          "variant": 2,
+          "variant": 1,
           "tag": "MAIN-L1",
           "endpointCount": 5,
           "x": 164,
@@ -1136,7 +1185,7 @@
           "role": "interruption",
           "library": "SPECIAL",
           "symbol": "BPIN",
-          "variant": 0,
+          "variant": 3,
           "tag": "F02-L1",
           "endpointCount": 2,
           "x": 164,
@@ -1164,7 +1213,7 @@
           "role": "interruption",
           "library": "SPECIAL",
           "symbol": "BPIN",
-          "variant": 2,
+          "variant": 1,
           "tag": "MAIN-L2",
           "endpointCount": 4,
           "x": 185,
@@ -1175,7 +1224,7 @@
           "role": "interruption",
           "library": "SPECIAL",
           "symbol": "BPIN",
-          "variant": 0,
+          "variant": 3,
           "tag": "F02-L2",
           "endpointCount": 2,
           "x": 185,
@@ -1203,7 +1252,7 @@
           "role": "interruption",
           "library": "SPECIAL",
           "symbol": "BPIN",
-          "variant": 2,
+          "variant": 1,
           "tag": "MAIN-L3",
           "endpointCount": 4,
           "x": 206,
@@ -1214,7 +1263,7 @@
           "role": "interruption",
           "library": "SPECIAL",
           "symbol": "BPIN",
-          "variant": 0,
+          "variant": 3,
           "tag": "F02-L3",
           "endpointCount": 2,
           "x": 206,
@@ -1242,7 +1291,7 @@
           "role": "interruption",
           "library": "SPECIAL",
           "symbol": "BPIN",
-          "variant": 2,
+          "variant": 1,
           "tag": "MAIN-N",
           "endpointCount": 4,
           "x": 227,
@@ -1253,7 +1302,7 @@
           "role": "interruption",
           "library": "SPECIAL",
           "symbol": "BPIN",
-          "variant": 0,
+          "variant": 3,
           "tag": "F02-N",
           "endpointCount": 2,
           "x": 227,
@@ -1264,7 +1313,7 @@
           "role": "interruption",
           "library": "SPECIAL",
           "symbol": "BPIN",
-          "variant": 2,
+          "variant": 1,
           "tag": "MAIN-PE",
           "endpointCount": 7,
           "x": 248,
@@ -1275,7 +1324,7 @@
           "role": "interruption",
           "library": "SPECIAL",
           "symbol": "BPIN",
-          "variant": 0,
+          "variant": 3,
           "tag": "F02-PE",
           "endpointCount": 2,
           "x": 248,
@@ -1540,7 +1589,7 @@
           "role": "interruption",
           "library": "SPECIAL",
           "symbol": "BPIN",
-          "variant": 2,
+          "variant": 1,
           "tag": "MAIN-L1",
           "endpointCount": 5,
           "x": 100,
@@ -1568,7 +1617,7 @@
           "role": "interruption",
           "library": "SPECIAL",
           "symbol": "BPIN",
-          "variant": 2,
+          "variant": 1,
           "tag": "MAIN-N",
           "endpointCount": 4,
           "x": 136,
@@ -1596,7 +1645,7 @@
           "role": "interruption",
           "library": "SPECIAL",
           "symbol": "BPIN",
-          "variant": 2,
+          "variant": 1,
           "tag": "MAIN-PE",
           "endpointCount": 7,
           "x": 172,
@@ -1743,7 +1792,8 @@
           "nativeSymbolOnly": true,
           "number": "1",
           "x": 54,
-          "y": 76
+          "y": 86,
+          "inheritDescription": false
         },
         {
           "id": "ps1",
@@ -1755,29 +1805,31 @@
           "nativeSymbolOnly": true,
           "number": "8",
           "x": 158,
-          "y": 76
+          "y": 86,
+          "inheritDescription": false,
+          "description": "PLC/I/O"
         },
         {
           "id": "ret1",
           "role": "interruption",
           "library": "SPECIAL",
           "symbol": "BPIN",
-          "variant": 0,
+          "variant": 3,
           "tag": "0V010101",
           "endpointCount": 2,
           "x": 54,
-          "y": 48
+          "y": 76
         },
         {
           "id": "pos1",
           "role": "interruption",
           "library": "SPECIAL",
           "symbol": "BPIN",
-          "variant": 0,
+          "variant": 3,
           "tag": "24V010101",
           "endpointCount": 2,
           "x": 158,
-          "y": 48
+          "y": 76
         },
         {
           "id": "rt2",
@@ -1789,7 +1841,8 @@
           "nativeSymbolOnly": true,
           "number": "2",
           "x": 68,
-          "y": 76
+          "y": 86,
+          "inheritDescription": false
         },
         {
           "id": "ps2",
@@ -1801,29 +1854,31 @@
           "nativeSymbolOnly": true,
           "number": "9",
           "x": 172,
-          "y": 76
+          "y": 86,
+          "inheritDescription": false,
+          "description": "HMI"
         },
         {
           "id": "ret2",
           "role": "interruption",
           "library": "SPECIAL",
           "symbol": "BPIN",
-          "variant": 0,
+          "variant": 3,
           "tag": "0V010201",
           "endpointCount": 2,
           "x": 68,
-          "y": 48
+          "y": 76
         },
         {
           "id": "pos2",
           "role": "interruption",
           "library": "SPECIAL",
           "symbol": "BPIN",
-          "variant": 0,
+          "variant": 3,
           "tag": "24V010201",
           "endpointCount": 2,
           "x": 172,
-          "y": 48
+          "y": 76
         },
         {
           "id": "rt3",
@@ -1835,7 +1890,8 @@
           "nativeSymbolOnly": true,
           "number": "3",
           "x": 82,
-          "y": 76
+          "y": 86,
+          "inheritDescription": false
         },
         {
           "id": "ps3",
@@ -1847,29 +1903,31 @@
           "nativeSymbolOnly": true,
           "number": "10",
           "x": 186,
-          "y": 76
+          "y": 86,
+          "inheritDescription": false,
+          "description": "交换机"
         },
         {
           "id": "ret3",
           "role": "interruption",
           "library": "SPECIAL",
           "symbol": "BPIN",
-          "variant": 0,
+          "variant": 3,
           "tag": "0V010301",
           "endpointCount": 2,
           "x": 82,
-          "y": 48
+          "y": 76
         },
         {
           "id": "pos3",
           "role": "interruption",
           "library": "SPECIAL",
           "symbol": "BPIN",
-          "variant": 0,
+          "variant": 3,
           "tag": "24V010301",
           "endpointCount": 2,
           "x": 186,
-          "y": 48
+          "y": 76
         },
         {
           "id": "rt4",
@@ -1881,7 +1939,8 @@
           "nativeSymbolOnly": true,
           "number": "4",
           "x": 96,
-          "y": 76
+          "y": 86,
+          "inheritDescription": false
         },
         {
           "id": "ps4",
@@ -1893,18 +1952,20 @@
           "nativeSymbolOnly": true,
           "number": "11",
           "x": 200,
-          "y": 76
+          "y": 86,
+          "inheritDescription": false,
+          "description": "安全"
         },
         {
           "id": "ret4",
           "role": "interruption",
           "library": "SPECIAL",
           "symbol": "BPIN",
-          "variant": 0,
+          "variant": 3,
           "tag": "0V010401",
           "endpointCount": 2,
           "x": 96,
-          "y": 48,
+          "y": 76,
           "starSource": false
         },
         {
@@ -1912,11 +1973,11 @@
           "role": "interruption",
           "library": "SPECIAL",
           "symbol": "BPIN",
-          "variant": 0,
+          "variant": 3,
           "tag": "24V010401",
           "endpointCount": 2,
           "x": 200,
-          "y": 48,
+          "y": 76,
           "starSource": false
         },
         {
@@ -1929,7 +1990,8 @@
           "nativeSymbolOnly": true,
           "number": "5",
           "x": 110,
-          "y": 76
+          "y": 86,
+          "inheritDescription": false
         },
         {
           "id": "ps5",
@@ -1941,18 +2003,20 @@
           "nativeSymbolOnly": true,
           "number": "12",
           "x": 214,
-          "y": 76
+          "y": 86,
+          "inheritDescription": false,
+          "description": "阀岛"
         },
         {
           "id": "ret5",
           "role": "interruption",
           "library": "SPECIAL",
           "symbol": "BPIN",
-          "variant": 0,
+          "variant": 3,
           "tag": "0V010501",
           "endpointCount": 9,
           "x": 110,
-          "y": 48,
+          "y": 76,
           "starSource": true
         },
         {
@@ -1960,11 +2024,11 @@
           "role": "interruption",
           "library": "SPECIAL",
           "symbol": "BPIN",
-          "variant": 0,
+          "variant": 3,
           "tag": "24V010501",
           "endpointCount": 5,
           "x": 214,
-          "y": 48,
+          "y": 76,
           "starSource": true
         },
         {
@@ -1977,7 +2041,8 @@
           "nativeSymbolOnly": true,
           "number": "6",
           "x": 124,
-          "y": 76
+          "y": 86,
+          "inheritDescription": false
         },
         {
           "id": "ps6",
@@ -1989,18 +2054,20 @@
           "nativeSymbolOnly": true,
           "number": "13",
           "x": 228,
-          "y": 76
+          "y": 86,
+          "inheritDescription": false,
+          "description": "传感器"
         },
         {
           "id": "ret6",
           "role": "interruption",
           "library": "SPECIAL",
           "symbol": "BPIN",
-          "variant": 0,
+          "variant": 3,
           "tag": "0V010601",
           "endpointCount": 3,
           "x": 124,
-          "y": 48,
+          "y": 76,
           "starSource": true
         },
         {
@@ -2008,11 +2075,11 @@
           "role": "interruption",
           "library": "SPECIAL",
           "symbol": "BPIN",
-          "variant": 0,
+          "variant": 3,
           "tag": "24V010601",
           "endpointCount": 3,
           "x": 228,
-          "y": 48,
+          "y": 76,
           "starSource": true
         },
         {
@@ -2025,7 +2092,9 @@
           "nativeSymbolOnly": true,
           "number": "7",
           "x": 138,
-          "y": 76
+          "y": 86,
+          "inheritDescription": false,
+          "description": "备用"
         },
         {
           "id": "ps7",
@@ -2037,7 +2106,9 @@
           "nativeSymbolOnly": true,
           "number": "14",
           "x": 242,
-          "y": 76
+          "y": 86,
+          "inheritDescription": false,
+          "description": "备用"
         }
       ],
       "wireRoutes": [
@@ -2570,7 +2641,7 @@
           "role": "interruption",
           "library": "SPECIAL",
           "symbol": "BPIN",
-          "variant": 2,
+          "variant": 1,
           "tag": "STO-CH1",
           "endpointCount": 2,
           "x": 236,
@@ -2581,7 +2652,7 @@
           "role": "interruption",
           "library": "SPECIAL",
           "symbol": "BPIN",
-          "variant": 2,
+          "variant": 1,
           "tag": "STO-CH2",
           "endpointCount": 2,
           "x": 260,
@@ -2733,10 +2804,12 @@
               "designation": "BK5",
               "core": "5",
               "from": {
-                "id": "brake"
+                "id": "brake",
+                "pin": "14"
               },
               "to": {
-                "id": "m-bk5"
+                "id": "m-bk5",
+                "pin": "5"
               }
             },
             {
@@ -2744,10 +2817,12 @@
               "designation": "BK6",
               "core": "6",
               "from": {
-                "id": "brake-return"
+                "id": "brake-return",
+                "pin": "-V"
               },
               "to": {
-                "id": "m-bk6"
+                "id": "m-bk6",
+                "pin": "6"
               }
             },
             {
@@ -2755,10 +2830,12 @@
               "designation": "U",
               "core": "U",
               "from": {
-                "id": "drive"
+                "id": "drive",
+                "pin": "U"
               },
               "to": {
-                "id": "motor"
+                "id": "motor",
+                "pin": "4"
               }
             },
             {
@@ -2766,10 +2843,12 @@
               "designation": "V",
               "core": "V",
               "from": {
-                "id": "d-V"
+                "id": "d-V",
+                "pin": "V"
               },
               "to": {
-                "id": "m-V"
+                "id": "m-V",
+                "pin": "3"
               }
             },
             {
@@ -2777,10 +2856,12 @@
               "designation": "W",
               "core": "W",
               "from": {
-                "id": "d-W"
+                "id": "d-W",
+                "pin": "W"
               },
               "to": {
-                "id": "m-W"
+                "id": "m-W",
+                "pin": "2"
               }
             },
             {
@@ -2788,10 +2869,12 @@
               "designation": "PE",
               "core": "PE",
               "from": {
-                "id": "d-PE"
+                "id": "d-PE",
+                "pin": "PE"
               },
               "to": {
-                "id": "m-PE"
+                "id": "m-PE",
+                "pin": "1"
               }
             }
           ]
@@ -3050,9 +3133,9 @@
           "y": 56,
           "box": {
             "x": 56,
-            "y": 38,
+            "y": 43,
             "width": 174,
-            "height": 18
+            "height": 13
           },
           "partLabel": {
             "x": 3,
@@ -3116,7 +3199,7 @@
           "role": "interruption",
           "library": "SPECIAL",
           "symbol": "BPIN",
-          "variant": 2,
+          "variant": 1,
           "tag": "MAIN-L1",
           "endpointCount": 5,
           "x": 62,
@@ -3144,7 +3227,7 @@
           "role": "interruption",
           "library": "SPECIAL",
           "symbol": "BPIN",
-          "variant": 2,
+          "variant": 1,
           "tag": "MAIN-L2",
           "endpointCount": 4,
           "x": 102,
@@ -3172,7 +3255,7 @@
           "role": "interruption",
           "library": "SPECIAL",
           "symbol": "BPIN",
-          "variant": 2,
+          "variant": 1,
           "tag": "MAIN-L3",
           "endpointCount": 4,
           "x": 142,
@@ -3200,7 +3283,7 @@
           "role": "interruption",
           "library": "SPECIAL",
           "symbol": "BPIN",
-          "variant": 2,
+          "variant": 1,
           "tag": "MAIN-PE",
           "endpointCount": 7,
           "x": 182,
@@ -3211,7 +3294,7 @@
           "role": "interruption",
           "library": "SPECIAL",
           "symbol": "BPIN",
-          "variant": 2,
+          "variant": 1,
           "tag": "MAIN-PE",
           "endpointCount": 7,
           "x": 222,
@@ -3387,17 +3470,20 @@
         {
           "deviceId": "controller",
           "widthMm": 52,
-          "heightMm": 22
+          "heightMm": 22,
+          "main": true
         },
         {
           "deviceId": "gateway",
           "widthMm": 52,
-          "heightMm": 22
+          "heightMm": 22,
+          "main": true
         },
         {
           "deviceId": "module-cpu",
           "widthMm": 52,
-          "heightMm": 22
+          "heightMm": 22,
+          "main": true
         },
         {
           "deviceId": "hmi",
@@ -3444,7 +3530,7 @@
       "cabinet": "c01",
       "function": "LINE01",
       "title": "工业交换机 · XB008 四路星形拓扑",
-      "layoutMode": "auto",
+      "layoutMode": "explicit",
       "switchId": "switch",
       "placements": [
         {
@@ -3456,26 +3542,56 @@
           "schematicMacroPath": "reference-assets/xb008-schematic.ema",
           "macroPorts": [
             {
-              "id": "xb-p1",
-              "pin": "P1",
-              "symbol": "NWB1CPPO"
+              "id": "xb-power-1",
+              "pin": "1",
+              "symbol": "PLCCP"
             },
             {
-              "id": "xb-p2",
-              "pin": "P2",
-              "symbol": "NWB1CPPO"
+              "id": "xb-power-2",
+              "pin": "2",
+              "symbol": "PLCCP"
             },
             {
-              "id": "xb-p3",
-              "pin": "P3",
-              "symbol": "NWB1CPPO"
-            },
-            {
-              "id": "xb-p4",
-              "pin": "P4",
-              "symbol": "NWB1CPPO"
+              "id": "xb-power-3",
+              "pin": "3",
+              "symbol": "PLCCP"
             }
-          ]
+          ],
+          "x": 144,
+          "y": 176
+        },
+        {
+          "id": "xb-power-feed-1",
+          "role": "interruption",
+          "library": "SPECIAL",
+          "symbol": "BPIN",
+          "variant": 3,
+          "tag": "MAIN-PE",
+          "endpointCount": 8,
+          "x": 180,
+          "y": 45
+        },
+        {
+          "id": "xb-power-feed-2",
+          "role": "interruption",
+          "library": "SPECIAL",
+          "symbol": "BPIN",
+          "variant": 3,
+          "tag": "0V010301",
+          "endpointCount": 2,
+          "x": 184,
+          "y": 45
+        },
+        {
+          "id": "xb-power-feed-3",
+          "role": "interruption",
+          "library": "SPECIAL",
+          "symbol": "BPIN",
+          "variant": 3,
+          "tag": "24V010301",
+          "endpointCount": 2,
+          "x": 188,
+          "y": 45
         }
       ],
       "endpointCards": [
@@ -3507,13 +3623,25 @@
           "targetDeviceId": "controller",
           "targetPort": "X1 P1 R",
           "cableTag": "105W1",
-          "cableType": "PROFINET CAT 5e industrial RJ45",
+          "cableType": "PROFINET",
           "lengthMeters": 3,
           "wireCount": 4,
           "core": "ETH",
-          "portEvidence": "XB008 P1 与 controller 接口；本机宏针位须回读。",
+          "portEvidence": "SCALANCE XB008 RT=1 variant F; measured P1 overlay on the physical jack row; peer X1 P1 R.",
           "partNumber": "SIE.6XV1870-4BH30",
-          "targetIp": "192.0.2.10"
+          "targetIp": "192.0.2.10",
+          "sourceX": 154,
+          "sourceY": 150,
+          "sourceVariant": 1,
+          "targetX": 102,
+          "targetY": 150,
+          "targetVariant": 3,
+          "targetCard": {
+            "x": 52,
+            "y": 142.5,
+            "width": 50,
+            "height": 15
+          }
         },
         {
           "sourceDeviceId": "switch",
@@ -3521,13 +3649,26 @@
           "targetDeviceId": "remote",
           "targetPort": "P1",
           "cableTag": "105W2",
-          "cableType": "PROFINET CAT 5e industrial RJ45",
+          "cableType": "PROFINET",
           "lengthMeters": 3,
           "wireCount": 4,
           "core": "ETH",
-          "portEvidence": "XB008 P2 与 remote 接口；本机宏针位须回读。",
+          "portEvidence": "SCALANCE XB008 RT=1 variant F; measured P2 overlay on the physical jack row; peer P1.",
           "partNumber": "SIE.6XV1870-4BH30",
-          "targetIp": "192.0.2.20"
+          "targetIp": "192.0.2.20",
+          "sourceX": 154,
+          "sourceY": 130.9,
+          "sourceVariant": 1,
+          "targetX": 102,
+          "targetY": 130.9,
+          "targetVariant": 3,
+          "targetCard": {
+            "x": 52,
+            "y": 123.4,
+            "width": 50,
+            "height": 15,
+            "main": true
+          }
         },
         {
           "sourceDeviceId": "switch",
@@ -3535,13 +3676,25 @@
           "targetDeviceId": "hmi",
           "targetPort": "X1 P1",
           "cableTag": "105W3",
-          "cableType": "PROFINET CAT 5e industrial RJ45",
+          "cableType": "PROFINET",
           "lengthMeters": 3,
           "wireCount": 4,
           "core": "ETH",
-          "portEvidence": "XB008 P3 与 hmi 接口；本机宏针位须回读。",
+          "portEvidence": "SCALANCE XB008 RT=1 variant F; measured P3 overlay on the physical jack row; peer X1 P1.",
           "partNumber": "SIE.6XV1870-4BH30",
-          "targetIp": "192.0.2.30"
+          "targetIp": "192.0.2.30",
+          "sourceX": 154,
+          "sourceY": 111.8,
+          "sourceVariant": 1,
+          "targetX": 102,
+          "targetY": 111.8,
+          "targetVariant": 3,
+          "targetCard": {
+            "x": 52,
+            "y": 104.3,
+            "width": 50,
+            "height": 15
+          }
         },
         {
           "sourceDeviceId": "switch",
@@ -3549,13 +3702,51 @@
           "targetDeviceId": "gateway",
           "targetPort": "Ethernet 1",
           "cableTag": "105W4",
-          "cableType": "PROFINET CAT 5e industrial RJ45",
+          "cableType": "PROFINET",
           "lengthMeters": 3,
           "wireCount": 4,
           "core": "ETH",
-          "portEvidence": "XB008 P4 与 gateway 接口；本机宏针位须回读。",
+          "portEvidence": "SCALANCE XB008 RT=1 variant F; measured P4 overlay on the physical jack row; peer Ethernet 1.",
           "partNumber": "SIE.6XV1870-4BH30",
-          "targetIp": "192.0.2.40"
+          "targetIp": "192.0.2.40",
+          "sourceX": 154,
+          "sourceY": 92.7,
+          "sourceVariant": 1,
+          "targetX": 102,
+          "targetY": 92.7,
+          "targetVariant": 3,
+          "targetCard": {
+            "x": 52,
+            "y": 85.2,
+            "width": 50,
+            "height": 15
+          }
+        }
+      ],
+      "wireRoutes": [
+        {
+          "from": {
+            "id": "xb-power-1"
+          },
+          "to": {
+            "id": "xb-power-feed-1"
+          }
+        },
+        {
+          "from": {
+            "id": "xb-power-2"
+          },
+          "to": {
+            "id": "xb-power-feed-2"
+          }
+        },
+        {
+          "from": {
+            "id": "xb-power-3"
+          },
+          "to": {
+            "id": "xb-power-feed-3"
+          }
         }
       ]
     }
@@ -3690,7 +3881,8 @@
           "nativeSymbolOnly": true,
           "number": "1",
           "x": 75,
-          "y": 67
+          "y": 67,
+          "inheritDescription": false
         },
         {
           "id": "field-di0",
@@ -3706,12 +3898,12 @@
           "pinEvidence": "XB2BA31C 原厂资料中的端子或接口标识",
           "inheritDescription": true,
           "x": 75,
-          "y": 42,
+          "y": 58,
           "box": {
             "x": 69,
-            "y": 24,
+            "y": 44,
             "width": 24,
-            "height": 18
+            "height": 14
           },
           "partLabel": {
             "x": 3,
@@ -3720,7 +3912,8 @@
           "functionLabel": {
             "x": 3,
             "y": -10
-          }
+          },
+          "description": "复位"
         },
         {
           "id": "xt-di1",
@@ -3732,7 +3925,8 @@
           "nativeSymbolOnly": true,
           "number": "2",
           "x": 118,
-          "y": 67
+          "y": 67,
+          "inheritDescription": false
         },
         {
           "id": "field-di1",
@@ -3748,12 +3942,12 @@
           "pinEvidence": "E2B-M12KS04-WP-B1 2M 原厂资料中的端子或接口标识",
           "inheritDescription": true,
           "x": 118,
-          "y": 42,
+          "y": 58,
           "box": {
             "x": 112,
-            "y": 24,
+            "y": 44,
             "width": 24,
-            "height": 18
+            "height": 14
           },
           "partLabel": {
             "x": 3,
@@ -3762,7 +3956,8 @@
           "functionLabel": {
             "x": 3,
             "y": -10
-          }
+          },
+          "description": "入料位 PNP"
         },
         {
           "id": "xt-di2",
@@ -3774,7 +3969,8 @@
           "nativeSymbolOnly": true,
           "number": "3",
           "x": 161,
-          "y": 67
+          "y": 67,
+          "inheritDescription": false
         },
         {
           "id": "field-di2",
@@ -3790,12 +3986,12 @@
           "pinEvidence": "D-M9P 原厂资料中的端子或接口标识",
           "inheritDescription": true,
           "x": 161,
-          "y": 42,
+          "y": 58,
           "box": {
             "x": 155,
-            "y": 24,
+            "y": 44,
             "width": 24,
-            "height": 18
+            "height": 14
           },
           "partLabel": {
             "x": 3,
@@ -3804,7 +4000,8 @@
           "functionLabel": {
             "x": 3,
             "y": -10
-          }
+          },
+          "description": "压头原位"
         },
         {
           "id": "xt-di3",
@@ -3816,18 +4013,19 @@
           "nativeSymbolOnly": true,
           "number": "4",
           "x": 204,
-          "y": 67
+          "y": 67,
+          "inheritDescription": false
         },
         {
           "id": "field-di3",
           "role": "interruption",
           "library": "SPECIAL",
           "symbol": "BPIN",
-          "variant": 0,
+          "variant": 3,
           "tag": "SAFETY-STATUS",
           "endpointCount": 2,
           "x": 204,
-          "y": 42
+          "y": 58
         },
         {
           "id": "xt-do0",
@@ -3839,14 +4037,15 @@
           "nativeSymbolOnly": true,
           "number": "5",
           "x": 75,
-          "y": 145
+          "y": 145,
+          "inheritDescription": false
         },
         {
           "id": "valve-output0",
           "role": "interruption",
           "library": "SPECIAL",
           "symbol": "BPIN",
-          "variant": 2,
+          "variant": 1,
           "tag": "VALVE-CMD1",
           "endpointCount": 2,
           "x": 75,
@@ -3862,14 +4061,15 @@
           "nativeSymbolOnly": true,
           "number": "6",
           "x": 118,
-          "y": 145
+          "y": 145,
+          "inheritDescription": false
         },
         {
           "id": "valve-output1",
           "role": "interruption",
           "library": "SPECIAL",
           "symbol": "BPIN",
-          "variant": 2,
+          "variant": 1,
           "tag": "VALVE-CMD2",
           "endpointCount": 2,
           "x": 118,
@@ -3885,14 +4085,15 @@
           "nativeSymbolOnly": true,
           "number": "7",
           "x": 161,
-          "y": 145
+          "y": 145,
+          "inheritDescription": false
         },
         {
           "id": "valve-output2",
           "role": "interruption",
           "library": "SPECIAL",
           "symbol": "BPIN",
-          "variant": 2,
+          "variant": 1,
           "tag": "VALVE-CMD3",
           "endpointCount": 2,
           "x": 161,
@@ -3908,14 +4109,15 @@
           "nativeSymbolOnly": true,
           "number": "8",
           "x": 204,
-          "y": 145
+          "y": 145,
+          "inheritDescription": false
         },
         {
           "id": "valve-output3",
           "role": "interruption",
           "library": "SPECIAL",
           "symbol": "BPIN",
-          "variant": 2,
+          "variant": 1,
           "tag": "VALVE-CMD4",
           "endpointCount": 2,
           "x": 204,
@@ -3926,7 +4128,7 @@
           "role": "interruption",
           "library": "SPECIAL",
           "symbol": "BPIN",
-          "variant": 2,
+          "variant": 1,
           "tag": "24V010601",
           "endpointCount": 3,
           "x": 130,
@@ -3937,7 +4139,7 @@
           "role": "interruption",
           "library": "SPECIAL",
           "symbol": "BPIN",
-          "variant": 2,
+          "variant": 1,
           "tag": "0V010601",
           "endpointCount": 3,
           "x": 142,
@@ -3957,7 +4159,7 @@
           "pinEvidence": "E2B-M12KS04-WP-B1 2M 原厂资料中的端子或接口标识",
           "inheritDescription": false,
           "x": 130,
-          "y": 42
+          "y": 58
         },
         {
           "id": "sensor-01",
@@ -3973,14 +4175,14 @@
           "pinEvidence": "E2B-M12KS04-WP-B1 2M 原厂资料中的端子或接口标识",
           "inheritDescription": false,
           "x": 142,
-          "y": 42
+          "y": 58
         },
         {
           "id": "sensor-plus2",
           "role": "interruption",
           "library": "SPECIAL",
           "symbol": "BPIN",
-          "variant": 2,
+          "variant": 1,
           "tag": "24V010601",
           "endpointCount": 3,
           "x": 173,
@@ -3991,7 +4193,7 @@
           "role": "interruption",
           "library": "SPECIAL",
           "symbol": "BPIN",
-          "variant": 2,
+          "variant": 1,
           "tag": "0V010601",
           "endpointCount": 3,
           "x": 185,
@@ -4011,7 +4213,7 @@
           "pinEvidence": "D-M9P 原厂资料中的端子或接口标识",
           "inheritDescription": false,
           "x": 173,
-          "y": 42
+          "y": 58
         },
         {
           "id": "sensor-02",
@@ -4027,7 +4229,7 @@
           "pinEvidence": "D-M9P 原厂资料中的端子或接口标识",
           "inheritDescription": false,
           "x": 185,
-          "y": 42
+          "y": 58
         }
       ],
       "wireRoutes": [
@@ -4283,7 +4485,7 @@
           "role": "interruption",
           "library": "SPECIAL",
           "symbol": "BPIN",
-          "variant": 2,
+          "variant": 1,
           "tag": "VALVE-CMD1",
           "endpointCount": 2,
           "x": 44,
@@ -4340,7 +4542,7 @@
           "role": "interruption",
           "library": "SPECIAL",
           "symbol": "BPIN",
-          "variant": 0,
+          "variant": 3,
           "tag": "0V010501",
           "endpointCount": 9,
           "x": 44,
@@ -4418,14 +4620,15 @@
           "nativeSymbolOnly": true,
           "number": "1",
           "x": 62,
-          "y": 51
+          "y": 51,
+          "inheritDescription": false
         },
         {
           "id": "valve-01",
           "role": "interruption",
           "library": "SPECIAL",
           "symbol": "BPIN",
-          "variant": 0,
+          "variant": 3,
           "tag": "0V010501",
           "endpointCount": 9,
           "x": 62,
@@ -4436,7 +4639,7 @@
           "role": "interruption",
           "library": "SPECIAL",
           "symbol": "BPIN",
-          "variant": 2,
+          "variant": 1,
           "tag": "VALVE-CMD2",
           "endpointCount": 2,
           "x": 99,
@@ -4493,7 +4696,7 @@
           "role": "interruption",
           "library": "SPECIAL",
           "symbol": "BPIN",
-          "variant": 0,
+          "variant": 3,
           "tag": "0V010501",
           "endpointCount": 9,
           "x": 99,
@@ -4571,14 +4774,15 @@
           "nativeSymbolOnly": true,
           "number": "2",
           "x": 117,
-          "y": 51
+          "y": 51,
+          "inheritDescription": false
         },
         {
           "id": "valve-02",
           "role": "interruption",
           "library": "SPECIAL",
           "symbol": "BPIN",
-          "variant": 0,
+          "variant": 3,
           "tag": "0V010501",
           "endpointCount": 9,
           "x": 117,
@@ -4589,7 +4793,7 @@
           "role": "interruption",
           "library": "SPECIAL",
           "symbol": "BPIN",
-          "variant": 2,
+          "variant": 1,
           "tag": "VALVE-CMD3",
           "endpointCount": 2,
           "x": 154,
@@ -4646,7 +4850,7 @@
           "role": "interruption",
           "library": "SPECIAL",
           "symbol": "BPIN",
-          "variant": 0,
+          "variant": 3,
           "tag": "0V010501",
           "endpointCount": 9,
           "x": 154,
@@ -4724,14 +4928,15 @@
           "nativeSymbolOnly": true,
           "number": "3",
           "x": 172,
-          "y": 51
+          "y": 51,
+          "inheritDescription": false
         },
         {
           "id": "valve-03",
           "role": "interruption",
           "library": "SPECIAL",
           "symbol": "BPIN",
-          "variant": 0,
+          "variant": 3,
           "tag": "0V010501",
           "endpointCount": 9,
           "x": 172,
@@ -4742,7 +4947,7 @@
           "role": "interruption",
           "library": "SPECIAL",
           "symbol": "BPIN",
-          "variant": 2,
+          "variant": 1,
           "tag": "VALVE-CMD4",
           "endpointCount": 2,
           "x": 209,
@@ -4799,7 +5004,7 @@
           "role": "interruption",
           "library": "SPECIAL",
           "symbol": "BPIN",
-          "variant": 0,
+          "variant": 3,
           "tag": "0V010501",
           "endpointCount": 9,
           "x": 209,
@@ -4877,14 +5082,15 @@
           "nativeSymbolOnly": true,
           "number": "4",
           "x": 227,
-          "y": 51
+          "y": 51,
+          "inheritDescription": false
         },
         {
           "id": "valve-04",
           "role": "interruption",
           "library": "SPECIAL",
           "symbol": "BPIN",
-          "variant": 0,
+          "variant": 3,
           "tag": "0V010501",
           "endpointCount": 9,
           "x": 227,
@@ -4911,7 +5117,7 @@
           "role": "interruption",
           "library": "SPECIAL",
           "symbol": "BPIN",
-          "variant": 2,
+          "variant": 1,
           "tag": "24V010501",
           "endpointCount": 5,
           "x": 78,
@@ -4938,7 +5144,7 @@
           "role": "interruption",
           "library": "SPECIAL",
           "symbol": "BPIN",
-          "variant": 2,
+          "variant": 1,
           "tag": "24V010501",
           "endpointCount": 5,
           "x": 133,
@@ -4965,7 +5171,7 @@
           "role": "interruption",
           "library": "SPECIAL",
           "symbol": "BPIN",
-          "variant": 2,
+          "variant": 1,
           "tag": "24V010501",
           "endpointCount": 5,
           "x": 188,
@@ -4992,7 +5198,7 @@
           "role": "interruption",
           "library": "SPECIAL",
           "symbol": "BPIN",
-          "variant": 2,
+          "variant": 1,
           "tag": "24V010501",
           "endpointCount": 5,
           "x": 243,
@@ -5441,7 +5647,7 @@
           "role": "interruption",
           "library": "SPECIAL",
           "symbol": "BPIN",
-          "variant": 2,
+          "variant": 1,
           "tag": "24V010401",
           "endpointCount": 2,
           "x": 178,
@@ -5452,7 +5658,7 @@
           "role": "interruption",
           "library": "SPECIAL",
           "symbol": "BPIN",
-          "variant": 2,
+          "variant": 1,
           "tag": "0V010401",
           "endpointCount": 2,
           "x": 212,
@@ -5495,7 +5701,7 @@
           "role": "interruption",
           "library": "SPECIAL",
           "symbol": "BPIN",
-          "variant": 0,
+          "variant": 3,
           "tag": "DRIVE-ENABLE-SUPPLY1",
           "endpointCount": 2,
           "x": 76,
@@ -5506,7 +5712,7 @@
           "role": "interruption",
           "library": "SPECIAL",
           "symbol": "BPIN",
-          "variant": 0,
+          "variant": 3,
           "tag": "STO-CH1",
           "endpointCount": 2,
           "x": 92,
@@ -5549,7 +5755,7 @@
           "role": "interruption",
           "library": "SPECIAL",
           "symbol": "BPIN",
-          "variant": 0,
+          "variant": 3,
           "tag": "DRIVE-ENABLE-SUPPLY2",
           "endpointCount": 2,
           "x": 132,
@@ -5560,7 +5766,7 @@
           "role": "interruption",
           "library": "SPECIAL",
           "symbol": "BPIN",
-          "variant": 0,
+          "variant": 3,
           "tag": "STO-CH2",
           "endpointCount": 2,
           "x": 148,
@@ -5587,7 +5793,7 @@
           "role": "interruption",
           "library": "SPECIAL",
           "symbol": "BPIN",
-          "variant": 0,
+          "variant": 3,
           "tag": "SAFETY-STATUS",
           "endpointCount": 2,
           "x": 215,
@@ -5837,7 +6043,7 @@
           "role": "interruption",
           "library": "SPECIAL",
           "symbol": "BPIN",
-          "variant": 2,
+          "variant": 1,
           "tag": "24V010201",
           "endpointCount": 2,
           "x": 82,
@@ -5848,7 +6054,7 @@
           "role": "interruption",
           "library": "SPECIAL",
           "symbol": "BPIN",
-          "variant": 2,
+          "variant": 1,
           "tag": "0V010201",
           "endpointCount": 2,
           "x": 124,
@@ -5859,7 +6065,7 @@
           "role": "interruption",
           "library": "SPECIAL",
           "symbol": "BPIN",
-          "variant": 2,
+          "variant": 1,
           "tag": "MAIN-PE",
           "endpointCount": 7,
           "x": 166,
@@ -5910,9 +6116,9 @@
       "layoutMode": "auto",
       "widthMm": 740,
       "heightMm": 760,
-      "scale": 5,
-      "embeddedForm": "Reference-panel-four-columns",
-      "legendWidthMm": 52,
+      "scale": 10,
+      "embeddedForm": "F18_005_CN4",
+      "legendWidthMm": 178,
       "deviceGapMm": 10,
       "railGapMm": 25,
       "cabinetMarginMm": 12,
@@ -5928,7 +6134,8 @@
             "feed-valve",
             "aux",
             "dc-breaker",
-            "vfd-breaker"
+            "vfd-breaker",
+            "outlet"
           ]
         },
         {
@@ -5937,7 +6144,8 @@
           "deviceIds": [
             "vfd",
             "dc",
-            "brake-supply"
+            "brake-supply",
+            "drive"
           ]
         },
         {
@@ -6153,7 +6361,7 @@
           "widthMm": 41.6,
           "heightMm": 48.5,
           "macroFromArticle": true,
-          "macroVariant": 0,
+          "macroVariant": 1,
           "terminalStrip": "150XT1",
           "positions": 8,
           "dimensionsEvidence": "已核实单端子节距乘端子位数；本机组合宏及端板净距待核。"
@@ -6163,10 +6371,56 @@
           "widthMm": 20.8,
           "heightMm": 48.5,
           "macroFromArticle": true,
-          "macroVariant": 0,
+          "macroVariant": 2,
           "terminalStrip": "200XT1",
           "positions": 4,
           "dimensionsEvidence": "已核实单端子节距乘端子位数；本机组合宏及端板净距待核。"
+        },
+        {
+          "deviceId": "outlet",
+          "widthMm": 35.5,
+          "heightMm": 82,
+          "macroFromArticle": true,
+          "macroVariant": 0
+        },
+        {
+          "deviceId": "drive",
+          "widthMm": 50,
+          "heightMm": 170,
+          "macroFromArticle": true,
+          "macroVariant": 0
+        }
+      ],
+      "zoneLabels": [
+        {
+          "railId": "POWER",
+          "label": "进线与馈电"
+        },
+        {
+          "railId": "MOTION",
+          "label": "驱动与控制电源"
+        },
+        {
+          "railId": "CONTROL",
+          "label": "PLC 与工业网络"
+        },
+        {
+          "railId": "INTERFACE",
+          "label": "继电器与现场端子"
+        }
+      ],
+      "dinRails": [
+        {
+          "railId": "POWER"
+        },
+        {
+          "railId": "MOTION"
+        },
+        {
+          "railId": "CONTROL"
+        },
+        {
+          "railId": "INTERFACE"
         }
       ]
     }
@@ -6181,12 +6435,12 @@
       "layoutMode": "explicit",
       "widthMm": 600,
       "heightMm": 600,
-      "scale": 4,
+      "scale": 5,
       "x": 100,
       "y": 88,
-      "legendX": 185,
+      "legendX": 157,
       "legendY": 172,
-      "embeddedForm": "Reference-panel-four-columns",
+      "embeddedForm": "F18_005_CN4",
       "placements": [
         {
           "deviceId": "hmi",

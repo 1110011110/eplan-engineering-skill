@@ -5,6 +5,8 @@ Each block has id, sourcePage, and targetPages (full native page names).
 Use kind driveAxis, ioStation, or valveGroup and requiredDeviceTags (full DTs)
 for named functional units. Blocks sharing a target need distinct device
 evidence. Mark intentional omissions with skipped: true and skipReason.
+Use kind mechanicalDrawing for source drawings mapped to native overview
+graphics (/1–/9) or a populated native door panel (/805).
 Pending articles and properties may be listed in pendingArticles and
 pendingProperties. They never waive evidence of a mapped function.
 """
@@ -15,6 +17,7 @@ import argparse
 from collections import Counter, defaultdict
 import json
 from pathlib import Path
+import re
 
 if __package__:
     from ._common import configure_stdio
@@ -78,6 +81,7 @@ def read_native_pages(inspect):
             devices = [item for item in devices if actual_device(item)]
         pages[key] = {
             "page": row["page"], "type": row.get("type"), "nativeDeviceCount": len(devices),
+            "drawingPlacementCount": row.get("drawingPlacementCount"),
             "nativeConnectionCount": 0, "deviceTags": {text_key(item["name"]) for item in devices},
             "connectedDeviceTags": set(),
         }
@@ -96,9 +100,13 @@ def read_native_pages(inspect):
             pages[page]["nativeConnectionCount"] += 1
         for endpoint in (source, target):
             tag = text_key(endpoint.get("name"))
-            if tag in pages[text_key(endpoint["page"])]["deviceTags"]:
-                connected_tags[tag].add(index)
-                pages[text_key(endpoint["page"])]["connectedDeviceTags"].add(tag)
+            page = pages[text_key(endpoint["page"])]
+            # EPLAN connection endpoints may append the native connection-point
+            # designation to the device DT. Accept the parent only if it is placed
+            # on this same page and independently present in native readback.
+            for device_tag in {tag, tag.partition(":")[0]} & page["deviceTags"]:
+                connected_tags[device_tag].add(index)
+                page["connectedDeviceTags"].add(device_tag)
 
     for page in pages.values():
         if page["type"] == "PanelLayout":
@@ -109,6 +117,18 @@ def read_native_pages(inspect):
         else:
             page["connectionEvidence"] = "nativePageEndpoints"
     return pages
+
+
+def mechanical_drawing_failure(page):
+    page_number = re.search(r"/([0-9]+)$", page["page"])
+    number = int(page_number.group(1)) if page_number else 0
+    if not ((1 <= number <= 9 and page["type"] == "Graphics")
+            or (number == 805 and page["type"] == "PanelLayout" and page["nativeDeviceCount"])):
+        return "Map the mechanical drawing to a native overview Graphics page or a populated /805 PanelLayout."
+    count = page["drawingPlacementCount"]
+    if type(count) is not int or count < 3:
+        return "Generate the actual native drawing geometry and rerun inspect."
+    return None
 
 
 def evaluate(manifest, inspect):
@@ -179,6 +199,15 @@ def evaluate(manifest, inspect):
                      **identity, targetPage=original)
                 continue
             evidence.append({key: value for key, value in row.items() if key not in {"deviceTags", "connectedDeviceTags"}})
+            if text_key(block.get("kind")) == "mechanicaldrawing":
+                failure = mechanical_drawing_failure(row)
+                if failure:
+                    hint("missingNativeMechanicalDrawing", failure, **identity, targetPage=row["page"])
+                else:
+                    evidence[-1]["connectionEvidence"] = "nativeDrawingGeometry"
+                found_tags.update(row["deviceTags"])
+                wired_tags.update(row["connectedDeviceTags"])
+                continue
             if row["type"] not in TARGET_TYPES:
                 hint("invalidNativePageType", "Recreate this target as a native Circuit, Overview or PanelLayout page.",
                      **identity, targetPage=row["page"], actualType=row["type"])

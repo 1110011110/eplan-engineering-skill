@@ -101,6 +101,12 @@ class R05CatalogAndReferenceTests(unittest.TestCase):
                 self.assertIn(row["deviceId"], self.devices)
             if "pins" in row:
                 self.assertTrue(row["pinEvidence"])
+            for port in row.get("macroPorts", ()):
+                self.assertTrue(row.get("schematicMacroPath") or row.get("macroFromArticle"))
+                self.assertTrue(port["pin"])
+                self.assertTrue(port["symbol"])
+                self.assertNotIn(port["id"], by_id)
+                by_id[port["id"]] = port
         if "moduleId" in page:
             self.assertIn(page["moduleId"], self.devices)
         routes = list(page.get("wireRoutes", [])) + page.get("stoChannels", [])
@@ -181,24 +187,23 @@ class R05CatalogAndReferenceTests(unittest.TestCase):
         source = manifest["sourceDocument"]
         self.assertTrue(all(source[field] for field in ("id", "fileName", "revision", "description")))
         pages = manifest["sourcePages"]
-        self.assertEqual([row["sourcePage"] for row in pages], list(range(1, source["pageCount"] + 1)))
-        self.assertTrue(all(row["title"] for row in pages))
+        self.assertEqual(pages, [f"S{index:02d}" for index in range(1, source["pageCount"] + 1)])
+        self.assertEqual(set(manifest["sourcePageTitles"]), set(pages))
 
         mapped = []
         visited_pages = set()
         groups = set()
-        for block in manifest["functionBlocks"]:
-            self.assertIn(block["sourcePage"], range(1, source["pageCount"] + 1))
+        for block in manifest["blocks"]:
+            self.assertIn(block["sourcePage"], pages)
             visited_pages.add(block["sourcePage"])
-            group = (block["sourcePage"], block["functionGroup"])
-            self.assertNotIn(group, groups)
-            groups.add(group)
-            self.assertTrue(block["functionGroup"])
-            self.assertTrue(block["targetNativePages"])
-            self.assertIsInstance(block["pendingItems"], list)
-            self.assertTrue(all(isinstance(item, str) and item.strip() for item in block["pendingItems"]))
-            for target in block["targetNativePages"]:
-                self.assertEqual(block["requiredNativePageType"], self.pages[target][0])
+            self.assertNotIn(block["id"], groups)
+            groups.add(block["id"])
+            self.assertTrue(block["title"])
+            self.assertTrue(block["targetPages"])
+            pending = block.get("pendingProperties", [])
+            self.assertTrue(all(isinstance(item, str) and item.strip() for item in pending))
+            for target in block["targetPages"]:
+                self.assertIn(target, self.pages)
                 mapped.append(target)
         self.assertCountEqual(mapped, self.pages.keys())
         self.assertEqual(len(visited_pages), len(pages))

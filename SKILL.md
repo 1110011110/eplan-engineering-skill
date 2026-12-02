@@ -44,7 +44,7 @@ description: "规划和验收 EPLAN 电气工程。适用于工业自动化 A4 �
 
 | 适用回路 | 生成路径 |
 | --- | --- |
-| 交流、24 V、直启、变频、伺服、网络、PLC、现场、安全、总览、安装板、柜门，共 12 类标准工业页 | `compile_intake_to_spec.py --layout-mode auto` 编译项目规格，再用 `EplanApiLauncher.exe generate-pages` 批量生成。支持生成端布局模式的构建可显式使用 `generate-pages --layout-mode auto`，以本机 `--help` 为准。 |
+| 交流、24 V、直启、变频、伺服、网络、PLC、现场、安全、总览、安装板、柜门，共 12 类标准工业页 | `compile_intake_to_spec.py --layout-mode auto` 编译项目规格，再用 `EplanApiLauncher.exe generate-pages` 批量生成。布局模式由规格各页的 layoutMode 字段决定。 |
 | 超出声明式模板的复杂非标回路 | 用内置 `EplanSchematicDsl` 编写可复现的项目构建器，经 `EplanApiLauncher.exe run-builder` 在隔离授权副本内生成。固定项目输入、构建器源码和构建版本，保留生成记录。 |
 
 两条路径使用完全相同的 `release_gate.py` 硬门禁、全量规划页、原生证据和视觉检查。调用前用 `probe-geometry` 回读实际图框、栅格和原生引脚位置。纯文本模型按 `verify-all` 的原生几何与连接明细、PDF 报告的 `repairHints` 迭代修复。复杂回路由构建器基于实测几何生成。
@@ -99,7 +99,8 @@ python scripts/init_local_config.py --auto --dry-run
 | 原生工程命令 | `EplanApiLauncher.exe verify-all project.elk verify`。用 `create-seed` 建工作副本，`probe-geometry` 查图框和符号几何，`generate-pages` 按规格出图，`verify-panel-form` 查原生嵌入式清单，`build-reports` 更新报表和归档 |
 | [DXF 与原生 2D 宏](references/05-eplan-api-playbook.md) | 原生命令 `render-dxf`、`create-2d-macro`。离线宏质检用 `python scripts/normalize_2d_macro.py --check device.ema` |
 | [工程与采购对账](scripts/diff_bom_procurement.py) | `python scripts/diff_bom_procurement.py --inspect verify/inspect.json --workbook intake.xlsx --fail-on-diff` |
-| [一键交付门禁](scripts/release_gate.py) | `python scripts/release_gate.py --project project.elk --plan project-spec.json --launcher runtime/local-bin/EplanApiLauncher.exe --output-dir review --delivery-mode design-review` |
+| [源图覆盖](scripts/check_source_coverage.py) | `python scripts/check_source_coverage.py --source-manifest source-manifest.json --inspect verify/inspect.json --output coverage.json` |
+| [一键交付门禁](scripts/release_gate.py) | `python scripts/release_gate.py --project project.elk --plan project-spec.json --launcher runtime/local-bin/EplanApiLauncher.exe --output-dir review --delivery-mode design-review --eplan-check eplan-check.json --source-manifest source-manifest.json` |
 | [PDF 视觉门禁](scripts/qa_pdf_visual.py) | `python scripts/qa_pdf_visual.py export.pdf --workers auto --output visual.json` |
 | [生成交付包](scripts/package_release.py) | `python scripts/package_release.py --release-dir release --output-zip release.zip` |
 | [静态发布核验](scripts/inspect_release.py) | `python scripts/inspect_release.py --release-dir release --archive release.zip` |

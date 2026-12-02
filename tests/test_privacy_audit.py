@@ -136,6 +136,26 @@ class PrivacyAuditTests(unittest.TestCase):
         binary.with_suffix(".pdb").touch()
         self.assertIn("blocked-file", {f["kind"] for f in audit(self.root)["findings"]})
 
+    def test_reference_preview_allows_only_image_chunks_at_reviewed_paths(self):
+        import struct
+        from zlib import compress, crc32
+
+        def chunk(name, data):
+            payload = name + data
+            return struct.pack(">I", len(data)) + payload + struct.pack(">I", crc32(payload))
+
+        header = chunk(b"IHDR", struct.pack(">IIBBBBB", 1, 1, 8, 0, 0, 0, 0))
+        pixels = chunk(b"IDAT", compress(b"\x00\xff"))
+        end = chunk(b"IEND", b"")
+        preview = self.root / "examples/r05-reference/page-010.png"
+        preview.parent.mkdir(parents=True)
+        signature = b"\x89PNG\r\n\x1a\n"
+        preview.write_bytes(signature + header + pixels + end)
+        self.assertTrue(audit(self.root)["passed"])
+
+        preview.write_bytes(signature + header + chunk(b"tEXt", b"Author\0private") + pixels + end)
+        self.assertIn("invalid-reference-preview", {f["kind"] for f in audit(self.root)["findings"]})
+
     def test_unapproved_dll_and_arbitrary_binary_are_rejected(self):
         self.add_prebuilt("Eplan.EplApi.Example.dll", b"MZ\0clean")
         (self.root / "data.bin").write_bytes(b"\x01\0\0")

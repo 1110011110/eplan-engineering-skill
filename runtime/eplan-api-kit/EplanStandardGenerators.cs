@@ -820,8 +820,12 @@ namespace EplanEngineering.Runtime
             var card = Object(link, side + "Card");
             if (card.Count != 0 && !drawing.Functions.ContainsKey(id))
             {
-                var box = DeviceBox(drawing, tag, card, false);
-                box.Properties.FUNC_TEXT = Text(First(device, "name", "description"));
+                bool main = Boolean(card, "main", false);
+                var box = DeviceBox(drawing, tag, card, main);
+                if (main)
+                    ConfigureDevice(drawing, box, card, device, id, true);
+                else
+                    box.Properties.FUNC_TEXT = Text(First(device, "name", "description"));
                 drawing.Functions.Add(id, box);
             }
             var port = (Function)SymbolReference.Create(Variant(drawing, "SPECIAL", "NWB1CPPO",
@@ -853,10 +857,9 @@ namespace EplanEngineering.Runtime
             bool horizontal = Near(first.Y, last.Y);
             var a = new PointD(middle.X - (horizontal ? 0 : 1.6), middle.Y - (horizontal ? 1.6 : 0));
             var b = new PointD(middle.X + (horizontal ? 0 : 1.6), middle.Y + (horizontal ? 1.6 : 0));
-            var cable = new Cable();
-            cable.Create(drawing.Page, Variant(drawing, "SPECIAL", "CABDL", 0), a, b);
-            cable.Name = fullTag;
-            cable.IsMainFunction = true;
+            ConnectionDefinitionPoint point;
+            var cable = EplanApiToolkit.CreateCableDefinitionWithCrossing(drawing.Project, drawing.Page, fullTag,
+                a, b, true, out point);
             cable.Properties.FUNC_CABLETYPE = type;
             cable.Properties.FUNC_CABLEWIRECOUNT = Integer(link, "wireCount", 1).ToString(Invariant);
             if (Has(link, "lengthMeters")) cable.Properties.FUNC_CABLELENGTH = Positive(link, "lengthMeters").ToString(Invariant);
@@ -868,10 +871,13 @@ namespace EplanEngineering.Runtime
                 placement.Remove();
             EplanApiToolkit.ShowProperty(cable, Property(20010), new PointD(3.6, 2.1), 1.5,
                 G.TextBase.JustificationType.BottomLeft);
-            var point = (ConnectionDefinitionPoint)SymbolReference.Create(Variant(drawing, "SPECIAL", "CDP", 0), drawing.Page);
-            point.Location = middle;
-            point.Name = fullTag;
-            point.IsMainFunction = false;
+            if (point == null)
+            {
+                point = (ConnectionDefinitionPoint)SymbolReference.Create(Variant(drawing, "SPECIAL", "CDP", 0), drawing.Page);
+                point.Location = middle;
+                point.Name = fullTag;
+                point.IsMainFunction = false;
+            }
             string core = Name(link, "core");
             drawing.Cores.Add(point, core.Length == 0 ? "ETH" : core);
             drawing.Cables.Add(cable);
@@ -960,8 +966,13 @@ namespace EplanEngineering.Runtime
             {
                 var from = Object(channel, "from");
                 var to = Object(channel, "to");
-                if (!endpoints.Add(Required(from, "id") + ":" + Required(from, "pin")) ||
-                    !endpoints.Add(Required(to, "id") + ":" + Required(to, "pin")))
+                string fromId = Required(from, "id"), toId = Required(to, "id");
+                SymbolReference fromSymbol, toSymbol;
+                if (!drawing.Functions.TryGetValue(fromId, out fromSymbol) ||
+                    !drawing.Functions.TryGetValue(toId, out toSymbol))
+                    throw new ArgumentException("Both STO endpoints must resolve to placed native functions.");
+                if (!endpoints.Add(Id(fromSymbol) + ":" + PinIndex(fromSymbol, from)) ||
+                    !endpoints.Add(Id(toSymbol) + ":" + PinIndex(toSymbol, to)))
                     throw new ArgumentException("The two STO channels must use independent physical terminals.");
                 if (!Table(spec, "wireRoutes").Any(route => SameTerminal(Object(route, "from"), from) &&
                     SameTerminal(Object(route, "to"), to)))
@@ -1182,6 +1193,10 @@ namespace EplanEngineering.Runtime
             }
             var articleLabels = new HashSet<string>(placed.SelectMany(article => article.ArticleReferences).Select(item => item.PartNr),
                 StringComparer.Ordinal);
+            if (auto)
+                articleLabels.UnionWith(Table(spec, "placements")
+                    .Select(row => Name(Device(drawing, Required(row, "deviceId")), "orderNumber"))
+                    .Where(number => number.Length != 0));
             EplanApiToolkit.CleanMacroMetadata(drawing.Page.AllFirstLevelPlacements,
                 text => !(text is G.PropertyPlacement) &&
                     (Regex.IsMatch(MacroLabel(text), @"(?i)\.(?:ema|emp)\b|\bpanel layout\b|^\s*variant [A-H]\s*$") ||

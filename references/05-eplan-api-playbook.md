@@ -17,7 +17,7 @@
 EplanApiLauncher.exe --help
 EplanApiLauncher.exe probe-geometry working.elk geometry.json
 EplanApiLauncher.exe verify-all working.elk verification
-python scripts/release_gate.py --project working.elk --plan project-spec.json --launcher runtime/local-bin/EplanApiLauncher.exe --output-dir review --delivery-mode design-review
+python scripts/release_gate.py --project working.elk --plan project-spec.json --launcher runtime/local-bin/EplanApiLauncher.exe --output-dir review --delivery-mode design-review --eplan-check eplan-check.json --source-manifest source-manifest.json
 ~~~
 
 构建器按页依次建立原生对象、实际连接及跨页中断点，再独立回读。批量前在代表页验证解析、授权副本身份、实际连通和几何，记录修正并扩展全部目标页。两条路径均以 `release_gate.py` 为最终入口，全面核对规划页、原厂检查、原生报表和可交互 PDF。[原生工作流及验收](04-native-workflow-and-qa.md)
@@ -75,14 +75,24 @@ python scripts/normalize_2d_macro.py --from-template clean.ema --width 45 --heig
 
 `render-dxf` 的缩放和偏移作用于模型空间毫米坐标，默认为 1:1 与零偏移。新增页使用完整原生页名，写入前默认归档。已有验证回退点时可显式使用 `--no-backup`。生成后比较落图统计和真实几何。
 
-宏规格使用 `schemaVersion: 1`、`widthMm`、`heightMm`、`label` 和可选的 `variant`、`ports`。可直接使用公版目录单个结果的 `dimensionsMm` 和 `orderNumber`。端子、指示灯和 RJ45 的实际几何可用 `kind`、`x`、`y`、`width`、`height`、`label` 记录。原生输出在临时工程内绘制并按 RT=6 重开核对包围盒。离线工具清理笔型、项目来源、宏框和已失效的图像。派生输出应再核对真实安装与开孔尺寸，遇到尚未识别的图元类型会报告并停止派生。[宏质检及派生](../scripts/normalize_2d_macro.py)
+宏规格使用 `schemaVersion: 1`、`widthMm`、`heightMm`、`label` 和可选的 `variant`、`ports`。可直接使用公版目录单个结果的 `dimensionsMm` 和 `orderNumber`。端子、指示灯和 RJ45 的实际几何可用 `kind`、`x`、`y`、`widthMm`、`heightMm`、`label` 记录。原生输出在临时工程内绘制并按 RT=6 重开核对包围盒。离线工具清理笔型、项目来源、宏框和已失效的图像。派生输出应再核对真实安装与开孔尺寸，遇到尚未识别的图元类型会报告并停止派生。[宏质检及派生](../scripts/normalize_2d_macro.py)
+
+### C# 原生构建器
+
+~~~powershell
+EplanApiLauncher.exe run-builder examples/r05-builder-example.cs working.elk builder-report.json
+~~~
+
+构建器用 C# 5 编写，在公开类型上提供唯一的 `public static void Build(Project project, string args)`。
+自定义参数由最后的 `--args VALUE` 传入。阀岛示例接受种子已嵌入的图框名，缺省为 `FN1_002`。编译错误返回 2，报告含文件、行列和诊断代码。
+运行成功后用 `inspect` 独立复核保存的器件、端点与电缆芯线。
 
 ### 细节宏回退
 
 缺精确原厂 RT=6 宏时，从实际图纸、已验证尺寸和特征生成详细原生宏。先查看当前 CLI 帮助确认 `--style` 可用，再在已授权的独立种子内运行。
 
 ~~~powershell
-EplanApiLauncher.exe create-2d-macro seed.elk macro-spec.json device.ema macro-report.json --style detailed
+EplanApiLauncher.exe create-2d-macro seed.elk macro-spec.json device.ema macro-report.json --style detailed --category switch
 python scripts/normalize_2d_macro.py --check device.ema
 ~~~
 

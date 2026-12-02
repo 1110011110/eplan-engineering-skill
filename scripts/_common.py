@@ -40,7 +40,7 @@ class SkillConfig:
     @property
     def project_root(self) -> Path:
         configured_root = self.values.get("projectRoot")
-        if configured_root is None and self.source in {"user", "legacy"}:
+        if configured_root is None and self.source in {"user", "installed", "legacy"}:
             return self.cwd
         base = self.path.parent if self.path else self.cwd
         return resolve_setting(configured_root, base, "projectRoot") or base
@@ -61,6 +61,7 @@ def discover_config(cwd: Path, skill_root: Path):
     else:
         user_root = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
     yield user_root / "eplan-skill" / "config.local.json", "user"
+    yield skill_root / "config" / "eplan-skill.config.json", "installed"
     yield skill_root / "config" / "eplan-skill.config.local.json", "legacy"
 
 

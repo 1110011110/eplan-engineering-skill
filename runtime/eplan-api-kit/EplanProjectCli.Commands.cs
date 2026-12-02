@@ -451,8 +451,11 @@ namespace EplanEngineering.Runtime
         private static Dictionary<string, string[]> PanelLegendArticleTypes(Project project)
         {
             return project.Articles.GroupBy(article => article.PartNr, StringComparer.OrdinalIgnoreCase)
-                .ToDictionary(group => group.Key, group => group.Select(article =>
-                    Read(() => article.Properties.ARTICLE_TYPENR)).Where(value => !String.IsNullOrWhiteSpace(value))
+                .ToDictionary(group => group.Key, group => group.SelectMany(article => new[] {
+                    Read(() => article.Properties.ARTICLE_TYPENR),
+                    Read(() => article.Properties.ARTICLE_ORDERNR),
+                    article.PartNr
+                }).Where(value => !String.IsNullOrWhiteSpace(value))
                     .Distinct(StringComparer.Ordinal).ToArray(), StringComparer.OrdinalIgnoreCase);
         }
 
@@ -507,6 +510,7 @@ namespace EplanEngineering.Runtime
             public double x { get; set; }
             public double y { get; set; }
             public string text { get; set; }
+            public string[] variants { get; set; }
         }
 
         private static IEnumerable<LegendText> ReadReportText(Group group)
@@ -524,9 +528,11 @@ namespace EplanEngineering.Runtime
                     var label = placement as G.TextBase;
                     if (label == null || !label.IsValid)
                         continue;
-                    string text = NormalizeReportText(Read(() => label.Contents));
-                    if (text.Length != 0)
-                        yield return new LegendText { x = label.Location.X, y = label.Location.Y, text = text };
+                    var variants = ReportTextVariants(Read(() => label.Contents));
+                    if (variants.Length != 0)
+                        yield return new LegendText {
+                            x = label.Location.X, y = label.Location.Y, text = variants[0], variants = variants
+                        };
                 }
             }
         }
@@ -566,18 +572,17 @@ namespace EplanEngineering.Runtime
                 string design = item.device ?? "";
                 int dash = design.LastIndexOf('-');
                 string shortDesign = dash < 0 ? design : design.Substring(dash + 1);
-                var descriptions = Regex.Split(item.functionText ?? "", @"(?:^|;)[a-z?]{2}_[A-Z?]{2}@")
-                    .Select(NormalizeReportText).Where(value => value.Length != 0).ToArray();
+                var descriptions = ReportTextVariants(item.functionText);
                 string order = NormalizeReportText(item.order);
                 if (shortDesign.Length == 0 || descriptions.Length == 0 || order.Length == 0)
                     continue;
                 string[] types;
                 if (!articleTypes.TryGetValue(item.part, out types))
-                    types = new string[0];
-                int index = rows.FindIndex(row => row[0].text == order &&
-                    row[1].text.EndsWith(shortDesign, StringComparison.Ordinal) &&
-                    descriptions.Contains(row[2].text, StringComparer.Ordinal) &&
-                    (types.Length == 0 || types.Contains(row[3].text, StringComparer.Ordinal)));
+                    continue;
+                int index = rows.FindIndex(row => row[0].variants.Contains(order, StringComparer.Ordinal) &&
+                    row[1].variants.Any(value => value.EndsWith(shortDesign, StringComparison.Ordinal)) &&
+                    row[2].variants.Intersect(descriptions, StringComparer.Ordinal).Any() &&
+                    row[3].variants.Intersect(types, StringComparer.Ordinal).Any());
                 if (index >= 0)
                 {
                     matched.Add(new LegendRow { objectId = item.objectId, columns = rows[index] });
@@ -585,6 +590,13 @@ namespace EplanEngineering.Runtime
                 }
             }
             return matched.ToArray();
+        }
+
+        private static string[] ReportTextVariants(string text)
+        {
+            return Regex.Split(text ?? "", @"(?:^|;)[a-z?]{2}_[A-Z?]{2}@")
+                .Select(NormalizeReportText).Where(value => value.Length != 0)
+                .Distinct(StringComparer.Ordinal).ToArray();
         }
 
         private static string NormalizeReportText(string text)

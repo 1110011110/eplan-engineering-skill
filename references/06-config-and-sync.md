@@ -100,11 +100,12 @@ python runtime/dataportal-bridge/pipeline/run_excel_to_library.py --workbook int
 2. `EPLAN_SKILL_CONFIG` 指定的文件。
 3. 从当前目录向上找到的最近一个 `.eplan-skill.local.json`。
 4. 用户目录中的 `eplan-skill/config.local.json`。Windows 以 `%APPDATA%` 为基准，其他系统以 `XDG_CONFIG_HOME` 或家目录的 `.config` 为基准。
-5. 技能目录原有的 `config/eplan-skill.config.local.json`。
+5. 安装技能目录中的 `config/eplan-skill.config.json`。
+6. 技能目录原有的 `config/eplan-skill.config.local.json`。
 
 工具报告 `configSource` 和 `configSourceKind`。字段优先级为 CLI 参数、相应环境变量、所选配置中的值、工具默认值。`EPLAN_PLATFORM_BIN`、`EPLAN_VARIANT_BIN`、`EPLAN_DATA_ROOT`、`EPLAN_PARTS_DB` 和 `EPLAN_PORTAL_REGION` 可分别覆盖机器或项目配置。命令行和环境变量中的相对路径以当前工作目录为基准。路径支持用户主目录和环境变量展开。
 
-配置内的相对 `projectRoot` 以配置文件所在目录为基准。`projectRoot` 缺省或为 `null` 时，自动找到的用户配置（`user`）和旧版技能配置（`legacy`）使用当前工作目录。项目配置（`project`）、`--config`（`cli`）和 `EPLAN_SKILL_CONFIG`（`environment`）选择的配置继续使用配置文件所在目录。其余配置中的相对路径通常以此项目根为基准。
+配置内的相对 `projectRoot` 以配置文件所在目录为基准。`projectRoot` 缺省或为 `null` 时，自动找到的用户配置（`user`）、安装技能配置（`installed`）和旧版技能配置（`legacy`）使用当前工作目录。项目配置（`project`）、`--config`（`cli`）和 `EPLAN_SKILL_CONFIG`（`environment`）选择的配置继续使用配置文件所在目录。其余配置中的相对路径通常以此项目根为基准。
 
 `--eplan-version` 接受 `auto`、年份或小版本前缀。自定义安装可直接设置 `eplanPlatformBin`、`eplanVariantBin` 与 `eplanDataRoot`。`masterDataDirs` 中的相对目录以已选择的主数据根为基准，未发现该根时使用项目根。`companySubdir` 是分类目录下的可选企业子目录。门户默认使用 `cn`。用 `brandAliases` 补项目品牌别名，必要时用 `caBundle` 或 `--ca-bundle` 增加载入的企业 CA。HTTPS 校验保持启用。
 

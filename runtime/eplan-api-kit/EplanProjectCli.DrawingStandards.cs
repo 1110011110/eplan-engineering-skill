@@ -195,7 +195,7 @@ namespace EplanEngineering.Runtime
                 !IsReportPageType(page.PageType) && DrawingPageBands(page.PageType, false).Length != 0).ToArray();
             string expected = StandardFrameName(expectedFrame);
             var frames = drawings.Select(page => new {
-                page = page.Name, frame = StandardFrameName(Read(() => page.PlotFrame.Name))
+                page = page.Name, frame = StandardFrameName(ReadPageFrameName(page))
             }).ToArray();
             string[] installed = frames.Select(row => row.frame).Where(frame => frame.Length != 0)
                 .Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(frame => frame, StringComparer.OrdinalIgnoreCase).ToArray();

@@ -64,6 +64,23 @@ namespace EplanEngineering.Runtime
             return function;
         }
 
+        public static BoxedDevice AddDeviceBox(Page page, string fullTag, PointD bottomLeft, PointD topRight,
+            string description = null, string partNumber = null, string articleVariant = "1")
+        {
+            var box = new BoxedDevice();
+            box.Create(page, Variant(page, "SPECIAL", "DC", 0), bottomLeft, topRight);
+            box.Name = fullTag;
+            box.IsMainFunction = true;
+            if (description != null)
+                box.Properties.FUNC_TEXT = Localized(description);
+            if (!String.IsNullOrWhiteSpace(partNumber))
+            {
+                box.AddArticleReference(partNumber, articleVariant, 1);
+                ShowArticlePartNr(box, new PointD(6, -4));
+            }
+            return box;
+        }
+
         public static G.PropertyPlacement ShowArticlePartNr(SymbolReference symbol, PointD offset, double height = 1.6,
             G.TextBase.JustificationType justification = G.TextBase.JustificationType.TopLeft)
         {

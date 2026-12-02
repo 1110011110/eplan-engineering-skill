@@ -325,7 +325,8 @@ namespace EplanEngineering.Runtime
             return CreateAutoNetworkPort(drawing, link, id, pin, side, anchor,
                 left ? PinBase.Directions.Right : PinBase.Directions.Left, new Dictionary<string, object> {
                     { "x", left ? anchor.X - width : anchor.X }, { "y", anchor.Y - height / 2 },
-                    { "width", width }, { "height", height }
+                    { "width", width }, { "height", height },
+                    { "main", dimensions != null && Boolean(dimensions, "main", false) }
                 });
         }
 

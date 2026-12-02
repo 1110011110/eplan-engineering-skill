@@ -176,6 +176,10 @@ namespace EplanEngineering.Runtime
                 devices = functions.Count(function => IsPhysicalMainFunction(function) || function is Terminal || Symbol(function) == "PANP"),
                 functions = functions.Length,
                 connections = connections.Length,
+                cables = functions.OfType<Cable>().Count(function => function.IsMainFunction),
+                cableDefinitions = functions.OfType<Cable>().Count(),
+                cableConnections = connections.Count(connection => !String.IsNullOrWhiteSpace(
+                    Read(() => connection.CableDefinitionLine.Name))),
                 circuitConnections = connections.Count(connection => Read(() => connection.RepresentationType) == "Circuit")
             };
         }

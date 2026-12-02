@@ -4,7 +4,7 @@ LINE01 是虚构的模组压装工作站。规格使用公开原厂型号和文�
 
 - [16 页工程规格](../../templates/project-spec.r05-reference.json)
 - [8 张源页与 16 个功能块的迁移清单](../../templates/source-manifest.example.json)
-- [复杂阀岛 C# 构建器与两张 DXF 的生成代码](../r05-builder-example.cs)
+- [复杂阀岛 C# 构建器](../r05-builder-example.cs) · [两张 DXF 的生成脚本](generate_reference_assets.py)
 - [离线器件目录](../../catalog/verified-parts.json)
 
 ## 页型与版面
@@ -15,7 +15,7 @@ LINE01 是虚构的模组压装工作站。规格使用公开原厂型号和文�
 | /10、/12、/30 | 总进线五线并排。远程箱馈电按箱分组，辅助 220 V 的 L、N、PE 各占固定列。 |
 | /20 | 0 V 左梳、+24 V 右梳，两梳互不相交。六个业务支路加一对备用端子。活跃支路的配对端子同高排列，负载名称沿阅读方向。两级干线与三级转接号使用同一组号和支路号。 |
 | /50、/60 | 动力和编码器各成束，抱闸并入动力束。两个 STO 通道留出独立走线空间。变频页按进线保护、变频器、三相电机纵向阅读。 |
-| /100、/105 | /100 的 `ipTable` 保存完整 IP 对照，原生网络卡片显示用于该页的地址；表格数据本身由规格读取。/105 使用精确 XB008 窗宏，星形连接从经实测的左右端口引出。 |
+| /100、/105 | /100 的 `ipTable` 保存完整 IP 对照，原生网络卡片显示用于该页的地址；表格数据本身由规格读取。/105 使用精确 XB008 窗宏，四条星形连接从实测的 P1–P4 端口引出。 |
 | /150、/200 | 模块居中，DI 在下、DO 在上。现场端子与模块端点以列对齐。阀岛四列走向一致，每路以同名主、副 `CABDL` 管理两芯。 |
 | /600、/700 | 急停输入按通道分列，供电和安全输出各占一区。HMI 供电位号与门上安装件交叉定位。 |
 | /800、/805 | 安装板按进线、驱动、控制、接口分层，线槽隔离层间，模块右侧留连续 I/O 扩展区。清单使用行号、器件位号、订货号、功能说明四列，门板标明实际开孔。 |
@@ -24,31 +24,40 @@ LINE01 是虚构的模组压装工作站。规格使用公开原厂型号和文�
 
 ## 离线准备
 
-先将规格复制到隔离案例目录。从 Windows 的 .NET Framework C# 编译器启动环境运行以下命令，`<work>` 指案例目录。生成器按进程工作目录打开 DXF，因此原生验证时也应从该案例目录调用已部署的启动器。
+将规格复制到隔离案例目录。生成器按规格文件目录解析 DXF 和本机宏。将 `reference-assets` 放在规格旁边，并从案例目录运行原生命令。
 
 ```powershell
-csc /nologo /r:System.Web.Extensions.dll /out:<work>/R05BuilderExample.exe examples/r05-builder-example.cs
-& '<work>/R05BuilderExample.exe' --assets '<work>/reference-assets'
-& '<work>/R05BuilderExample.exe' --builder '<work>/service-manifold.json'
+python path/to/skill/examples/r05-reference/generate_reference_assets.py reference-assets
+EplanApiLauncher.exe run-builder path/to/skill/examples/r05-builder-example.cs working.elk builder-report.json
 ```
 
-`--assets` 生成 /1 机械布局和 /805 柜门开孔的 ASCII DXF。`--builder` 生成独立 /205 阀岛服务回路，示范如何声明端点、双段原生电缆和端子返回线。运行时按同一生成器合成电缆并回读两根芯线。示范供电与回线中断点需要配套页对接。重复执行时，内容相同的生成文件可直接复用。
+第一个命令生成 /1 机械布局和 /805 柜门开孔的 ASCII DXF。第二个命令在独立授权副本内生成 /205 三阀服务回路，可在独立回读中核对每根电缆的两根芯线。每根电缆由一对实体接线端子与阀岛的两个原生端点闭合。
 
 ```powershell
 python scripts/query_catalog.py --list --category breaker --brand Schneider
 python scripts/query_catalog.py --order-number NDR-240-24 --brand "Mean Well"
 ```
 
-## Wave 2 实机验收
+## Wave 2 EPLAN 2027 实机复核
 
-在隔离工程绑定图框、四列表格 `Reference-panel-four-columns`、精确部件和本机 RT=6 宏。按规格中的 `hostChecks` 核对待测外形、编码器订货号、交换机原生端点及安全回路。需要替换的变量包括门板装配尺寸、机柜安装板实物尺寸和线槽间距。分批执行 `probe-geometry`、`generate-pages`、`verify-all` 和 PDF 质检，检查原生端点、电缆归属、断路器和非备用端子导通。门板开孔应与实际选用的操作件及其锁紧空间相符。流程见[原生出图和验收](../../references/04-native-workflow-and-qa.md)。
+在隔离工程导入 `DEMO_A4_L_R01.fn1` 和 `F18_005_CN4.f18`。将规格和 `reference-assets` 放在同一层，按规格准备 XB008 RT=1 F 变体。本次用实测端口叠加原生 RJ45 端点，/105 独立回读四条连接。根据目录明确的毫米尺寸准备匹配的 RT=6 宏并绑定到工程内部部件。组合端子排按规格选择三种实装宽度变体，再核对条目、放置尺寸和清单行。实际安装另须复核伺服接插件净空与端子组件。[两种补充尺寸来源](#尺寸来源)
 
-| 高清参考图 | Wave 2 待填 |
+EPLAN 2027.0.3.27481 已生成并独立回读 16 页，源图覆盖 16/16。/800 有 25 个原生 PANP，四列清单逐行匹配。/805 的 1 个 PANP 和清单也已回读。原厂检查仍有 3 个 Error，集中于 /10 断路器端子的多连接。原生审计仍报告开口引脚、未配对中断点及 /105 的保护地端子缺少已保存端到端连接，整套 design-review 门禁返回 2。继续按审定的配电拓扑和接线资料闭合。流程见[原生出图和验收](../../references/04-native-workflow-and-qa.md)。
+
+### 脱敏预览
+
+下列 144 DPI PNG 均来自 EPLAN 实机导出的 PDF，用于当前图面复核。/800 安装板本体仍有少数并排器件标注挤靠，25 行原生清单可逐行阅读。
+
+| 页号 | 图面 |
 | --- | --- |
-| /20 左右 24 V 梳状分配 | 全页和端子局部图 |
-| /50 双束线和双路 STO | 全页和束线局部图 |
-| /105 交换机星形拓扑 | 全页和端口标注局部图 |
-| /150 PLC 集中 I/O | 全页和端子、线号局部图 |
-| /200 四路电磁阀阵列 | 全页和主、副 CABDL 局部图 |
-| /800 分层安装板 | 全页和四列清单局部图 |
-| /805 柜门开孔 | 全页和开孔局部图 |
+| /10 | [总进线](page-010.png) |
+| /20 | [24 V 双梳状配电](page-020.png) |
+| /50 | [伺服双束线与 STO](page-050.png) |
+| /105 | [XB008 四端口星形网络](page-105.png) |
+| /150 | [集中 PLC I/O](page-150.png) |
+| /800 | [25 器件分层安装板与四列清单](page-800.png) |
+
+### 尺寸来源
+
+- EA9XN5210 的外壳尺寸来自该订货号的产品规格。[施耐德电气 Pro-face 产品规格](https://www.proface.com/en/product/spec/EA9XN5210)
+- SV660FS5R5I-FS 的示例外壳采用本系列 Size B 的安装尺寸，实际装配另核接插件净空。[汇川 SV660F 安装手册 A00，图 3-6](https://portal-file.inovance.com/owfile/ProdDoc/SC/PS00005065_PDF_EN/A00/SV660F%E7%B3%BB%E5%88%97%E4%BC%BA%E6%9C%8D%E5%AE%89%E8%A3%85%E6%89%8B%E5%86%8C-EN-A00.PDF#page=20)

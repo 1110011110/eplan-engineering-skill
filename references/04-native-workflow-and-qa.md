@@ -35,8 +35,8 @@ python scripts/inspect_intake.py --workbook "<项目输入.xlsx>" --strict
 - `full-release` 增加原生目录和部件汇总。有端子须交付端子排接线图、端子连接图和端子排总览。有电缆须交付电缆总览和电缆图。有 PLC 须交付 PLC 图表和 PLC 卡总览。完成 `.zw1` 恢复、`.zw9` 新建重刷与重开、BOM 对账和静态发布核验。
 
 ~~~powershell
-python scripts/release_gate.py --project project.elk --plan project-spec.json --launcher runtime/local-bin/EplanApiLauncher.exe --output-dir review --delivery-mode design-review
-python scripts/release_gate.py --project project.elk --plan project-spec.json --launcher runtime/local-bin/EplanApiLauncher.exe --output-dir delivery --delivery-mode full-release --workbook intake.xlsx
+python scripts/release_gate.py --project project.elk --plan project-spec.json --launcher runtime/local-bin/EplanApiLauncher.exe --output-dir review --delivery-mode design-review --eplan-check eplan-check.json --source-manifest source-manifest.json
+python scripts/release_gate.py --project project.elk --plan project-spec.json --launcher runtime/local-bin/EplanApiLauncher.exe --output-dir delivery --delivery-mode full-release --workbook intake.xlsx --eplan-check eplan-check.json --source-manifest source-manifest.json
 ~~~
 
 总门禁从独立副本取证。原生审计以 `--plan` 检查遗失设计页。PDF 根据原生页索引筛选跳转检查范围，拒绝自环和失效目标。报告统一写入 `release-gate.json`。缺少必备页、原生报表、交互跳转、配套文档或恢复证据均会阻断交付。
@@ -45,7 +45,7 @@ python scripts/release_gate.py --project project.elk --plan project-spec.json --
 
 ### 双引擎的输入和验收
 
-12 类标准工业页使用 `compile_intake_to_spec.py --layout-mode auto` 与 `EplanApiLauncher.exe generate-pages`。对当前构建，运行帮助确认布局参数是否也可在生成端指定。
+12 类标准工业页使用 `compile_intake_to_spec.py --layout-mode auto` 与 `EplanApiLauncher.exe generate-pages`。布局模式由规格各页的 layoutMode 字段决定。
 
 超出声明式模板的回路，以 `EplanSchematicDsl` 实现可复现的项目构建器，由 `EplanApiLauncher.exe run-builder` 在隔离授权工程副本执行。提交源码、版本、输入、依赖、已核对页清单、生成日志与恢复点。回读和验收从相同的 `release_gate.py` 入口完成。构建器输出的自检可辅助定位，验收仍使用独立原生回读和正式 PDF。混合工程使用同一规划和逐页归属，保证新一轮生成和报表更新保持页、器件及端点身份稳定。[构建器使用方法](05-eplan-api-playbook.md)
 
@@ -120,9 +120,15 @@ python scripts/qa_pdf_visual.py verification/project.pdf --overrides demo-visual
 | 布置与报表 | 真比例 `PAN`/非主 `PANP` 完整，回读尺寸、有效二维图形、图例 `20450` 和动态 `FUNC_TEXT/20011`，`MacroBox=0`。四列清单的行、项号、功能和类型号与对应放置对象一致。按已批准的扩展方式校核 PLC 和各远程 I/O 排右侧的连续空间，有空位时分排避让。核对网口器件同排集中和短跳线实际路径 |
 | 代表回路完整性 | `openDevicePins`、`floatingFunctions`、`outOfFramePlacements`、`missingPageTitles`、`multiplePowerSuppliesPerPage` 均为 `0`。用 `nearMissPins` 给出的原生毫米偏移定位差一点对齐的端点 |
 
-原厂检查开启本次适用的方案和项目范围，保留检查输出并归档差异。不得用虚接、模糊匹配或人工补表制造通过。长体量项目可逐批修正后集中做完整回归。发现连接与图面不一致时回到原生生成或接线逻辑，复验受影响的关联页和报表。
+原厂检查开启本次适用的方案和项目范围，保留检查输出并归档差异。将实际检查结果导出为 JSON，至少包含 `countsBySeverity.Error` 整数，可置于 `result` 中。不得用虚接、模糊匹配或人工补表制造通过。长体量项目可逐批修正后集中做完整回归。发现连接与图面不一致时回到原生生成或接线逻辑，复验受影响的关联页和报表。
 
 ### 五项反退化硬门禁
+
+源图待核属性写入 `pendingProperties` 或 `pendingArticles`。用 `mechanicalDrawing` 映射 /1–/9 的机械总览或已有原生安装件的 /805 柜门，核对原生图元数量。电路功能块须回读实际器件与导通。
+
+~~~powershell
+python scripts/check_source_coverage.py --source-manifest source-manifest.json --inspect verify/inspect.json --output coverage.json
+~~~
 
 两条引擎路径、两种交付档位一致。以 [默认规则](../rules/default-drawing-rules.json) 的 `antiDegradationGates` 和下列工程证据复核，原厂检查、独立 API 回读和视觉验收分别登记。
 

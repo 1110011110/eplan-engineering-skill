@@ -12,6 +12,7 @@ using Eplan.EplApi.DataModel.EObjects;
 using Eplan.EplApi.DataModel.MasterData;
 using Eplan.EplApi.HEServices;
 using Eplan.EplApi.System;
+using G = Eplan.EplApi.DataModel.Graphics;
 
 namespace EplanEngineering.Runtime
 {
@@ -212,9 +213,11 @@ namespace EplanEngineering.Runtime
                     page = page.Name,
                     type = page.PageType.ToString(),
                     title = Read(() => page.Properties.PAGE_NOMINATIOMN),
-                    frame = Read(() => page.PlotFrame.Name),
+                    frame = ReadPageFrameName(page),
                     scale = Read(() => page.Properties.PAGE_SCALE),
                     size = Coordinates(page.Size),
+                    drawingPlacementCount = page.AllPlacements.Count(item => item.IsValid &&
+                        (item is G.Line || item is G.Rectangle || item is G.Arc || item is G.PolyLine)),
                     reportForm = page.ReportBlock == null ? null : Read(() => page.ReportBlock.FormName),
                     devices = page.Functions.Where(function => function.IsValid).Select(Device).ToArray(),
                     interruptionPoints = page.AllPlacements.OfType<InterruptionPoint>().Where(item => item.IsValid).Select(item => new
@@ -250,7 +253,7 @@ namespace EplanEngineering.Runtime
             {
                 pages = panelPages.Select(page => new
                 {
-                    page = page.Name, frame = Read(() => page.PlotFrame.Name),
+                    page = page.Name, frame = ReadPageFrameName(page),
                     scale = Read(() => page.Properties.PAGE_SCALE),
                     panels = page.Functions.Where(item => Symbol(item) == "PAN").Select(PanelObject).ToArray(),
                     articlePlacements = page.Functions.Where(item => Symbol(item) == "PANP").Select(PanelObject).ToArray(),
@@ -442,6 +445,12 @@ namespace EplanEngineering.Runtime
                    !(function is PlugStrip) && !(function is Shield) && !IsSpare(function);
         }
 
+        private static string ReadPageFrameName(Page page)
+        {
+            try { return Read(() => page.PlotFrame.Name); }
+            catch (DataModelException) { return ""; }
+        }
+
         private static string Read(Func<object> get)
         {
             try { return Convert.ToString(get(), CultureInfo.InvariantCulture) ?? ""; }
@@ -463,7 +472,8 @@ namespace EplanEngineering.Runtime
             {
                 objectId = Id(item), name = item.Name, visibleName = Read(() => item.VisibleName),
                 page = item.Page.Name, symbol = Symbol(item), category = Read(() => item.FunctionCategory),
-                main = item.IsMainFunction, location = Coordinates(item.Location),
+                main = item.IsMainFunction, placed = item.IsPlaced, template = item.IsTemplate,
+                location = Coordinates(item.Location),
                 articlePartNr = Read(() => item.Properties.FUNC_ARTICLE_PARTNR[1]),
                 articleReferences = articleReferences.Select(article => article.PartNr).ToArray(),
                 articleReferenceDetails = articleReferences.Select(article => new

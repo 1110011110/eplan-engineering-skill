@@ -276,7 +276,10 @@ namespace EplanEngineering.Runtime
                 bool below = alternate && (index++ % 2 != 0);
                 article.SwitchLocalPropertyPlacements(true);
                 var labels = article.PropertyPlacements.ToArray();
-                var partNumbers = labels.Where(item => item.DisplayedProperty.AsInt == 20100).ToArray();
+                var partNumbers = labels.Where(item => {
+                    int property = item.DisplayedProperty.AsInt;
+                    return property == 20100 || property == 22001 || property == 22002 || property == 22003;
+                }).ToArray();
                 var legends = labels.Where(item => item.DisplayedProperty.AsInt == 20450).ToArray();
                 var legend = legends.FirstOrDefault();
                 foreach (var mutable in partNumbers.Concat(legends))
