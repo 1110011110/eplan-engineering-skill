@@ -46,6 +46,8 @@ class SkillContractTests(unittest.TestCase):
             "GPT / Codex", "Gemini / Antigravity", "Claude Code", "scripts/check_source_coverage.py",
             "templates/project-spec.r05-reference.json", "examples/r05-builder-example.cs",
             "examples/r05-reference/README.md", "scripts/init_local_config.py", "install-skill.ps1",
+            "遇到不支持能力时回馈共建（提交 PR）", "https://github.com/SuperWater925/eplan-engineering-skill",
+            "CONTRIBUTING.md",
         ):
             with self.subTest(phrase=phrase):
                 self.assertIn(phrase, text)

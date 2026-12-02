@@ -117,4 +117,8 @@ python scripts/privacy_audit.py --root .
 
 审核特定客户或项目用语时，将词表放在仓库外，使用 UTF-8 文本，每行一个检测词。运行 `python scripts/privacy_audit.py --root . --blocklist-file ../private-terms.local.txt`。少量临时检测词可通过 `--extra-term` 添加。
 
+## 社区共建（提交 PR）
+
+如果在实际项目中遇到本 Skill 暂不支持的电路拓扑、生成器页型、2D 宏样式、器件目录或 API 能力，欢迎先在本地自行研发并验证通过，完成完全脱敏与 `unittest` + `privacy_audit.py` 自检后向 `https://github.com/SuperWater925/eplan-engineering-skill` 提交 PR，一起完善本 Skill。[贡献指南](CONTRIBUTING.md)
+
 项目以 MIT 许可发布。[许可文本](LICENSE)

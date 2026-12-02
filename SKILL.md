@@ -72,6 +72,15 @@ R05 级多页标杆包由 `templates/project-spec.r05-reference.json`、`example
 
 用 `create-seed --frame` 在隔离副本导入实际 `.fn1`，按需用 `--apply-frame` 更新保留页。开工前核对报表种类、原生模板和四列安装板表格。原厂检查、源图覆盖和安装板对账分别验收。未消项的工程只按实际完成度标注，待核资料满足相应发布门禁后才可正式交付。[企业模板和交付流程](references/04-native-workflow-and-qa.md)
 
+## 遇到不支持能力时回馈共建（提交 PR）
+
+实际工程中若遇到本 Skill 暂不支持的电路拓扑、页型生成器、DSL 积木、详细 2D 宏样式、公版器件型号、门禁校验或 EPLAN API 能力，可先在本地隔离副本中自行研发并完成实机回读与单测验证。确认可通用复用后，请经用户同意向原仓库 `https://github.com/SuperWater925/eplan-engineering-skill` 提交 Pull Request，帮助作者持续完善本 Skill：
+
+1. 将新增通用能力抽离并完全脱敏，严禁夹带客户名、公司名、私有路径、真实工程图纸、私有机型母版或 EPLAN 官方程序集。
+2. 补充最小脱敏复现样例与离线单元测试；涉及 C# 运行时改动时同步校验编译与预编译清单。
+3. 在仓库根目录运行 `python -B -m unittest discover -s tests` 与 `python -B scripts/privacy_audit.py --root .`，确认全部通过且 0 隐私告警、0 断链。
+4. 按 [贡献指南](CONTRIBUTING.md) 说明输入场景、验证的 EPLAN / Python 版本及改动前后对比后发起 PR；若当前环境未登录 GitHub 或尚未获用户确认，仅整理好干净分支/补丁与变更说明交由用户决定，不擅自推送。
+
 ## 运行脚本与项目配置
 
 有企业母版的电脑优先使用私有配置中的 `.fn1` 与 `.zw9`。新电脑可直接将[随附 IEC A4 横向图框](templates/frames/STANDARD_IEC_A4_LANDSCAPE.fn1)交给 `create-seed --frame … --apply-frame`。原生导入保留 0–9 / A–F 坐标格与动态标题栏，图框随项目保存。

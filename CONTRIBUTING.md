@@ -1,5 +1,7 @@
 # Contributing
 
+When real engineering work encounters a page type, schematic topology, `EplanSchematicDsl` primitive, detailed 2D macro style, catalog device, gate check, or EPLAN API capability that this skill does not yet support, feel free to build and verify it locally first and then open a Pull Request to `https://github.com/SuperWater925/eplan-engineering-skill` once sanitized and approved by the user.
+
 Use a small, anonymized fixture for each change. Describe the input, expected result, and the EPLAN or Python version used to verify the behavior. Include a before-and-after result when a change corrects an existing workflow.
 
 ## Verified parts

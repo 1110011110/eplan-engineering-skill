@@ -121,4 +121,8 @@ The prebuilt files come entirely from the repository's public source and have a 
 
 For project-specific privacy checks, keep a UTF-8 blocklist outside the repository with one literal term per line. Run `python scripts/privacy_audit.py --root . --blocklist-file ../private-terms.local.txt`. Use `--extra-term` for an additional term in a single run.
 
+## Contributing back via PR
+
+If you encounter a schematic topology, page generator, 2D macro style, catalog part, gate rule, or EPLAN API capability that this skill does not yet support, build and verify it locally first, then open a sanitized Pull Request to `https://github.com/SuperWater925/eplan-engineering-skill` after passing `unittest` and `privacy_audit.py`. [Contributing](CONTRIBUTING.md)
+
 Distributed under the MIT license. [License](LICENSE)
