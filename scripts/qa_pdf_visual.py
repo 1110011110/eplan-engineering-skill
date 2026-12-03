@@ -196,7 +196,7 @@ def crosses_text(horizontal, position, start, end, box):
     return lower + pad < position < upper - pad and penetration >= min(.75 * (last-first), .65 * box.height)
 
 
-def title_and_label_collisions(text, paper, work_bottom, drawings, panel, *, title_only=False):
+def title_and_label_collisions(text, paper, work_bottom, drawings, panel, *, title_only=False, title_regions=None):
     """Audit the reserved footer separately, and physical outlines against body labels."""
     paths = [axis_edges(path) for path in drawings]
     # Some custom sheets put the title grid inside the drawing frame, with a
@@ -223,6 +223,8 @@ def title_and_label_collisions(text, paper, work_bottom, drawings, panel, *, tit
                 x0 = min((start for start, _ in border), default=left[0])
                 x1 = max((end for _, end in border), default=right[0])
                 embedded.append((x0, top, x1, max(left[2], right[2])))
+    if title_regions is not None:
+        title_regions.extend(sorted(set(embedded)))
     footer, body = [], []
     for label, box in text:
         y = (box.y0 + box.y1) / 2
@@ -285,6 +287,143 @@ def title_and_label_collisions(text, paper, work_bottom, drawings, panel, *, tit
                                    if is_footer else "Move the source label clear of the rail or rectangle edge."),
                     })
     return hints
+
+
+def redline_box(pdf, bounds, paper):
+    # A defect can lie beyond the page, or be a zero-width stroke. Keep its
+    # visible marker on the closest edge without changing its reported bounds.
+    box = pdf.Rect([coordinate * POINTS_PER_MM for coordinate in bounds])
+    return pdf.Rect(max(paper.x0, min(box.x0 - 1, paper.x1 - 2)),
+                    max(paper.y0, min(box.y0 - 1, paper.y1 - 2)),
+                    min(paper.x1, max(box.x1 + 1, paper.x0 + 2)),
+                    min(paper.y1, max(box.y1 + 1, paper.y0 + 2)))
+
+
+def redline_groups(entries, paper):
+    groups = []
+    layout = []
+    gap = 8 * POINTS_PER_MM
+    for issue, box in entries:
+        if issue.get("scope") == "layout":
+            layout.append((issue, box))
+            continue
+        group = [(issue, box)]
+        near = box + (-gap, -gap, gap, gap)
+        for existing in groups[:]:
+            combined = box | existing[0]
+            # A long chain of warnings must not turn a close-up into another overview.
+            if (combined.width <= .55 * paper.width and combined.height <= .55 * paper.height
+                    and any(near.intersects(other) for _, other in existing[1])):
+                box = combined
+                group.extend(existing[1])
+                groups.remove(existing)
+        groups.append((box, group))
+    if layout:
+        box = layout[0][1]
+        for _, other in layout[1:]:
+            box = box | other
+        groups.append((box, layout))
+    for _, group in groups:
+        group.sort(key=lambda entry: entry[0]["id"])
+    return sorted(groups, key=lambda item: item[1][0][0]["id"])
+
+
+def redline_label(pdf, label, target, viewport, obstacles, scale):
+    font_size = 7.5 * scale
+    advance = pdf.get_text_length(label, fontname="hebo", fontsize=font_size)
+    if advance > viewport.width - 4 * scale:
+        font_size *= max(1, viewport.width - 4 * scale) / advance
+        advance = pdf.get_text_length(label, fontname="hebo", fontsize=font_size)
+    width, height = advance + 4 * scale, font_size * 1.4
+    gap = 2 * scale
+    best, best_overlap = None, math.inf
+    for row in range(4):  # Stack callouts when multiple defects share the same objects.
+        offset = row * (height + gap)
+        positions = ((target.x0, target.y0 - height - gap - offset), (target.x0, target.y1 + gap + offset),
+                     (target.x1 + gap, target.y0 + offset), (target.x0 - width - gap, target.y0 + offset),
+                     (target.x1 - width, target.y0 - height - gap - offset), (target.x1 - width, target.y1 + gap + offset))
+        for x, y in positions:
+            x = max(0, min(x, viewport.width - width))
+            y = max(0, min(y, viewport.height - height))
+            box = pdf.Rect(x, y, x + width, y + height)
+            overlap = sum(max(0, min(box.x1, other.x1) - max(box.x0, other.x0))
+                          * max(0, min(box.y1, other.y1) - max(box.y0, other.y0)) for other in obstacles)
+            if not overlap:
+                return box, font_size
+            if overlap < best_overlap:
+                best, best_overlap = box, overlap
+    return best, font_size
+
+
+def redline_image(pdf, page, clip, entries, path, scale):
+    from tempfile import NamedTemporaryFile
+
+    # Rasterize the original PDF directly at the requested scale, including its
+    # annotations. A separate pixel-aligned canvas keeps the PDF and other crops pristine.
+    rotation = page.rotation_matrix
+    background = page.get_pixmap(matrix=pdf.Matrix(scale, scale), clip=clip * rotation, alpha=False)
+    pixels = rotation * pdf.Matrix(scale, 0, 0, scale, -background.x, -background.y)
+    paper = page.rect * page.derotation_matrix
+    red = (0.89, 0.04, 0.08)
+    with pdf.open() as overlay:
+        canvas = overlay.new_page(width=background.width, height=background.height)
+        canvas.insert_image(canvas.rect, pixmap=background)
+        marks = canvas.new_shape()
+        targets = [box * pixels for _, box in entries]
+        # Page-wide layout bounds should not discourage every local label position.
+        obstacles = [target for (issue, _), target in zip(entries, targets) if issue.get("scope") != "layout"]
+        for (issue, _), target in zip(entries, targets):
+            for bounds in issue.get("objectBoundsMm", []):
+                obj = redline_box(pdf, bounds, paper) * pixels
+                marks.draw_rect(obj)
+                marks.finish(color=red, width=.5 * scale)
+            marks.draw_rect(target)
+            marks.finish(color=red, width=1.1 * scale)
+        for (issue, _), target in zip(entries, targets):
+            label = f"#{issue['id']} {issue['type']}"
+            box, size = redline_label(pdf, label, target, canvas.rect, obstacles, scale)
+            obstacles.append(box)
+            marks.draw_rect(box)
+            marks.finish(color=None, fill=(.69, .015, .035), width=0)
+            marks.insert_text((box.x0 + 2 * scale, box.y0 + size * 1.05), label,
+                              fontname="hebo", fontsize=size, color=(1, 1, 1))
+        marks.commit()
+        marked = canvas.get_pixmap(alpha=False)
+        marked.set_dpi(max(1, round(72 * scale)), max(1, round(72 * scale)))
+        with NamedTemporaryFile(dir=path.parent, suffix=".tmp", delete=False) as handle:
+            temporary = Path(handle.name)
+        try:
+            marked.save(temporary, output="png")
+            temporary.replace(path)
+        finally:
+            temporary.unlink(missing_ok=True)
+
+
+def render_redlines(pdf, page, issues, directory, scale):
+    prefix = f"page-{page.number + 1:03d}"
+    artifacts = {"pageImage": None, "issues": issues, "crops": []}
+    current = set()
+    if issues:
+        paper = page.rect * page.derotation_matrix
+        entries = [(issue, redline_box(pdf, issue["boundsMm"], paper)) for issue in issues]
+        name = f"{prefix}-redline.png"
+        redline_image(pdf, page, paper, entries, directory / name, 2)
+        artifacts["pageImage"] = name
+        current.add(name)
+        margin = 15 * POINTS_PER_MM
+        for index, (box, group) in enumerate(redline_groups(entries, paper), 1):
+            clip = (box + (-margin, -margin, margin, margin)) & paper
+            kind = re.sub("[^a-z0-9-]+", "-", group[0][0]["type"].lower()).strip("-") or "issue"
+            name = f"{prefix}-crop-{index:02d}-{kind}.png"
+            redline_image(pdf, page, clip, group, directory / name, scale)
+            current.add(name)
+            artifacts["crops"].append({"path": name, "issueIds": [issue["id"] for issue, _ in group],
+                                       "boundsMm": bounds_mm(clip), "scale": scale})
+    owned = re.compile(rf"{prefix}-(?:redline|crop-\d{{2,}}-[a-z0-9-]+)\.png")
+    for previous in directory.glob(f"{prefix}-*.png"):
+        if previous.name not in current and owned.fullmatch(previous.name) and previous.is_file():
+            previous.unlink()
+    return artifacts
 
 
 def jumps(pdf, page, page_xrefs, names):
@@ -379,6 +518,73 @@ def classify_page(text):
 
 def bounds_mm(rect):
     return [round(coordinate / POINTS_PER_MM, 3) for coordinate in rect]
+
+
+def layout_metrics(pdf, frame, content_bounds, conflict_count):
+    """Score the visible body envelope in unrotated, top-left-origin PDF coordinates."""
+    offsets = None
+    deductions = {}
+    warnings = []
+    hints = []
+    # Clip explicitly: PyMuPDF treats a single horizontal or vertical stroke as
+    # an empty rectangle, but its location and the suggested translation are real.
+    box = None
+    if content_bounds is not None:
+        body = pdf.Rect(content_bounds)
+        visible = pdf.Rect(max(frame.x0, body.x0), max(frame.y0, body.y0),
+                           min(frame.x1, body.x1), min(frame.y1, body.y1))
+        if visible.x0 <= visible.x1 and visible.y0 <= visible.y1:
+            box = visible
+    fill = round(box.get_area() / frame.get_area(), 6) if box is not None else 0.0
+    grade = "sparse" if fill < .12 else "cramped" if fill > .88 else "balanced"
+    if grade != "balanced":
+        warnings.append(grade)
+
+    if box is None:
+        deductions["noVisibleContent"] = {"points": 100, "reason": "No body content inside the inner frame."}
+        hints.append("Place the intended circuit inside the inner frame before centering it.")
+    else:
+        margins = (box.x0 - frame.x0, box.y0 - frame.y0, frame.x1 - box.x1, frame.y1 - box.y1)
+        left, top, right, bottom = margins
+        dx, dy = (left - right) / 2, (top - bottom) / 2
+        offsets = [round(value / POINTS_PER_MM, 3) for value in (dx, dy)]
+        # Each axis costs up to 20 points at a half-frame displacement.
+        nx, ny = abs(dx) / (frame.width / 2), abs(dy) / (frame.height / 2)
+        deductions["centerOffset"] = {
+            "points": round(20 * (nx + ny)), "reason": "20 points per half-frame displacement on each axis."}
+        if max(nx, ny) >= .30:
+            warnings.append("off-center")
+        directions = []
+        for offset, negative, positive in ((offsets[0], "left", "right"), (offsets[1], "up", "down")):
+            if abs(offset) >= 1:
+                directions.append(f"{negative if offset > 0 else positive} ~{abs(offset):.0f} mm")
+        if directions:
+            hints.append(f"Content center offset is ({offsets[0]:+.1f} mm, {offsets[1]:+.1f} mm) "
+                         f"in PDF coordinates (+X right, +Y down). Shift layout {' and '.join(directions)}.")
+        deductions["edgeClearance"] = {
+            "points": round(sum(max(0, 3 - margin / POINTS_PER_MM) for margin in margins)),
+            "reason": "1 point per missing millimetre of 3 mm clearance on each of the four edges."}
+        fill_points = 0
+        if grade == "sparse":
+            fill_points = 36 * (.12 - fill) / .12
+            hints.append(f"Content fills only {fill:.1%} of the inner frame (sparse). "
+                         "Consolidate related circuits or widen column pitch.")
+        elif grade == "cramped":
+            fill_points = 24 * (fill - .88) / .12
+            hints.append(f"Content fills {fill:.1%} of the inner frame (cramped). "
+                         "Reduce the content footprint or split the circuit across pages.")
+        deductions["fill"] = {
+            "points": round(fill_points),
+            "reason": "Zero points from 12% to 88% fill, rising to 36 at zero fill or 24 at full fill."}
+        deductions["conflicts"] = {
+            "points": min(24, 6 * conflict_count),
+            "reason": f"Conflict count {conflict_count}, 6 points each up to 24."}
+
+    return {
+        "contentFillRatio": fill, "contentFillGrade": grade, "contentCenterOffsetMm": offsets,
+        "balanceScore": max(0, 100 - sum(item["points"] for item in deductions.values())),
+        "balanceDeductions": deductions, "layoutAdjustmentHints": hints, "layoutWarnings": warnings,
+    }
 
 
 def frame_outline(path, frame, tolerance):
@@ -557,8 +763,63 @@ def occupied_content_ratio(content, area):
     return len(occupied) / (columns * rows)
 
 
+def body_envelope(pdf, boxes, area, title_regions):
+    """Union visible main-content bounds, keeping zero-height wires and zero-width rails."""
+    extent = None
+    for box in boxes:
+        if any(left <= box.x0 and box.x1 <= right and top <= box.y0 and box.y1 <= bottom
+               for left, top, right, bottom in title_regions):
+            continue
+        x0, y0 = max(box.x0, area.x0), max(box.y0, area.y0)
+        x1, y1 = min(box.x1, area.x1), min(box.y1, area.y1)
+        if x0 > x1 or y0 > y1:
+            continue
+        if extent is None:
+            extent = pdf.Rect(x0, y0, x1, y1)
+        else:
+            extent = pdf.Rect(min(extent.x0, x0), min(extent.y0, y0),
+                              max(extent.x1, x1), max(extent.y1, y1))
+    return extent
+
+
+def redline_findings(hints, layout_warnings, located, focus_mm):
+    """Reuse the gate's measured objects. Coordinates here are unrotated PDF millimetres."""
+    records = []
+    def add(kind, boxes, *, scope="local", **details):
+        bounds = [min(b[0] for b in boxes), min(b[1] for b in boxes),
+                  max(b[2] for b in boxes), max(b[3] for b in boxes)]
+        records.append({"id": len(records) + 1, "type": kind, "boundsMm": bounds,
+                        "objectBoundsMm": boxes, "scope": scope, **details})
+
+    generic = {"emptyPage": "empty", "nearEmptyPage": "near-empty", "hollowSchematicPages": "hollow",
+               "offCenter": "off-center"}
+    for hint in hints:
+        code = hint["code"]
+        if code in {"textOverlap", "titleBlockTextOverlap"}:
+            add("overlap" if code == "textOverlap" else "title-overlap", hint["textBoundsMm"], code=code)
+        elif code in {"outlineThroughLabel", "titleBlockCellOverflow"}:
+            box = hint["bboxMm"]
+            boxes = [box]
+            if line := hint.get("lineBoundsMm"):
+                # Mark only the part of a long rail/divider beside the label. The
+                # rest remains visible as context without forcing a page-wide crop.
+                boxes.append([max(line[0], box[0] - 2), max(line[1], box[1] - 2),
+                              min(line[2], box[2] + 2), min(line[3], box[3] + 2)])
+            add("rail-text" if code == "outlineThroughLabel" else "title-clip", boxes, code=code)
+        elif code == "outOfFrame":
+            add("frame-clip", [hint["bboxMm"]], code=code, sides=list(hint["overflowMm"]))
+        elif code in generic:
+            add(generic[code], [focus_mm], scope="layout", code=code)
+    for kind, box in located:
+        add(kind, [box])
+    for kind in layout_warnings:
+        if not any(record["type"] == kind for record in records):
+            add(kind, [focus_mm], scope="layout")
+    return records
+
+
 def page_metrics(pdf, page, thresholds, frame_spec, page_xrefs, names, *, dense, page_kind, allow_empty,
-                 native_schematic=False):
+                 native_schematic=False, redline_dir=None, redline_scale=3.0):
     panel = page_kind == "panel"
     drawings = page.get_drawings()
     paper = page.rect * page.derotation_matrix
@@ -580,8 +841,10 @@ def page_metrics(pdf, page, thresholds, frame_spec, page_xrefs, names, *, dense,
     inspected = []
     clipped = []
     work_bottom = min(area.y1, plot_frame.y1)
-    hints = title_and_label_collisions(text, paper, work_bottom, drawings, panel)
+    title_regions = []
+    hints = title_and_label_collisions(text, paper, work_bottom, drawings, panel, title_regions=title_regions)
     collision_codes = sorted({hint["code"] for hint in hints})
+    located = []
     for index, (label, rect) in enumerate(text):
         if index in grid_labels:
             continue
@@ -592,6 +855,8 @@ def page_metrics(pdf, page, thresholds, frame_spec, page_xrefs, names, *, dense,
         if rect.x0 < area.x0 - tolerance and (rect.x1 > area.x0 + tolerance
                                                or rect.x0 < paper.x0 - tolerance):
             clipped.append(label)
+            if redline_dir and not (hint and "left" in hint.get("overflowMm", {})):
+                located.append(("left-clip", bounds_mm(rect)))
         if rect.x1 > area.x0 + tolerance and rect.x0 < area.x1 - tolerance:
             inspected.append((label, rect))
 
@@ -620,6 +885,8 @@ def page_metrics(pdf, page, thresholds, frame_spec, page_xrefs, names, *, dense,
                 width = path.get("width") or 0
                 strokes += width > thresholds["maximumPanelStrokePt"]
                 standard_strokes += width > .8
+                if redline_dir and width > thresholds["maximumPanelStrokePt"]:
+                    located.append(("thick-stroke", bounds_mm(bbox)))
     bounds = None
     margins = center = None
     for box in content:
@@ -703,6 +970,34 @@ def page_metrics(pdf, page, thresholds, frame_spec, page_xrefs, names, *, dense,
     out_of_frame = [hint for hint in hints if hint["code"] == "outOfFrame"]
     if any(hint["severity"] == "error" for hint in out_of_frame):
         issues.append("outOfFramePlacements")
+    # Reserve detected header/footer bands even when the configured inner frame
+    # is larger. Keep the denominator equal to the measured/configured inner frame.
+    body_area = area & plot_frame
+    body_boxes = [box for _, box in inspected if not any(
+        top <= (box.y0 + box.y1) / 2 <= bottom and box.x0 < right and box.x1 > left
+        for left, top, right, bottom in title_regions)]
+    body_boxes.extend(content[len(inspected):])
+    body_boxes.extend(pdf.Rect(image["bbox"]) for image in page.get_image_info())
+    body = body_envelope(pdf, body_boxes, body_area, title_regions)
+    conflicts = sum(h["code"] in {"textOverlap", "titleBlockTextOverlap", "titleBlockCellOverflow",
+                                  "outlineThroughLabel", "outOfFrame"} for h in hints)
+    layout = layout_metrics(pdf, frame, body, conflicts)
+    layout["layoutFrameBoundsMm"] = bounds_mm(frame)
+    layout["layoutContentBoundsMm"] = bounds_mm(body) if body is not None else None
+    if redline_dir:
+        for phrase in dict.fromkeys(draft):
+            for box in page.search_for(phrase):
+                located.append(("draft-text", bounds_mm(box)))
+        if "margin" in issues:
+            required = thresholds["minimumMarginMm"]["dense" if dense else "normal"]
+            for side, clearance in margins.items():
+                if clearance < required:
+                    axis = ("left", "top", "right", "bottom").index(side)
+                    nearest = (min if axis < 2 else max)(content, key=lambda box: box[axis])
+                    located.append((f"margin-{side}", bounds_mm(nearest)))
+        findings = redline_findings(hints, layout["layoutWarnings"], located,
+                                    layout["layoutContentBoundsMm"] or bounds_mm(body_area))
+        layout["redlineArtifacts"] = render_redlines(pdf, page, findings, redline_dir, redline_scale)
     return {
         "page": page.number + 1, "frameSource": frame_source, "contentAreaPt": list(area),
         "leftClip": len(clipped), "leftClipTexts": clipped, "overlaps": len(collision),
@@ -714,12 +1009,12 @@ def page_metrics(pdf, page, thresholds, frame_spec, page_xrefs, names, *, dense,
         "widgetGoTo": widget, "linkGoTo": link, "invalidGoTo": invalid_links,
         "pageKind": page_kind, "issues": issues, "contentCoverageRatio": ratio,
         "outOfFrameItems": len(out_of_frame), "outOfFrameItemDetails": out_of_frame,
-        "_repairHints": hints,
+        "_repairHints": hints, **layout,
     }
 
 
 def scan_pages(pdf, document, config, frame_spec, selected, dense, panels, references, native_schematics,
-               allow_empty, render_dir):
+               allow_empty, render_dir, redline_dir=None, redline_scale=3.0):
     page_xrefs = {document.page_xref(index): index for index in range(len(document))}
     names = document.resolve_names()
     rows = []
@@ -732,7 +1027,8 @@ def scan_pages(pdf, document, config, frame_spec, selected, dense, panels, refer
         elif panels is not None and number in panels:
             kind = "panel"
         rows.append(page_metrics(pdf, page, config, frame_spec, page_xrefs, names,
-                                dense=number in dense, page_kind=kind, allow_empty=allow_empty, native_schematic=native))
+                                 dense=number in dense, page_kind=kind, allow_empty=allow_empty, native_schematic=native,
+                                 redline_dir=redline_dir, redline_scale=redline_scale))
         if render_dir:
             page.get_pixmap(dpi=180).save(render_dir / f"page-{number:04d}.png")
     return rows
@@ -756,7 +1052,7 @@ def worker_count(value):
 
 def evaluate(pdf, document, policy, pages=None, dense=None, panels=None, *, jump_check=True, render_dir=None,
              workers=1, source=None, jump_pages=None, allow_empty=False, reference_pages=None, native_schematics=None,
-             all_title_blocks=False):
+             all_title_blocks=False, redline_dir=None, redline_scale=3.0):
     count = len(document)
     selected = set(range(1, count+1)) if pages is None else pages
     references = reference_pages or set()
@@ -776,20 +1072,25 @@ def evaluate(pdf, document, policy, pages=None, dense=None, panels=None, *, jump
     ordered = sorted(selected)
     if render_dir:
         render_dir.mkdir(parents=True, exist_ok=True)
+    if not math.isfinite(redline_scale) or redline_scale <= 0:
+        raise ValueError("--redline-scale must be a finite positive number")
+    if redline_dir:
+        redline_dir = Path(redline_dir)
+        redline_dir.mkdir(parents=True, exist_ok=True)
     automatic = min(8, os.cpu_count() or 1)
     # Keep shards large on big documents and use at most two workers for short documents.
     automatic = min(automatic, max(2, math.ceil(len(ordered) / 4)))
     maximum = min(len(ordered), workers if workers is not None else automatic)
     if source is None or maximum <= 1:
         rows = scan_pages(pdf, document, config, frame_spec, ordered, dense or set(), panels, references,
-                          native_schematics, allow_empty, render_dir)
+                          native_schematics, allow_empty, render_dir, redline_dir, redline_scale)
     else:
         # PyMuPDF documents are process-local and pages are read in contiguous shards.
         jobs = []
         for index in range(maximum):
             start, end = index * len(ordered) // maximum, (index + 1) * len(ordered) // maximum
             jobs.append((source, config, frame_spec, ordered[start:end], dense or set(), panels, references,
-                         native_schematics, allow_empty, render_dir))
+                         native_schematics, allow_empty, render_dir, redline_dir, redline_scale))
         with ProcessPoolExecutor(max_workers=min(maximum, 61) if os.name == "nt" else maximum) as pool:
             rows = [row for shard in pool.map(scan_from_file, jobs) for row in shard]
     scheme = config.get("jumpMode", "widget")
@@ -819,6 +1120,7 @@ def evaluate(pdf, document, policy, pages=None, dense=None, panels=None, *, jump
                 "action": "Regenerate this page's native cross-references, export interactive PDF with SimplifiedJump enabled, and test the destination.",
             })
     additional = sorted(set(range(1, count + 1)) - selected) if all_title_blocks else []
+    title_artifacts = []
     for number in additional:
         page = document[number - 1]
         paper = page.rect * page.derotation_matrix
@@ -829,6 +1131,10 @@ def evaluate(pdf, document, policy, pages=None, dense=None, panels=None, *, jump
         findings = title_and_label_collisions(text, paper, frame.y1, drawings, False, title_only=True)
         failures.update({hint["code"] for hint in findings})
         repair_hints.extend({"page": number, **hint} for hint in findings)
+        if redline_dir:
+            entries = redline_findings(findings, [], [], bounds_mm(frame))
+            artifacts = render_redlines(pdf, page, entries, redline_dir, redline_scale)
+            title_artifacts.append({"page": number, "redlineArtifacts": artifacts})
     return {
         "passed": not failures and coverage_passed, "pageCount": count, "pagesChecked": len(rows),
         "titleBlockPagesChecked": len(rows) + len(additional), "titleBlockOnlyPages": additional,
@@ -840,6 +1146,7 @@ def evaluate(pdf, document, policy, pages=None, dense=None, panels=None, *, jump
         "hollowSchematicPages": [hint for hint in repair_hints if hint["code"] == "hollowSchematicPages"],
         "outOfFrameItems": sum(row["outOfFrameItems"] for row in rows),
         "outOfFrameItemDetails": [hint for hint in repair_hints if hint["code"] == "outOfFrame"],
+        **({"titleBlockOnlyRedlines": title_artifacts} if redline_dir and additional else {}),
         "repairHintCoordinates": {"unit": "mm", "origin": "unrotated-pdf-top-left", "boundsOrder": ["x0", "y0", "x1", "y1"]},
     }
 
@@ -884,6 +1191,10 @@ def main(argv=None):
     parser.add_argument("--dense-pages", type=pages_argument)
     parser.add_argument("--panel-pages", type=pages_argument)
     parser.add_argument("--render-dir", type=Path)
+    parser.add_argument("--redline-dir", type=Path, help="Write annotated pages and clustered detail PNGs for visual findings. "
+                        "Artifact paths in JSON are relative to this directory.")
+    parser.add_argument("--redline-scale", type=float, default=3.0, metavar="FACTOR",
+                        help="Detail crop pixels per PDF point (default: 3.0, or 216 dpi)")
     parser.add_argument("--workers", type=worker_count, default=None, metavar="auto|N")
     parser.add_argument("--no-jump-check", action="store_true")
     parser.add_argument("--jump-pages", type=pages_argument, help="One-based design pages expected to have cross-page jumps")
@@ -921,7 +1232,8 @@ def main(argv=None):
                               args.dense_pages, panels, jump_check=not args.no_jump_check,
                               render_dir=args.render_dir, workers=args.workers, source=source,
                               jump_pages=args.jump_pages, allow_empty=args.allow_empty_pages, reference_pages=args.reference_pages,
-                              native_schematics=native_schematics, all_title_blocks=args.native_audit is not None)
+                              native_schematics=native_schematics, all_title_blocks=args.native_audit is not None,
+                              redline_dir=args.redline_dir, redline_scale=args.redline_scale)
         after = source.stat()
         if (before.st_size, before.st_mtime_ns) != (after.st_size, after.st_mtime_ns):
             raise ValueError("Source PDF changed during inspection. Use a stable copy.")
