@@ -11,6 +11,8 @@
 
 ## 声明式生成与 EplanSchematicDsl
 
+无旧工程时，用 `create-seed --from-eplan-base` 或可用的 `.zw9` 基础模板创建隔离工程，传 `--frame templates/frames/STANDARD_IEC_A4_LANDSCAPE.fn1 --apply-frame`、`--forms templates/forms/STANDARD_PANEL_4COL.f18`，按需传 `--author` 和 `--company`。空部件库环境中先向该工程运行 `sync-articles`，将公版器件的毫米尺寸、类型号、订货号和详细 `RT=6` `.ema` 写入 `project.Articles`。`generate-pages` 也会自动补齐已有公版记录中的缺项。用 `verify-panel-form` 核对 `/800` 的四列形式，并在原生回读和 PDF 核对第 4 列“类型号”的实际值。[基础模板冷启动](04-native-workflow-and-qa.md)
+
 对标准页先用 `compile_intake_to_spec.py --layout-mode auto` 生成审定规格，再运行 `generate-pages`。复杂非标电路用 `EplanSchematicDsl` 编写 C# 项目构建器。先核对目标构建的帮助和 `examples/r05-builder-example.cs`，再按 `EplanApiLauncher.exe run-builder` 的参数合同传入隔离授权工程副本和构建器。若已安装的启动器仍来自早期版本，先从含该命令源码的版本运行 `setup.ps1 -Rebuild`，再确认帮助输出。与 `templates/project-spec.r05-reference.json` 同步核对页身份、输入、原生符号变体、实测针脚和回路端点。复现顺序和多页验收基准见 `examples/r05-reference/README.md`。
 
 ~~~powershell
@@ -99,6 +101,16 @@ python scripts/normalize_2d_macro.py --check device.ema
 ~~~
 
 在规格中提供机身外轮廓、端口坐标和方向、已知安装孔、导轨、铭牌等特征。只录入已验证的几何。重开宏并回读 1:1 毫米包围盒与 RT=6 变体，再于原生安装板复核放置锚点、比例、线宽及清单绑定。DXF 可用于 `/1` 机械底图和 `/805` 柜门机械几何。电路和网络页保留原生连接、设备与跨页引用。
+
+### 交换机原理图面板宏
+
+缺少 Data Portal 交换机原理图宏时，用隔离的种子和已核实的毫米尺寸、端口及编号在本机生成 `RT=1` 工业 2D 交换机面板宏。
+
+~~~powershell
+EplanApiLauncher.exe create-2d-macro seed.elk switch-spec.json switch-schematic.ema switch-report.json --representation schematic --category switch
+~~~
+
+从 `switch-report.json` 取输出的 `switchPortAnchors`，直接填入 `AutoNetwork` 页规格。将生成的 `.ema` 用于该页的交换机图形，生成后回读端口位置与实际连接。`/800` 安装板使用同器件相应的详细 `RT=6` 宏。
 
 ### 2.1 24V 开关电源分配页（一页一电源、从上往下、正负极零交叉）
 

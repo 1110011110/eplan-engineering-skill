@@ -24,9 +24,9 @@ POWERSHELL = shutil.which("pwsh") or shutil.which("powershell")
 
 class SkillContractTests(unittest.TestCase):
     def test_protected_sections_match_baseline_verbatim(self):
-        text = (ROOT / "SKILL.md").read_text(encoding="utf-8")
-        sections = {"## " + section.splitlines()[0]: "## " + section
-                    for section in text.split("\n## ")[1:]}
+        contents = (ROOT / "SKILL.md").read_bytes()
+        sections = {b"## " + section.splitlines()[0]: b"## " + section
+                    for section in contents.split(b"\n## ")[1:]}
         # Freeze the complete protected sections from the reviewed baseline.
         hashes = {
             "## 默认制图规则告知协议": "d1a71370b53ef2a337c0f369fece20cd2b25818ccef96c79df9d2b73c40ec49d",
@@ -34,7 +34,7 @@ class SkillContractTests(unittest.TestCase):
         }
         for heading, expected in hashes.items():
             with self.subTest(heading=heading):
-                self.assertEqual(sha256(sections[heading].encode("utf-8")).hexdigest(), expected)
+                self.assertEqual(sha256(sections[heading.encode("utf-8")]).hexdigest(), expected)
 
     def test_cross_model_redraw_and_release_requirements(self):
         text = (ROOT / "SKILL.md").read_text(encoding="utf-8")
@@ -49,6 +49,10 @@ class SkillContractTests(unittest.TestCase):
             "遇到不支持能力时回馈共建（提交 PR）", "https://github.com/SuperWater925/eplan-engineering-skill",
             "CONTRIBUTING.md",
             "选项 1｜先核对 R01 再出图", "选项 2｜先出设计审图版图纸再核对",
+            "--from-eplan-base", "STANDARD_IEC_A4_LANDSCAPE.fn1", "STANDARD_PANEL_4COL.f18",
+            "sync-articles", "project.Articles", "--representation schematic", "switchPortAnchors",
+            "AddMotor3Phase", "AddSolenoidValve", "AddCoil", "AddContactNO", "AddContactNC",
+            "AddPushButton", "AddEmergencyStop", "AddPilotLamp", "AddSensor3Wire", "AddDeviceBox",
         ):
             with self.subTest(phrase=phrase):
                 self.assertIn(phrase, text)
@@ -182,6 +186,7 @@ class InstallerTests(unittest.TestCase):
                 "runtime/prebuilt/eplan2027/EplanApiLauncher.exe": "fixture",
                 "scripts/utility.py": "",
                 "templates/frames/STANDARD_IEC_A4_LANDSCAPE.fn1": "public frame fixture",
+                "templates/forms/STANDARD_PANEL_4COL.f18": "public panel report form fixture",
             }
             private_files = {
                 ".git": "private metadata",
@@ -191,6 +196,8 @@ class InstallerTests(unittest.TestCase):
                 "runtime/prebuilt/eplan2027/other.exe": "unapproved binary",
                 "templates/customer.ema": "private project asset",
                 "templates/customer.fn1": "private plot frame",
+                "templates/forms/customer.f18": "private report form",
+                "templates/STANDARD_PANEL_4COL.f18": "lookalike outside the public form directory",
                 "templates/STANDARD_IEC_A4_LANDSCAPE.fn1": "lookalike outside the public frame directory",
             }
             for name, content in {**release_files, **private_files}.items():
@@ -200,7 +207,8 @@ class InstallerTests(unittest.TestCase):
             script = source / "install-skill.ps1"
             shutil.copyfile(ROOT / script.name, script)
 
-            installed = self.run_installer("-Clients", "codex", "-TargetDir", target, script=script)
+            env = {**os.environ, "LOCALAPPDATA": str(root / "local-app-data")}
+            installed = self.run_installer("-Clients", "codex", "-TargetDir", target, script=script, env=env)
             entry, = installed["installations"]
             self.assertEqual(entry["action"], "install", entry)
             for name in release_files:
@@ -210,13 +218,56 @@ class InstallerTests(unittest.TestCase):
 
             local = target / CONFIG
             local.write_text('{"fromDestination":true}', encoding="utf-8")
-            skipped = self.run_installer("-TargetDir", target, script=script)
+            skipped = self.run_installer("-TargetDir", target, script=script, env=env)
             self.assertEqual(skipped["installations"][0]["action"], "skip-existing")
-            upgraded = self.run_installer("-TargetDir", str(target) + os.sep, "-Force", script=script)
+            upgraded = self.run_installer("-TargetDir", str(target) + os.sep, "-Force", script=script, env=env)
             entry, = upgraded["installations"]
             self.assertEqual(entry["configStatus"], "preserved", entry)
             self.assertEqual(local.read_text(encoding="utf-8"), '{"fromDestination":true}')
-            self.assertTrue((Path(entry["backupPath"]) / "SKILL.md").is_file())
+            backup = Path(entry["backupPath"])
+            self.assertTrue((backup / "SKILL.md").is_file())
+            self.assertEqual(backup.parent.parent, root / "local-app-data/eplan-engineering-skill/backups")
+
+    def test_force_upgrade_isolates_backups_prunes_history_and_cleans_legacy(self):
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            skills = root / "skills"
+            target, backup_root = skills / SKILL_NAME, root / "backups"
+            old_skill = "name: eplan-engineering\n\nOld installation"
+            target.mkdir(parents=True)
+            (target / "SKILL.md").write_text(old_skill, encoding="utf-8")
+            legacy = skills / ("eplan-engineering-install-" + "1" * 32)
+            (legacy / "previous").mkdir(parents=True)
+            (legacy / "previous/SKILL.md").write_text(old_skill, encoding="utf-8")
+            old_backup = backup_root / ("codex-20000101T0000000000000Z-" + "2" * 32)
+            other_client = backup_root / ("claude-20000101T0000000000000Z-" + "3" * 32)
+            for backup in (old_backup, other_client):
+                (backup / "previous").mkdir(parents=True)
+                (backup / "previous/SKILL.md").write_text(old_skill, encoding="utf-8")
+
+            options = ("-Clients", "codex", "-TargetDir", target, "-BackupRoot", backup_root, "-Force")
+            first, = self.run_installer(*options)["installations"]
+            self.assertEqual(first["action"], "replace")
+            self.assertEqual(first["cleanedLegacyBackups"], [str(legacy)])
+            self.assertEqual(set(skills.iterdir()), {target})
+            first_backup = Path(first["backupPath"])
+            self.assertEqual((first_backup / "SKILL.md").read_text(encoding="utf-8"), old_skill)
+            self.assertTrue(old_backup.is_dir())
+
+            second, = self.run_installer(*options)["installations"]
+            second_backup = Path(second["backupPath"])
+            self.assertEqual(second["action"], "replace")
+            self.assertEqual(second["cleanedLegacyBackups"], [])
+            self.assertEqual(set(skills.iterdir()), {target})
+            self.assertEqual(set(skills.rglob("SKILL.md")), {target / "SKILL.md"})
+            self.assertNotEqual(first_backup, second_backup)
+            for backup in (first_backup, second_backup):
+                self.assertEqual(backup.parent.parent, backup_root)
+                self.assertEqual(backup.name, "previous")
+                self.assertRegex(backup.parent.name, r"^codex-\d{8}T\d{13}Z-[a-f0-9]{32}$")
+                self.assertTrue((backup / "SKILL.md").is_file())
+            self.assertEqual((second_backup / "SKILL.md").read_bytes(), (ROOT / "SKILL.md").read_bytes())
+            self.assertEqual(set(backup_root.iterdir()), {first_backup.parent, second_backup.parent, other_client})
 
     def test_run_setup_generates_config_and_prepares_runtime_when_detected(self):
         with TemporaryDirectory() as temporary:
@@ -251,7 +302,8 @@ class InstallerTests(unittest.TestCase):
                 with self.subTest(status=status):
                     target = root / status / SKILL_NAME
                     env["EPLAN_INSTALLER_TEST_MATCH"] = match
-                    receipt = self.run_installer("-TargetDir", target, "-RunSetup", script=script, env=env)
+                    receipt = self.run_installer("-TargetDir", target, "-BackupRoot", root / "backups",
+                                                 "-RunSetup", script=script, env=env)
                     entry, = receipt["installations"]
                     self.assertEqual(entry["configStatus"], "generated", entry)
                     self.assertEqual(entry["setupStatus"], status, entry)

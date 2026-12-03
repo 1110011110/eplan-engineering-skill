@@ -64,6 +64,7 @@ description: "规划和验收 EPLAN 电气工程。适用于工业自动化 A4 �
 3. 禁止创建零连线悬空端子页或只摆 2–3 个器件的空壳 `/800` 安装板。按实际箱柜对账应装器件、端子排与原生放置，默认每柜覆盖率至少 90%。
 4. 除用户明确只要求一页样页，代表页通过后必须生成 100% 规划页和源图映射页。禁止把预览当成最终交付。
 5. 交付前须有 EPLAN 原厂检查的 Error 归零证据、各柜安装板器件覆盖率对账、逐页高清 PNG 视觉自检或高密几何门禁的修复闭环。留存最终版本的独立回读和复验报告。
+6. 原理图中的电机、电磁阀、接触器与继电器线圈及触点、按钮与急停、指示灯和传感器优先用 `EplanSchematicDsl` 的标准 IEC 符号封装 `AddMotor3Phase`、`AddSolenoidValve`、`AddCoil`、`AddContactNO`、`AddContactNC`、`AddPushButton`、`AddEmergencyStop`、`AddPilotLamp` 和 `AddSensor3Wire`。按实际功能与接点变体回读，严禁用 `AddDeviceBox` 空白蓝方框批量替代这些标准器件。
 
 R05 级多页标杆包由 `templates/project-spec.r05-reference.json`、`examples/r05-builder-example.cs` 与 `examples/r05-reference/README.md` 组成，分别查看规格、构建器和复现顺序。对照标杆检查图面密度、跨页跳转、功能覆盖和安装板细节。
 
@@ -85,11 +86,20 @@ R05 级多页标杆包由 `templates/project-spec.r05-reference.json`、`example
 3. 在仓库根目录运行 `python -B -m unittest discover -s tests` 与 `python -B scripts/privacy_audit.py --root .`，确认全部通过且 0 隐私告警、0 断链。
 4. 按 [贡献指南](CONTRIBUTING.md) 说明输入场景、验证的 EPLAN / Python 版本及改动前后对比后发起 PR；若当前环境未登录 GitHub 或尚未获用户确认，仅整理好干净分支/补丁与变更说明交由用户决定，不擅自推送。
 
+## 新电脑零依赖冷启动
+
+运行 `install-skill.ps1 -Clients all -RunSetup` 后，以匹配的 EPLAN Electric P8 安装、许可证和本机 Python 为起点。流程可在没有旧工程、企业母版、预装部件库或 Data Portal 宏的电脑执行。
+
+1. 在独立工作目录用 `create-seed --from-eplan-base` 新建隔离工程，或用可用的 `.zw9` 基础模板建种子。加 `--frame templates/frames/STANDARD_IEC_A4_LANDSCAPE.fn1 --apply-frame` 与 `--forms templates/forms/STANDARD_PANEL_4COL.f18`，按需传 `--author` 和 `--company`。图框随工程保存，保留 0–9 / A–F 坐标格与动态标题栏。
+2. 用 `sync-articles` 将公版目录中匹配器件的毫米尺寸、类型号、订货号与详细 `RT=6` `.ema` 写入隔离工程的 `project.Articles`。`generate-pages` 也会自动补齐已有公版记录中的缺项。回读 `/800` 四列嵌入式清单，逐行核对第 4 列“类型号”。
+3. 缺 Data Portal 交换机宏时，用 `create-2d-macro --representation schematic --category switch` 按毫米尺寸与端口布局离线生成 `RT=1` 原理图工业 2D 交换机面板宏，将报告直接给出的 `switchPortAnchors` 填入 `AutoNetwork` 页规格。
+4. 按审定的工程规格运行 `generate-pages`，从代表页扩展到全部规划页，完成原生回读、`/800` 清单核对与发布门禁。[原生工程工作流](references/04-native-workflow-and-qa.md)
+
 ## 运行脚本与项目配置
 
-有企业母版的电脑优先使用私有配置中的 `.fn1` 与 `.zw9`。新电脑可直接将[随附 IEC A4 横向图框](templates/frames/STANDARD_IEC_A4_LANDSCAPE.fn1)交给 `create-seed --frame … --apply-frame`。原生导入保留 0–9 / A–F 坐标格与动态标题栏，图框随项目保存。
+有企业母版的电脑优先使用私有配置中的 `.fn1` 与 `.zw9`。
 
-新 Windows 电脑从技能发布目录运行 [安装脚本](install-skill.ps1)。先预览，再安装并探测本机 EPLAN 2025/2026/2027。可选安装 Codex、Claude Code 或 Gemini / Antigravity。默认配置使用开源 R05 制图规则，企业母版、图框和部件库通过 [本机配置初始化](scripts/init_local_config.py) 显式指定。
+新 Windows 电脑从技能发布目录运行 [安装脚本](install-skill.ps1)。先预览，再安装并探测本机 EPLAN 2025/2026/2027。可选安装 Codex、Claude Code 或 Gemini / Antigravity。默认配置使用开源 R05 制图规则，企业母版、图框和部件库通过 [本机配置初始化](scripts/init_local_config.py) 显式指定。用 `-Force` 更新时，旧版本默认保存在 `%LOCALAPPDATA%\eplan-engineering-skill\backups\`（缺少 `LOCALAPPDATA` 时用系统临时目录），也可用 `-BackupRoot` 指定技能扫描范围外的路径。每客户端保留最近两份，升级会清理目标扫描根中的旧格式备份，避免客户端重复发现 `SKILL.md`。
 
 ~~~powershell
 .\install-skill.ps1 -Clients all -DryRun

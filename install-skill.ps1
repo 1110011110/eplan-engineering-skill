@@ -4,7 +4,8 @@ param(
     [string]$TargetDir,
     [switch]$RunSetup,
     [switch]$DryRun,
-    [switch]$Force
+    [switch]$Force,
+    [string]$BackupRoot
 )
 
 $ErrorActionPreference = 'Stop'
@@ -47,6 +48,39 @@ function Assert-PlainTarget([string]$Path) {
     }
 }
 
+function Test-InSkillScan([string]$Path) {
+    foreach ($scanRoot in $scanRoots) {
+        if (Test-SameOrChild $Path $scanRoot) { return $true }
+    }
+    return $false
+}
+
+function Remove-InstallerDirectory([string]$Path, [string]$Parent) {
+    if (-not (Test-Path -LiteralPath $Path -PathType Container)) { return }
+    $resolved = (Resolve-Path -LiteralPath $Path).ProviderPath
+    if ($resolved -ne $Path -or [IO.Path]::GetDirectoryName($resolved) -ne $Parent) {
+        throw "Refusing to remove a directory outside its expected parent: $Path"
+    }
+    Assert-PlainTarget $resolved
+    foreach ($target in $targets) {
+        if (Test-SameOrChild $target.target $resolved) {
+            throw "Refusing to remove a directory containing a skill target: $Path"
+        }
+    }
+    [IO.Directory]::Delete($resolved, $true)
+}
+
+function Get-InstallAction([string]$Destination) {
+    Assert-PlainTarget $Destination
+    if (-not (Test-Path -LiteralPath $Destination -PathType Container)) { return 'install' }
+    if (-not $Force) { return 'skip-existing' }
+    if (-not (Test-InstalledSkill $Destination) -and
+        (Get-ChildItem -LiteralPath $Destination -Force | Select-Object -First 1)) {
+        throw "Refusing to replace a nonempty directory that is not an EPLAN skill: $Destination"
+    }
+    return 'replace'
+}
+
 function Get-ClientPath([string]$Client) {
     switch ($Client) {
         'codex' {
@@ -71,12 +105,15 @@ $prebuiltNames = @('EplanEngineering.DataPortalBridge.dll', 'EplanApiLauncher.ex
     'EplanApiRuntime.dll', 'NativeLauncher.exe', 'ProductionMergeWorker.dll',
     'MergeOperations.dll', 'BackupActionOperations.dll')
 
-$publicFrame = Get-AbsolutePath (Join-Path $source 'templates/frames/STANDARD_IEC_A4_LANDSCAPE.fn1')
+$publicEngineeringAssets = @(
+    Get-AbsolutePath (Join-Path $source 'templates/frames/STANDARD_IEC_A4_LANDSCAPE.fn1')
+    Get-AbsolutePath (Join-Path $source 'templates/forms/STANDARD_PANEL_4COL.f18')
+)
 
 function Copy-DeliveryEntry([IO.FileSystemInfo]$Item, [string]$Destination) {
     if ($Item.Attributes -band [IO.FileAttributes]::ReparsePoint) { return }
     if ($Item.Name -in $excludedNames -or
-        ($Item.Extension -in $excludedExtensions -and $Item.FullName -ne $publicFrame) -or
+        ($Item.Extension -in $excludedExtensions -and $Item.FullName -notin $publicEngineeringAssets) -or
         $Item.Name -like '*.local.*' -or $Item.Name -like '.env*' -or $Item.Name -like '.qa-*') { return }
     if ($Item.PSIsContainer) {
         [void][IO.Directory]::CreateDirectory($Destination)
@@ -120,105 +157,172 @@ foreach ($client in $selected) {
             throw "Skill targets overlap: $destination and $($other.target)"
         }
     }
-    $exists = Test-Path -LiteralPath $destination -PathType Container
-    $action = if (-not $exists) { 'install' } elseif (-not $Force) { 'skip-existing' } else { 'replace' }
-    if ($action -eq 'replace' -and -not (Test-InstalledSkill $destination) -and
-        (Get-ChildItem -LiteralPath $destination -Force | Select-Object -First 1)) {
-        throw "Refusing to replace a nonempty directory that is not an EPLAN skill: $destination"
-    }
+    $action = Get-InstallAction $destination
     $targets += [ordered]@{
         clients = @($client); target = $destination; action = $action
         configPath = Join-Path $destination $configRelative
-        configStatus = $null; setupStatus = $null; backupPath = $null; error = $null
+        configStatus = $null; setupStatus = $null; backupPath = $null
+        cleanedLegacyBackups = @(); error = $null
     }
 }
 
-if ($RunSetup -and -not $DryRun -and @($targets | Where-Object { $_.action -ne 'skip-existing' }).Count) {
-    $python = Get-PythonCommand
-    $pythonFlags = $python.Flags
+$scanRoots = @($targets | ForEach-Object { [IO.Path]::GetDirectoryName($_.target) })
+$systemTemp = Get-AbsolutePath ([IO.Path]::GetTempPath())
+if ([string]::IsNullOrWhiteSpace($BackupRoot)) {
+    $backupBase = if ([string]::IsNullOrWhiteSpace($env:LOCALAPPDATA)) { $systemTemp } else { $env:LOCALAPPDATA }
+    $BackupRoot = Join-Path $backupBase 'eplan-engineering-skill/backups'
 }
-$failed = $false
-foreach ($entry in $targets) {
-    if ($DryRun) { continue }
-    try {
-        if ($entry.action -ne 'skip-existing') {
-            $parent = [IO.Path]::GetDirectoryName($entry.target)
-            $label = $skillName + '-install-' + [Guid]::NewGuid().ToString('N')
-            $transaction = Join-Path $parent $label
-            $staged = Join-Path $transaction $skillName
-            $previous = Join-Path $transaction 'previous'
-            [void][IO.Directory]::CreateDirectory($staged)
-            try {
-                $publicEntries = @('SKILL.md', 'README.md', 'README_EN.md', 'LICENSE', 'CHANGELOG.md',
-                    'CONTRIBUTING.md', 'SECURITY.md', 'requirements.txt', '.gitignore', '.gitattributes',
-                    '.github', 'setup.ps1', 'install-skill.ps1', 'agents', 'catalog', 'references',
-                    'rules', 'runtime', 'scripts', 'templates', 'tests', 'examples')
-                foreach ($name in $publicEntries) {
-                    $path = Join-Path $source $name
-                    if (Test-Path -LiteralPath $path) {
-                        Copy-DeliveryEntry (Get-Item -LiteralPath $path -Force) (Join-Path $staged $name)
-                    }
-                }
-                [void][IO.Directory]::CreateDirectory((Join-Path $staged 'config'))
-                $example = 'config/eplan-skill.config.example.json'
-                Copy-DeliveryEntry (Get-Item -LiteralPath (Join-Path $source $example)) (Join-Path $staged $example)
-                if (-not (Test-InstalledSkill $staged)) { throw 'Source is missing valid SKILL.md metadata.' }
-                if (Test-Path -LiteralPath $entry.configPath -PathType Leaf) {
-                    $localFile = Get-Item -LiteralPath $entry.configPath -Force
-                    $localDir = Get-Item -LiteralPath $localFile.DirectoryName -Force
-                    if (($localFile.Attributes -bor $localDir.Attributes) -band [IO.FileAttributes]::ReparsePoint) {
-                        throw 'The existing local configuration or its parent is a reparse point.'
-                    }
-                    [IO.File]::Copy($localFile.FullName, (Join-Path $staged $configRelative))
-                }
+$backupDirectory = Get-AbsolutePath $BackupRoot
+Assert-PlainTarget $backupDirectory
+if (Test-InSkillScan $backupDirectory) {
+    throw "BackupRoot must be outside the client skill scan directories: $backupDirectory"
+}
 
-                Assert-PlainTarget $entry.target
-                if ($entry.action -eq 'replace') { [IO.Directory]::Move($entry.target, $previous) }
-                try {
-                    [IO.Directory]::Move($staged, $entry.target)
-                } catch {
-                    if (Test-Path -LiteralPath $previous) { [IO.Directory]::Move($previous, $entry.target) }
-                    throw
-                }
-                if (Test-Path -LiteralPath $previous) { $entry.backupPath = $previous }
-            } finally {
-                if (-not (Test-Path -LiteralPath $previous)) {
-                    $resolved = (Resolve-Path -LiteralPath $transaction).ProviderPath
-                    if ($resolved -eq $transaction -and [IO.Path]::GetDirectoryName($resolved) -eq $parent) {
-                        Assert-PlainTarget $resolved
-                        Remove-Item -LiteralPath $resolved -Recurse -Force
+$failed = $false
+if (-not $DryRun) {
+    $mutex = [Threading.Mutex]::new($false, 'Local\eplan-engineering-skill-install')
+    try {
+        try { [void]$mutex.WaitOne() }
+        catch [Threading.AbandonedMutexException] { }
+        foreach ($entry in $targets) {
+            try {
+                # Recheck the target before staging so the plan reflects the current install.
+                $entry.action = Get-InstallAction $entry.target
+                if ($entry.action -ne 'skip-existing') {
+                    if ($RunSetup -and -not $python) {
+                        $python = Get-PythonCommand
+                        $pythonFlags = $python.Flags
                     }
-                } else {
-                    $entry.backupPath = $previous
+                    $parent = [IO.Path]::GetDirectoryName($entry.target)
+                    $client = $entry.clients[0]
+                    $timestamp = [DateTime]::UtcNow.ToString('yyyyMMddTHHmmssfffffffZ', [Globalization.CultureInfo]::InvariantCulture)
+                    $label = "$client-$timestamp-" + [Guid]::NewGuid().ToString('N')
+                    $transaction = Join-Path $backupDirectory $label
+                    $previous = Join-Path $transaction 'previous'
+                    $workingRoot = $backupDirectory
+                    $targetVolume = [IO.Path]::GetPathRoot($entry.target)
+                    $separateVolume = [IO.Path]::GetPathRoot($backupDirectory) -ne $targetVolume
+                    if ($separateVolume) {
+                        # Directory renames require a same-volume handoff outside the scan roots.
+                        $workingRoot = $systemTemp
+                        if ([IO.Path]::GetPathRoot($workingRoot) -ne $targetVolume -or
+                            (Test-InSkillScan $workingRoot)) {
+                            throw 'Choose a BackupRoot on the target volume and outside the client skill scan directories.'
+                        }
+                    }
+                    $working = if ($separateVolume) { Join-Path $workingRoot "$skillName-$label" } else { $transaction }
+                    Assert-PlainTarget $working
+                    $staged = Join-Path $working $skillName
+                    $parked = Join-Path $working 'previous'
+                    $installed = $false
+                    try {
+                        [void][IO.Directory]::CreateDirectory($staged)
+                        $publicEntries = @('SKILL.md', 'README.md', 'README_EN.md', 'LICENSE', 'CHANGELOG.md',
+                            'CONTRIBUTING.md', 'SECURITY.md', 'requirements.txt', '.gitignore', '.gitattributes',
+                            '.github', 'setup.ps1', 'install-skill.ps1', 'agents', 'catalog', 'references',
+                            'rules', 'runtime', 'scripts', 'templates', 'tests', 'examples')
+                        foreach ($name in $publicEntries) {
+                            $path = Join-Path $source $name
+                            if (Test-Path -LiteralPath $path) {
+                                Copy-DeliveryEntry (Get-Item -LiteralPath $path -Force) (Join-Path $staged $name)
+                            }
+                        }
+                        [void][IO.Directory]::CreateDirectory((Join-Path $staged 'config'))
+                        $example = 'config/eplan-skill.config.example.json'
+                        Copy-DeliveryEntry (Get-Item -LiteralPath (Join-Path $source $example)) (Join-Path $staged $example)
+                        if (-not (Test-InstalledSkill $staged)) { throw 'Source is missing valid SKILL.md metadata.' }
+                        if (Test-Path -LiteralPath $entry.configPath -PathType Leaf) {
+                            $localFile = Get-Item -LiteralPath $entry.configPath -Force
+                            $localDir = Get-Item -LiteralPath $localFile.DirectoryName -Force
+                            if (($localFile.Attributes -bor $localDir.Attributes) -band [IO.FileAttributes]::ReparsePoint) {
+                                throw 'The existing local configuration or its parent is a reparse point.'
+                            }
+                            [IO.File]::Copy($localFile.FullName, (Join-Path $staged $configRelative))
+                        }
+
+                        if ((Get-InstallAction $entry.target) -ne $entry.action) {
+                            throw "The skill target changed during staging: $($entry.target)"
+                        }
+                        [void][IO.Directory]::CreateDirectory($parent)
+                        if ($entry.action -eq 'replace') {
+                            [IO.Directory]::Move($entry.target, $parked)
+                            if ($separateVolume) {
+                                # Preserve links as links when copying the parked backup to another drive.
+                                $PSNativeCommandUseErrorActionPreference = $false
+                                $robocopy = Join-Path ([Environment]::SystemDirectory) 'robocopy.exe'
+                                & $robocopy $parked $previous /E /SL /SJ /R:0 /W:0 | Out-Null
+                                if ($LASTEXITCODE -ge 8) { throw "Copying the backup failed with Robocopy exit code $LASTEXITCODE." }
+                            }
+                        }
+                        [IO.Directory]::Move($staged, $entry.target)
+                        $installed = $true
+                    } catch {
+                        if ((Test-Path -LiteralPath $parked) -and -not (Test-Path -LiteralPath $entry.target)) {
+                            [IO.Directory]::Move($parked, $entry.target)
+                        }
+                        throw
+                    } finally {
+                        $hasParkedSkill = Test-Path -LiteralPath $parked -PathType Container
+                        if ($installed -and $hasParkedSkill) { $entry.backupPath = $previous }
+                        elseif ($hasParkedSkill) { $entry.backupPath = $parked }
+                        if ($separateVolume -and -not $installed) {
+                            Remove-InstallerDirectory $transaction $backupDirectory
+                        }
+                        if (-not $hasParkedSkill -or ($separateVolume -and $installed)) {
+                            Remove-InstallerDirectory $working $workingRoot
+                        }
+                    }
+                    if ($entry.backupPath) {
+                        $backupPattern = '^' + $client + '-[0-9]{8}T[0-9]{13}Z-[a-f0-9]{32}$'
+                        $oldBackups = Get-ChildItem -LiteralPath $backupDirectory -Directory -Force |
+                            Where-Object { $_.Name -match $backupPattern -and
+                                -not ($_.Attributes -band [IO.FileAttributes]::ReparsePoint) -and
+                                (Test-Path -LiteralPath (Join-Path $_.FullName 'previous') -PathType Container) } |
+                            Sort-Object Name -Descending | Select-Object -Skip 2
+                        foreach ($old in $oldBackups) {
+                            if ($old.FullName -ne $transaction) { Remove-InstallerDirectory $old.FullName $backupDirectory }
+                        }
+                    }
+                    if ($Force) {
+                        foreach ($legacy in Get-ChildItem -LiteralPath $parent -Directory -Filter "$skillName-install-*" -Force) {
+                            if ($legacy.FullName -eq $entry.target -or
+                                ($legacy.Attributes -band [IO.FileAttributes]::ReparsePoint)) { continue }
+                            Remove-InstallerDirectory $legacy.FullName $parent
+                            $entry.cleanedLegacyBackups += $legacy.FullName
+                        }
+                    }
                 }
+                if (Test-Path -LiteralPath $entry.configPath -PathType Leaf) { $entry.configStatus = 'preserved' }
+                if ($RunSetup -and $entry.action -ne 'skip-existing') {
+                    if (-not $entry.configStatus) {
+                        $init = Join-Path $entry.target 'scripts/init_local_config.py'
+                        $receipt = & $python.Path @pythonFlags $init --auto --output $entry.configPath
+                        if ($LASTEXITCODE -ne 0) { throw "Local configuration failed with exit code $LASTEXITCODE." }
+                        $config = ($receipt -join [Environment]::NewLine | ConvertFrom-Json).config
+                        $entry.configStatus = 'generated'
+                    } else {
+                        $config = Get-Content -LiteralPath $entry.configPath -Raw -Encoding UTF8 | ConvertFrom-Json
+                    }
+                    if (-not $config.eplanPlatformBin -or -not $config.eplanVariantBin) {
+                        $entry.setupStatus = 'skipped-no-matching-eplan'
+                        continue
+                    }
+                    $bootstrap = Join-Path $entry.target 'scripts/bootstrap_runtime.py'
+                    $receipt = & $python.Path @pythonFlags $bootstrap --config $entry.configPath --install-python-deps
+                    if ($LASTEXITCODE -ne 0) { throw "Runtime setup failed: $($receipt -join ' ')" }
+                    $entry.setupStatus = 'ready'
+                }
+            } catch {
+                $entry.error = $_.Exception.Message
+                $failed = $true
             }
         }
-        if (Test-Path -LiteralPath $entry.configPath -PathType Leaf) { $entry.configStatus = 'preserved' }
-        if ($RunSetup -and $entry.action -ne 'skip-existing') {
-            if (-not $entry.configStatus) {
-                $init = Join-Path $entry.target 'scripts/init_local_config.py'
-                $receipt = & $python.Path @pythonFlags $init --auto --output $entry.configPath
-                if ($LASTEXITCODE -ne 0) { throw "Local configuration failed with exit code $LASTEXITCODE." }
-                $config = ($receipt -join [Environment]::NewLine | ConvertFrom-Json).config
-                $entry.configStatus = 'generated'
-            } else {
-                $config = Get-Content -LiteralPath $entry.configPath -Raw -Encoding UTF8 | ConvertFrom-Json
-            }
-            if (-not $config.eplanPlatformBin -or -not $config.eplanVariantBin) {
-                $entry.setupStatus = 'skipped-no-matching-eplan'
-                continue
-            }
-            $bootstrap = Join-Path $entry.target 'scripts/bootstrap_runtime.py'
-            $receipt = & $python.Path @pythonFlags $bootstrap --config $entry.configPath --install-python-deps
-            if ($LASTEXITCODE -ne 0) { throw "Runtime setup failed: $($receipt -join ' ')" }
-            $entry.setupStatus = 'ready'
-        }
-    } catch {
-        $entry.error = $_.Exception.Message
-        $failed = $true
+    } finally {
+        $mutex.ReleaseMutex()
+        $mutex.Dispose()
     }
 }
 
 [ordered]@{ source = $source; dryRun = [bool]$DryRun; runSetup = [bool]$RunSetup
-    force = [bool]$Force; installations = $targets; passed = -not $failed } | ConvertTo-Json -Depth 6
+    force = [bool]$Force; backupRoot = $backupDirectory; installations = $targets; passed = -not $failed } | ConvertTo-Json -Depth 6
 if ($failed) { exit 1 }

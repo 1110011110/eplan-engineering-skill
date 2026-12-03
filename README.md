@@ -43,7 +43,7 @@ flowchart LR
 | Claude Code | `claude` | <code>~/&#46;claude/skills/eplan-engineering</code>，也读取 `CLAUDE_CONFIG_DIR` |
 | Gemini (Antigravity) | `gemini` | <code>~/&#46;gemini/config/skills/eplan-engineering</code> |
 
-`-TargetDir` 指定自定义的最终技能目录，`-Force` 更新已安装技能。安装后在客户端新开会话。安装器输出目标、配置文件和部署状态。请对照客户端实际发现路径。[配置与多代理同步](references/06-config-and-sync.md)
+`-TargetDir` 指定自定义的最终技能目录，`-Force` 更新已安装技能。安装后在客户端新开会话。安装器输出目标、配置文件和部署状态。升级备份位于 `%LOCALAPPDATA%\eplan-engineering-skill\backups\`，`LOCALAPPDATA` 为空时用系统临时目录，也可用 `-BackupRoot` 指定扫描范围外的路径。每客户端保留最新两份。升级自动清理客户端技能目录内的旧格式备份，避免重复发现 `SKILL.md`。[配置与多代理同步](references/06-config-and-sync.md)
 
 `-RunSetup` 使用 Python 3.10+ 探测本机 EPLAN 2025/2026/2027，生成本机配置并在匹配时准备运行组件及 Python 依赖。未装 EPLAN 时可安装技能并使用默认 R05 规则。可选的企业母版、图框和部件库用 [本机配置工具](scripts/init_local_config.py) 初始化。
 
@@ -58,6 +58,14 @@ python scripts/preflight_env.py --config "$PWD/engineering-config.local.json"
 2027 优先使用带 SHA256 清单的同仓自研预编译组件。2025/2026 使用本机编译器适配实际安装版本。`setup.ps1 -DryRun` 查看运行组件部署计划，`setup.ps1 -Rebuild` 从源码重建。[运行组件初始化](setup.ps1) · [构建来源](runtime/prebuilt/eplan2027/BUILD_PROVENANCE.md)
 
 生成 R01 模板可用 `--no-examples` 获取空白表。录入已核实的正式记录后用 `--strict` 校验表结构、资料和引用。`资料检查` 的公式由电子表格软件计算。也可在工程目录用脚本的完整路径调用，项目配置从工作目录发现。
+
+## 新电脑零依赖冷启动
+
+完成 `install-skill.ps1 -Clients all -RunSetup` 后，用本机匹配的 EPLAN 和许可证执行以下步骤，可从没有旧工程、企业资产、部件库和 Data Portal 宏的环境开始。
+
+1. 用 `create-seed --from-eplan-base` 或可用的 `.zw9` 基础模板创建隔离工程，加 `--frame templates/frames/STANDARD_IEC_A4_LANDSCAPE.fn1 --apply-frame` 和 `--forms templates/forms/STANDARD_PANEL_4COL.f18`，可选 `--author`、`--company`。
+2. 用 `sync-articles` 将匹配公版器件的毫米尺寸、类型号、订货号及详细 `RT=6` `.ema` 写入种子工程的 `project.Articles`。`generate-pages` 也会自动补齐已有公版记录中的缺项。核对 `/800` 四列清单的第 4 列“类型号”。
+3. 缺 Data Portal 交换机宏时，用 `create-2d-macro --representation schematic --category switch` 离线生成 `RT=1` 原理图工业 2D 交换机面板宏。直接将输出的 `switchPortAnchors` 填入 `AutoNetwork` 页规格，生成全部规划页后做原生回读和 PDF 验收。[完整原生工程与验收流程](references/04-native-workflow-and-qa.md)
 
 ## 脚本示例
 

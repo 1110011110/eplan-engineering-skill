@@ -36,6 +36,15 @@ python scripts/inspect_intake.py --workbook "<项目输入.xlsx>" --strict
 
 用 `create-seed <source.elk|.zw1> <empty-output-dir>` 在独立目录裁出种子。通过 `--keep-pages` 保留原型页，`--forms` 导入已审核的 `.fNN` 表单。用 `--frame COMPANY.fn1` 设置工程默认图框，按需加 `--apply-frame` 同步应用到保留页。图框来源为种子已嵌入的图框或本机 EPLAN 已配置的图框主数据目录。开工前查验公司模板所需的报表定义、表单及实际生成页。手工复制工程时，在副本同目录保存 `eplan-working-copy.json`，以 `{"schemaVersion":1,"approvedWorkingCopy":true,"project":"working.elk","source":"../original.elk"}` 记录授权和原工程，`create-seed` 自行写入授权凭据。
 
+### 无旧工程时从基础模板冷启动
+
+先在新电脑运行 `install-skill.ps1 -Clients all -RunSetup`，用匹配的 EPLAN 安装和许可证准备 CLI。以下流程可在没有企业母版、已部署部件库或 Data Portal 宏时使用。[安装与配置](06-config-and-sync.md)
+
+1. 用 `create-seed --from-eplan-base` 在空输出目录新建隔离工程，也可提供可用的 `.zw9` 基础模板。传入 `--frame templates/frames/STANDARD_IEC_A4_LANDSCAPE.fn1 --apply-frame` 和 `--forms templates/forms/STANDARD_PANEL_4COL.f18`。按需给 `--author`、`--company` 传入项目值。根据 `seed-report.json` 确认输出 `.elk`，回读随工程保存的图框、表单和标题栏。
+2. 针对该 `.elk` 运行 `sync-articles`，用公版目录为识别出的器件补齐 `project.Articles` 中的真实毫米尺寸、类型号、订货号及详细 `RT=6` `.ema`。直接运行 `generate-pages` 时也会自动补齐已有公版记录中的缺项。按精确部件和变体回读宏与部件属性，再核对 `/800` 嵌入式清单第 4 列“类型号”。
+3. 缺交换机的 Data Portal 原理图宏时，运行 `create-2d-macro --representation schematic --category switch`，按已核实的外形和端口规格生成 `RT=1` 工业 2D 交换机面板 `.ema`。把报告中的 `switchPortAnchors` 用于 `AutoNetwork` 页规格，并用该宏生成和回读代表网络页。[原理图宏与锚点](05-eplan-api-playbook.md)
+4. 代表页通过后用 `generate-pages` 完成全部审定规划页。对所有安装板核对器件和表单，保留独立原生回读、原厂检查及 PDF 门禁证据。
+
 ### 设计审图与生产发布
 
 两档均以已审核的 `project-spec.json` 核对规划页。新设计从 R01 正式行、精确查号和项目 `parts.local.json` 生成规格。旧图重绘另外使用已审源图清单和源页映射。
