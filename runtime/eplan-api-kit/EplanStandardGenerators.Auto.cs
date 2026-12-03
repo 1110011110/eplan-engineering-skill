@@ -485,9 +485,73 @@ namespace EplanEngineering.Runtime
             return measured;
         }
 
+        private static void StaggerBreakerInfeed(Drawing drawing,
+            IDictionary<string, IDictionary<string, object>> rows, IDictionary<string, PointD> anchors, PowerArea area)
+        {
+            var topology = Object(drawing.Spec.Value, "circuitTopology");
+            var infeed = Table(topology, "routes").Select(route => new
+            {
+                Source = Required(Object(route, "from"), "id"),
+                Breaker = Required(Object(route, "to"), "id")
+            }).Concat(Table(Object(drawing.Spec.Value, "powerTopology"), "inputFeeds").Select(feed => new
+            {
+                Source = Required(Object(feed, "source"), "id"),
+                Breaker = Required(Object(feed, "breakerInput"), "id")
+            }));
+
+            foreach (var group in infeed.GroupBy(route => route.Breaker))
+            {
+                IDictionary<string, object> breaker;
+                if (!rows.TryGetValue(group.Key, out breaker))
+                    continue;
+                string symbol = Name(breaker, "symbol");
+                if (symbol != "FA3" && symbol != "Q_3LI" && Name(breaker, "role") != "breaker")
+                    continue;
+                string[] phaseIds = group.Select(route => route.Source).Distinct(StringComparer.Ordinal).ToArray();
+                if (phaseIds.Length != 3 || phaseIds.Any(id => !anchors.ContainsKey(id) || Name(rows[id], "role") != "interruption"))
+                    continue;
+                var points = FitBreakerInfeedRows(phaseIds.Select(id => anchors[id]).ToArray(), area);
+                for (int phase = 0; phase < phaseIds.Length; phase++)
+                    anchors[phaseIds[phase]] = points[phase];
+            }
+        }
+
+        private static PointD[] FitBreakerInfeedRows(PointD[] points, PowerArea area)
+        {
+            double horizontalGap = Math.Max(24, 6 * area.Grid);
+            double verticalGap = Math.Ceiling(Math.Max(6, 2 * area.Grid) / area.Grid) * area.Grid;
+            var order = Enumerable.Range(0, points.Length).OrderBy(i => points[i].X).ToArray();
+            var fitted = (PointD[])points.Clone();
+            for (int i = 0; i < order.Length; i++)
+            {
+                int right = order[i];
+                double y = fitted[right].Y;
+                for (int j = 0; j < i; j++)
+                {
+                    int left = order[j];
+                    if (points[right].X - points[left].X < horizontalGap)
+                        y = Math.Max(y, fitted[left].Y + verticalGap);
+                }
+                fitted[right] = new PointD(points[right].X, y);
+            }
+            if (Enumerable.Range(0, points.Length).All(i => fitted[i].Y == points[i].Y))
+                return fitted;
+            // Keep the phase lanes and a text-height band above the uppermost native reference.
+            double top = area.Grid * Math.Floor((area.Top - verticalGap) / area.Grid);
+            double shift = Math.Max(0, fitted.Max(point => point.Y) - top);
+            for (int phase = 0; phase < points.Length; phase++)
+            {
+                fitted[phase] = new PointD(points[phase].X, fitted[phase].Y - shift);
+                area.RequireInside(fitted[phase]);
+            }
+            return fitted;
+        }
+
         private static void PlacePowerRows(Drawing drawing, IDictionary<string, IDictionary<string, object>> rows,
             IDictionary<string, PointD> anchors, PowerArea area, bool pointsDown, bool mixedDirections = false)
         {
+            if (pointsDown && anchors.Keys.Count(id => Name(rows[id], "role") == "interruption") >= 3)
+                StaggerBreakerInfeed(drawing, rows, anchors, area);
             foreach (var anchor in anchors)
             {
                 area.RequireInside(anchor.Value);

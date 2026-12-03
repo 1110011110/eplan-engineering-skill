@@ -156,6 +156,77 @@ namespace EplanEngineering.Runtime
             public MacroPort[] Ports;
             public string Style, Category;
             public int Poles, PortCount;
+            public bool Schematic, IncludeX80;
+            public PortAnchor[] SwitchPortAnchors = new PortAnchor[0];
+
+            public sealed class PortAnchor
+            {
+                public string port { get; set; }
+                public string side { get; set; }
+                public double x { get; set; }
+                public double y { get; set; }
+                public string evidence { get; set; }
+            }
+
+            public void PlanSchematicPorts()
+            {
+                int leftCount = (PortCount + 1) / 2;
+                double top = Height * .72, bottom = Height * (IncludeX80 ? .23 : .09);
+                double pitch = (top - bottom) / leftCount;
+                if (Width < 18 || pitch < 3)
+                    throw new InvalidDataException("The physical outline has insufficient room for the schematic RJ45 ports.");
+                SwitchPortAnchors = Enumerable.Range(0, PortCount).Select(index =>
+                {
+                    bool left = index < leftCount;
+                    int row = left ? index : index - leftCount;
+                    return new PortAnchor
+                    {
+                        port = "P" + (index + 1).ToString(CultureInfo.InvariantCulture),
+                        side = left ? "left" : "right",
+                        x = left ? 0 : Width,
+                        y = top - (row + .5) * pitch,
+                        evidence = "Generated RT=1 RJ45 edge"
+                    };
+                }).ToArray();
+            }
+
+            public void DrawSchematicDetails(List<EplanApiToolkit.DxfEntity> entities)
+            {
+                double w = Width, h = Height;
+                AddMacroOutline(entities, .08 * w, .86 * h, .84 * w, .11 * h);
+                AddMacroLabel(entities, Label, .08 * w, .97 * h, .84 * w, .11 * h);
+                for (int i = 0; i < 3; i++)
+                    entities.Add(new EplanApiToolkit.DxfEntity
+                    {
+                        Type = "CIRCLE", Points = new[] { new PointD(w * (.14 + .08 * i), h * .79) },
+                        Radius = Math.Min(1, Math.Min(w * .023, h * .027)), LineWidth = .18, ColorId = 7
+                    });
+
+                int rows = (PortCount + 1) / 2;
+                double pitch = h * (IncludeX80 ? .49 : .63) / rows;
+                double socketWidth = Math.Min(14, w * .34), socketHeight = Math.Min(12, pitch * .76);
+                foreach (var anchor in SwitchPortAnchors)
+                {
+                    double x = anchor.side == "left" ? anchor.x : anchor.x - socketWidth;
+                    double y = anchor.y - socketHeight / 2;
+                    AddMacroOutline(entities, x, y, socketWidth, socketHeight);
+                    AddMacroOutline(entities, x + socketWidth * .28, y + socketHeight * .68,
+                        socketWidth * .44, socketHeight * .32);
+                    AddMacroLabel(entities, anchor.port, x, y + socketHeight * .68, socketWidth, socketHeight * .68);
+                }
+                if (IncludeX80)
+                {
+                    double left = w * .29, cell = w * .14, height = h * .12;
+                    string[] terminals = { "PE", "M", "L+" };
+                    for (int i = 0; i < terminals.Length; i++)
+                    {
+                        double x = left + i * cell;
+                        AddMacroOutline(entities, x, 0, cell, height);
+                        AddMacroLabel(entities, terminals[i], x, height, cell, height);
+                    }
+                    AddMacroLabel(entities, "X80", left, h * .21, 3 * cell, h * .09);
+                }
+            }
         }
 
         private static void CheckMacroPaths(string specification, string output, string report)
@@ -187,16 +258,28 @@ namespace EplanEngineering.Runtime
                 try
                 {
                     var page = new Page();
-                    page.Create(project, DocumentTypeManager.DocumentType.PanelLayout, new PagePropertyList());
+                    page.Create(project, geometry.Schematic ? DocumentTypeManager.DocumentType.Circuit :
+                        DocumentTypeManager.DocumentType.PanelLayout, new PagePropertyList());
                     page.Properties.PAGE_SCALE = 1;
                     var source = MacroEntities(geometry);
                     var placements = EplanApiToolkit.RenderDxfGeometry(page, source, new PointD(0, 0), 1);
+                    if (geometry.Schematic)
+                    {
+                        // The outline is drawn above. A hidden native host carries the device identity and article.
+                        var host = EplanSchematicDsl.AddDeviceBox(page, "-A1", new PointD(0, 0),
+                            new PointD(geometry.Width, geometry.Height));
+                        host.SwitchLocalPropertyPlacements(true);
+                        foreach (var label in host.PropertyPlacements.ToArray()) label.Remove();
+                        host.IsVisible = false;
+                        placements.Add(host);
+                    }
                     var description = new MultiLangString();
                     description.AddString(ISOCode.Language.L___, geometry.Label);
-                    var type = WindowMacro.Enums.RepresentationType.ArticlePlacement;
+                    var type = geometry.Schematic ? WindowMacro.Enums.RepresentationType.MultiLine :
+                        WindowMacro.Enums.RepresentationType.ArticlePlacement;
                     using (var macro = new WindowMacro())
                         macro.Create(stageFile, type, geometry.Variant, placements.ToArray(), description, new PointD(0, 0));
-                    normalized = CleanGeneratedMacro(stageFile);
+                    normalized = CleanGeneratedMacro(stageFile, (int)type);
                     using (var reopened = new WindowMacro())
                     {
                         reopened.Open(stageFile, project, type, geometry.Variant, false);
@@ -204,15 +287,17 @@ namespace EplanEngineering.Runtime
                         nativeSize = reopened.Size;
                         if (reopened.RepresentationType != type || count != placements.Count ||
                             reopened.Objects.OfType<MacroBox>().Any() ||
+                            reopened.Objects.OfType<BoxedDevice>().Count(item => item.IsMainFunction) != (geometry.Schematic ? 1 : 0) ||
                             Math.Abs(nativeSize.X - geometry.Width) > .01 || Math.Abs(nativeSize.Y - geometry.Height) > .01)
-                            throw new InvalidDataException("The normalized RT=6 macro did not match the native geometry on reopen.");
+                            throw new InvalidDataException("The normalized macro did not match the native geometry on reopen.");
                     }
                 }
                 finally { project.Close(); }
                 PublishFile(stageFile, output);
                 WriteProjectReport(report, "create-2d-macro", version, null, true, new
                 {
-                    passed = true, representationType = 6, variant = geometry.Variant, normalizedGraphics = normalized,
+                    passed = true, representationType = geometry.Schematic ? 1 : 6, variant = geometry.Variant,
+                    normalizedGraphics = normalized, switchPortAnchors = geometry.SwitchPortAnchors, includeX80 = geometry.IncludeX80,
                     nativePlacements = count, widthMm = geometry.Width, heightMm = geometry.Height,
                     nativeWidthMm = nativeSize.X, nativeHeightMm = nativeSize.Y,
                     ports = geometry.Ports.Length, style = geometry.Style, category = geometry.Category, sourceProjectCleared = true, macroBoxes = 0, nativeReopenPassed = true,
@@ -228,13 +313,24 @@ namespace EplanEngineering.Runtime
             }
         }
 
-        private static MacroGeometry ReadMacroGeometry(string path, string style, string category)
+        private static MacroGeometry ReadMacroGeometry(string path, string style, string category, string representation = null)
         {
             var source = new JavaScriptSerializer().DeserializeObject(File.ReadAllText(path, Encoding.UTF8)) as IDictionary<string, object>;
             if (source == null || (source.ContainsKey("schemaVersion") && !Object.Equals(source["schemaVersion"], 1)))
                 throw new InvalidDataException("Supply a macro specification JSON object with schemaVersion 1.");
             category = MacroOption(source, "category", category);
+            representation = MacroOption(source, "representation", representation) ?? "panel";
+            if (representation != "panel" && representation != "schematic")
+                throw new ArgumentException("Macro representation must be panel or schematic.");
+            bool schematic = representation == "schematic";
+            if (schematic && category != "switch" && category != "plc")
+                throw new ArgumentException("Schematic outlines support switch and PLC categories.");
             style = MacroOption(source, "style", style) ?? (category == null ? "box" : "detailed");
+            if (schematic && style != "detailed")
+                throw new ArgumentException("Schematic outlines require detailed style.");
+            object includeX80 = schematic ? MarkerValue(source, "includeX80") : null;
+            if (includeX80 != null && !(includeX80 is bool))
+                throw new InvalidDataException("includeX80 must be a boolean.");
             if (style != "box" && style != "detailed")
                 throw new ArgumentException("Macro style must be box or detailed.");
             if (category != null && !new[] { "breaker", "psu", "plc", "switch", "servo", "vfd", "relay", "terminal" }.Contains(category))
@@ -247,7 +343,8 @@ namespace EplanEngineering.Runtime
                 Width = GeometryNumber(width, "widthMm"), Height = GeometryNumber(height, "heightMm"),
                 Label = (MarkerValue(source, "label") ?? MarkerValue(source, "orderNumber")) as string,
                 Ports = new MacroPort[0],
-                Style = style, Category = category,
+                Style = style, Category = category, Schematic = schematic,
+                IncludeX80 = includeX80 != null && (bool)includeX80,
                 Poles = MacroCount(source, "poles", 3, 1, 3),
                 PortCount = MacroCount(source, "portCount", category == "switch" ? 8 : 1, 1, 24)
             };
@@ -258,6 +355,8 @@ namespace EplanEngineering.Runtime
             if (geometry.Width <= 0 || geometry.Height <= 0 || String.IsNullOrWhiteSpace(geometry.Label))
                 throw new InvalidDataException("Macro width, height and a description are required.");
             ValidateMacroLabel(geometry.Label);
+            if (schematic)
+                geometry.PlanSchematicPorts();
             var ports = MarkerValue(source, "ports");
             if (ports == null)
                 return geometry;
@@ -316,7 +415,9 @@ namespace EplanEngineering.Runtime
         {
             var result = new List<EplanApiToolkit.DxfEntity>();
             AddMacroOutline(result, 0, 0, geometry.Width, geometry.Height);
-            if (geometry.Style == "detailed")
+            if (geometry.Schematic)
+                geometry.DrawSchematicDetails(result);
+            else if (geometry.Style == "detailed")
                 AddMacroDetails(geometry, result);
             else
                 AddMacroLabel(result, geometry.Label, 0, geometry.Height, geometry.Width, geometry.Height / 5);
@@ -460,7 +561,7 @@ namespace EplanEngineering.Runtime
             });
         }
 
-        private static int CleanGeneratedMacro(string path)
+        private static int CleanGeneratedMacro(string path, int representation = 6)
         {
             var document = new XmlDocument { XmlResolver = null, PreserveWhitespace = true };
             using (var reader = XmlReader.Create(path, new XmlReaderSettings { DtdProcessing = DtdProcessing.Prohibit, XmlResolver = null }))
@@ -469,20 +570,25 @@ namespace EplanEngineering.Runtime
             if (root == null || root.Name != "EplanPxfRoot" || root.GetAttribute("Type") != "WindowMacro")
                 throw new InvalidDataException("EPLAN did not write a window macro XML document.");
             var variants = root.SelectNodes(".//*[@MacroFuncType]").Cast<XmlElement>().ToArray();
-            if (variants.Length == 0 || variants.Any(element => element.GetAttribute("MacroFuncType") != "6"))
-                throw new InvalidDataException("Native window macro does not exclusively declare RT=6.");
+            string type = representation.ToString(CultureInfo.InvariantCulture);
+            if (variants.Length == 0 || variants.Any(element => element.GetAttribute("MacroFuncType") != type))
+                throw new InvalidDataException("Native window macro does not exclusively declare RT=" + type + ".");
             foreach (XmlElement element in root.SelectNodes("self::*|.//*"))
             {
                 if (element.HasAttribute("SourceProject")) element.SetAttribute("SourceProject", "");
                 if (element.HasAttribute("Source")) element.SetAttribute("Source", "");
             }
             // These temporary project and page property branches can carry source names, paths, and operator IDs.
-            foreach (XmlNode node in root.SelectNodes(".//MacroVariant/O14|.//MacroVariant/ESymLib|.//MacroVariant/O4/P11|.//MacroVariant/O4/P49")
-                .Cast<XmlNode>().ToArray())
+            string metadata = ".//MacroVariant/O14|.//MacroVariant/O4/P11|.//MacroVariant/O4/P49";
+            if (representation == 6)
+                metadata += "|.//MacroVariant/ESymLib";
+            foreach (XmlNode node in root.SelectNodes(metadata).Cast<XmlNode>().ToArray())
                 node.ParentNode.RemoveChild(node);
-            var graphics = root.SelectNodes(".//MacroVariant/O4/*").Cast<XmlElement>().ToArray();
-            if (graphics.Length == 0 || graphics.Any(element => element.Name != "O30" && element.Name != "O31" && element.Name != "O32"))
-                throw new InvalidDataException("Only generated line, circle and text geometry belongs in an RT=6 graphics macro.");
+            var objects = root.SelectNodes(".//MacroVariant/O4/*").Cast<XmlElement>().ToArray();
+            var graphics = objects.Where(element => element.Name == "O30" || element.Name == "O31" || element.Name == "O32").ToArray();
+            int nativeHosts = representation == 1 ? 1 : 0;
+            if (graphics.Length == 0 || objects.Length != graphics.Length + nativeHosts)
+                throw new InvalidDataException("Unexpected objects in generated RT=" + type + " macro.");
             foreach (var element in graphics)
             {
                 element.SetAttribute("A414", "0");
