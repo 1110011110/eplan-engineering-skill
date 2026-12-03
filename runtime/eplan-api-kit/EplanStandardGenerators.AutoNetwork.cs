@@ -1,10 +1,12 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using System.Text.RegularExpressions;
 using Eplan.EplApi.Base;
 using Eplan.EplApi.DataModel;
 using Eplan.EplApi.DataModel.EObjects;
+using Eplan.EplApi.DataModel.MasterData;
 using G = Eplan.EplApi.DataModel.Graphics;
 
 namespace EplanEngineering.Runtime
@@ -39,15 +41,17 @@ namespace EplanEngineering.Runtime
                 new[] { "x", "y", "box" }.Any(key => Has(placement, key)))
                 throw new ArgumentException("Network auto layout requires one reviewed switch macro placement without page coordinates.");
             var links = ReadAutoNetworkLinks(drawing, switchId);
-            var anchors = Table(spec, "switchPortAnchors").ToDictionary(item => Required(item, "port"), StringComparer.Ordinal);
+            var anchors = ReadSwitchAnchors(spec).ToDictionary(item => Required(item, "port"), StringComparer.Ordinal);
             var mappedPorts = Table(placement, "macroPorts").Where(row => Name(row, "symbol") == "NWB1CPPO")
                 .ToDictionary(row => Required(row, "pin"), row => Required(row, "id"), StringComparer.Ordinal);
-            if (anchors.Keys.Any(key => links.All(link => link.SwitchPort != key)) ||
-                anchors.Keys.Any(mappedPorts.ContainsKey))
-                throw new ArgumentException("Use a single reviewed physical location for each linked switch port.");
+            bool localOffsets = anchors.Values.Any(anchor => Boolean(anchor, "local", false));
+            if (anchors.Values.Any(anchor => Boolean(anchor, "local", false) != localOffsets) ||
+                anchors.Keys.Any(mappedPorts.ContainsKey) ||
+                (!localOffsets && anchors.Keys.Any(key => links.All(link => link.SwitchPort != key))))
+                throw new ArgumentException("Use one anchor convention and one physical location for each linked switch port.");
 
             var area = ReadPowerArea(drawing.Page);
-            var origin = new PointD(area.Snap((area.Left + area.Right) / 2), area.Snap((area.Bottom + area.Top) / 2));
+            var origin = NetworkMacroOrigin(drawing, placement, area, switchId, localOffsets);
             var placedRow = new Dictionary<string, object>(placement, StringComparer.Ordinal) { { "x", origin.X }, { "y", origin.Y } };
             var prior = new HashSet<string>(drawing.Page.AllFirstLevelPlacements.Select(Id), StringComparer.Ordinal);
             var existingFunctions = new HashSet<string>(drawing.Page.Functions.Select(Id), StringComparer.Ordinal);
@@ -71,7 +75,7 @@ namespace EplanEngineering.Runtime
             foreach (var link in links)
             {
                 string mappedId;
-                IDictionary<string, object> anchor;
+                Dictionary<string, object> anchor;
                 if (mappedPorts.TryGetValue(link.SwitchPort, out mappedId))
                 {
                     SymbolReference embedded;
@@ -82,11 +86,7 @@ namespace EplanEngineering.Runtime
                 }
                 else if (anchors.TryGetValue(link.SwitchPort, out anchor))
                 {
-                    Required(anchor, "evidence");
-                    string side = Required(anchor, "side");
-                    if (side != "left" && side != "right")
-                        throw new ArgumentException("Switch port anchors require a verified left or right macro edge.");
-                    var direction = side == "left" ? PinBase.Directions.Left : PinBase.Directions.Right;
+                    var direction = Required(anchor, "side") == "left" ? PinBase.Directions.Left : PinBase.Directions.Right;
                     link.SwitchPoint = new PointD(origin.X + Number(anchor, "dx"), origin.Y + Number(anchor, "dy"));
                     link.SwitchFunction = CreateAutoNetworkPort(drawing, link.Input, switchId, link.SwitchPort,
                         link.SwitchSide, link.SwitchPoint, direction, null);
@@ -113,7 +113,9 @@ namespace EplanEngineering.Runtime
             }
 
             var usedPins = new HashSet<string>(links.Select(link => Id(link.SwitchFunction)), StringComparer.Ordinal);
-            if (usedPins.Count != links.Length || macroFunctions.Any(item =>
+            if (usedPins.Count != links.Length ||
+                links.Any(link => links.Any(other => other != link && Near(other.SwitchPoint.X, link.SwitchPoint.X) &&
+                    Near(other.SwitchPoint.Y, link.SwitchPoint.Y))) || macroFunctions.Any(item =>
                 !item.Equals(drawing.Functions[switchId]) && !usedPins.Contains(Id(item)) &&
                 (!IsSwitchAuxiliaryPin(item) || !BelongsToSwitch(item, (Function)drawing.Functions[switchId]))))
                 throw new ArgumentException("The switch macro contains a separate electrical device not represented by the local network topology.");
@@ -176,6 +178,51 @@ namespace EplanEngineering.Runtime
                 unusedNativeMacroPins = macroFunctions.Where(item => !item.Equals(drawing.Functions[switchId]) &&
                     !usedPins.Contains(Id(item))).Sum(item => item.Pins.Length),
                 expectedConnections = drawing.ExpectedConnections.Count };
+        }
+
+        private static Dictionary<string, object>[] ReadSwitchAnchors(IDictionary<string, object> spec)
+        {
+            return Table(spec, "switchPortAnchors").Select(row =>
+            {
+                bool local = Has(row, "x") || Has(row, "y");
+                if (local && (!Has(row, "x") || !Has(row, "y") || Has(row, "dx") || Has(row, "dy")))
+                    throw new ArgumentException("Use either x/y or dx/dy for each switch port anchor.");
+                string side = Required(row, "side");
+                if (side != "left" && side != "right")
+                    throw new ArgumentException("Switch port anchors require a verified left or right macro edge.");
+                return new Dictionary<string, object>
+                {
+                    { "port", Required(row, "port") }, { "side", side }, { "evidence", Required(row, "evidence") },
+                    { "dx", Number(row, local ? "x" : "dx") }, { "dy", Number(row, local ? "y" : "dy") },
+                    { "local", local }
+                };
+            }).ToArray();
+        }
+
+        private static PointD NetworkMacroOrigin(Drawing drawing, IDictionary<string, object> placement, PowerArea area,
+            string switchId, bool localOffsets)
+        {
+            double centerX = (area.Left + area.Right) / 2, centerY = (area.Bottom + area.Top) / 2;
+            if (!localOffsets)
+                return new PointD(area.Snap(centerX), area.Snap(centerY));
+
+            // Generated anchors use the physical lower-left macro handle at (0,0).
+            string path = MacroPath(drawing.Project, placement, Device(drawing, switchId), "schematicMacroPath");
+            if (path.Length == 0 || !File.Exists(path) || Integer(placement, "representationType", 1) != 1)
+                throw new ArgumentException("Macro-local x/y anchors require a local MultiLine switch macro.");
+            using (var macro = new WindowMacro())
+            {
+                macro.Open(Path.GetFullPath(path), drawing.Project, WindowMacro.Enums.RepresentationType.MultiLine,
+                    Integer(placement, "macroVariant", 0), false);
+                PointD size = macro.Size;
+                double x = area.Snap(centerX - size.X / 2);
+                double y = area.Snap(centerY - size.Y / 2);
+                double powerClearance = Math.Max(16, 4 * area.Grid);
+                y = Math.Max(y, area.Grid * Math.Ceiling((area.Bottom + powerClearance) / area.Grid));
+                area.RequireInside(new PointD(x, y));
+                area.RequireInside(new PointD(x + size.X, y + size.Y));
+                return new PointD(x, y);
+            }
         }
 
         private static AutoNetworkLink[] ReadAutoNetworkLinks(Drawing drawing, string switchId)
@@ -310,6 +357,11 @@ namespace EplanEngineering.Runtime
                     item.DisplayedProperty.AsInt == 20338).ToArray())
                     label.Remove();
             }
+            EplanApiToolkit.CleanMacroMetadata(drawing.Page.AllFirstLevelPlacements, text =>
+                text is G.Text && new[] { MacroLabel(text), text.Contents.GetStringToDisplay(ISOCode.Language.L_zh_CN) }
+                    .Select(value => (value ?? "").Trim()).Any(value => String.Equals(value, "其它总线系统", StringComparison.Ordinal) ||
+                        String.Equals(value, "其他总线系统", StringComparison.Ordinal) ||
+                        String.Equals(value, "Other bus systems", StringComparison.OrdinalIgnoreCase)));
         }
 
         private static SymbolReference PlaceDirectNetworkCard(Drawing drawing, IDictionary<string, object> link,

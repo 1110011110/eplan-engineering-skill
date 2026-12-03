@@ -18,6 +18,7 @@ namespace EplanEngineering.Runtime
     {
         public enum TeeStem { Down, Right, Up, Left }
         public enum TerminalKind { FeedThrough, ProtectiveEarth, Neutral }
+        public enum SensorOutput { Pnp, Npn }
         public const string PendingArticleText = "待核";
 
         public static Page CreatePage(Project project, string plant, string location, string counter, string title,
@@ -124,6 +125,130 @@ namespace EplanEngineering.Runtime
             return PlaceDevice(page, fullTag, "IEC_symbol", symbol, variant, origin, description, partNumber,
                 pins ?? Enumerable.Range(1, 2 * poles).Select(pin => pin.ToString(CultureInfo.InvariantCulture)).ToArray(),
                 true, articleVariant, pendingArticle);
+        }
+
+        public static Function AddMotor3Phase(Page page, string fullTag, PointD origin,
+            string description = null, string partNumber = null, int variant = 0, string articleVariant = "1")
+        {
+            return PlaceDevice(page, fullTag, "IEC_symbol", "M3_1", variant, origin, description, partNumber,
+                new[] { "U", "V", "W", "PE" }, true, articleVariant);
+        }
+
+        public static Function AddSolenoidValve(Page page, string fullTag, PointD origin,
+            string description = null, string partNumber = null, int variant = 0, string articleVariant = "1")
+        {
+            return PlaceDevice(page, fullTag, "IEC_symbol", "Y1", variant, origin, description, partNumber,
+                new[] { "1", "2" }, true, articleVariant);
+        }
+
+        public static Function AddCoil(Page page, string fullTag, PointD origin,
+            string description = null, string partNumber = null, int variant = 0, string articleVariant = "1")
+        {
+            return PlaceDevice(page, fullTag, "IEC_symbol", "K", variant, origin, description, partNumber,
+                new[] { "A1", "A2" }, true, articleVariant);
+        }
+
+        /// <summary>Places an auxiliary contact under the same full tag as its coil.</summary>
+        public static Function AddContactNO(Page page, string fullTag, PointD origin,
+            string description = null, string[] pins = null, int variant = 0)
+        {
+            return PlaceDevice(page, fullTag, "IEC_symbol", "S", variant, origin, description,
+                pins: pins ?? new[] { "13", "14" }, main: false);
+        }
+
+        /// <summary>Places an auxiliary contact under the same full tag as its coil.</summary>
+        public static Function AddContactNC(Page page, string fullTag, PointD origin,
+            string description = null, string[] pins = null, int variant = 0)
+        {
+            return PlaceDevice(page, fullTag, "IEC_symbol", "O", variant, origin, description,
+                pins: pins ?? new[] { "21", "22" }, main: false);
+        }
+
+        public static Function AddPushButton(Page page, string fullTag, PointD origin, bool normallyClosed = false,
+            string description = null, string partNumber = null, string[] pins = null, int variant = 0,
+            string articleVariant = "1")
+        {
+            return PlaceDevice(page, fullTag, "IEC_symbol", normallyClosed ? "SOD" : "SSD", variant, origin,
+                description, partNumber, pins ?? (normallyClosed ? new[] { "21", "22" } : new[] { "13", "14" }),
+                true, articleVariant);
+        }
+
+        public static Function AddEmergencyStop(Page page, string fullTag, PointD origin,
+            string description = null, string partNumber = null, string[] pins = null, int variant = 0,
+            bool main = true, string articleVariant = "1")
+        {
+            return PlaceDevice(page, fullTag, "IEC_symbol", "SONOT2", variant, origin, description, partNumber,
+                pins ?? new[] { "11", "12" }, main, articleVariant);
+        }
+
+        public static Function AddPilotLamp(Page page, string fullTag, PointD origin,
+            string description = null, string partNumber = null, string[] pins = null, int variant = 0,
+            bool main = true, string articleVariant = "1")
+        {
+            return PlaceDevice(page, fullTag, "IEC_symbol", "H", variant, origin, description, partNumber,
+                pins ?? new[] { "X1", "X2" }, main, articleVariant);
+        }
+
+        /// <summary>Uses a native three-wire solid-state sensor. The function text specifies the output and sensing technology.</summary>
+        public static Function AddSensor3Wire(Page page, string fullTag, PointD origin,
+            SensorOutput output = SensorOutput.Pnp, bool magnetic = false, bool normallyClosed = false,
+            string description = null, string partNumber = null, string[] pins = null, int variant = 6,
+            string articleVariant = "1")
+        {
+            if (output != SensorOutput.Pnp && output != SensorOutput.Npn)
+                throw new ArgumentOutOfRangeException("output");
+            string polarity = output == SensorOutput.Pnp ? "PNP" : "NPN";
+            string text = String.IsNullOrWhiteSpace(description) ?
+                (magnetic ? "Magnetic sensor" : "Proximity sensor") + " (" + polarity + ")" :
+                description + " (" + polarity + ")";
+            var sensor = PlaceDevice(page, fullTag, "IEC_symbol", normallyClosed ? "SOLR" : "SSLR", variant,
+                origin, text, partNumber, pins ?? new[] { "1", "4", "3" }, true, articleVariant);
+            ReplaceLabel(sensor, Properties.Function.FUNC_TEXT, new PointD(0, -6), 1.6,
+                G.TextBase.JustificationType.TopLeft);
+            return sensor;
+        }
+
+        /// <summary>Draws an IEC-style warning triangle and fits the supplied text into the reserved area.</summary>
+        public static G.Rectangle AddWarningBox(Page page, PointD bottomLeft, PointD topRight,
+            string text, double textHeight = 2.5)
+        {
+            RequireArea(bottomLeft, topRight);
+            if (!(textHeight > 0) || Double.IsInfinity(textHeight))
+                throw new ArgumentOutOfRangeException("textHeight");
+            if (String.IsNullOrWhiteSpace(text))
+                throw new ArgumentException("Supply the warning text.", "text");
+
+            string[] lines = text.Replace("\r\n", "\n").Replace('\r', '\n').Split('\n');
+            double width = topRight.X - bottomLeft.X, height = topRight.Y - bottomLeft.Y;
+            double triangle = Math.Min(width * .22, height * .65);
+            double inset = triangle / 5;
+            double textWidth = width - triangle - 3 * inset;
+            double size = Math.Min(textHeight, Math.Min(textWidth / (lines.Max(line => line.Length) + 1),
+                (height - 2 * inset) / (1.4 * lines.Length)));
+
+            var frame = new G.Rectangle();
+            frame.Create(page);
+            frame.SetArea(bottomLeft, topRight);
+            frame.Pen = new G.Pen(7, 0, 1, .25, frame.Pen.LineEndType);
+            double left = bottomLeft.X + inset, baseY = bottomLeft.Y + (height - triangle) / 2;
+            var points = new[] { new PointD(left, baseY), new PointD(left + triangle, baseY),
+                new PointD(left + triangle / 2, baseY + triangle) };
+            for (int i = 0; i < points.Length; i++)
+            {
+                var line = new G.Line();
+                line.Create(page, points[i], points[(i + 1) % points.Length]);
+                line.Pen = frame.Pen;
+            }
+            var mark = AddZoneLabel(page, "!", new PointD(left + triangle / 2, baseY + triangle * .6), triangle * .4);
+            mark.Justification = G.TextBase.JustificationType.TopCenter;
+            double y = bottomLeft.Y + (height + 1.4 * lines.Length * size) / 2;
+            foreach (string line in lines)
+            {
+                if (line.Length != 0)
+                    AddZoneLabel(page, line, new PointD(left + triangle + inset, y), size);
+                y -= 1.4 * size;
+            }
+            return frame;
         }
 
         public static TerminalStrip AddTerminalStrip(Page page, string fullTag, PointD origin, string description = null)
