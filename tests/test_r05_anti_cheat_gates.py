@@ -177,9 +177,31 @@ class R05ReleaseTests(unittest.TestCase):
             with self.subTest(mode=mode):
                 code, report, output = self.execute(mode, inventory)
                 self.assertEqual(code, 0, report)
+                self.assertEqual(report["exitCode"], 0)
                 self.assertTrue((output / "release.zip").is_file())
                 self.assertTrue((output / "deliverables/source-coverage.json").is_file())
                 self.assertTrue((output / "deliverables/eplan-check.json").is_file())
+                visual = next(call for call in reversed(self.calls) if "--render-dir" in call)
+                self.assertEqual(Path(visual[visual.index("--render-dir") + 1]).name, "png-review")
+
+    def test_hand_drawn_panel_and_discrete_blackboxes_block_with_named_evidence(self):
+        self.audit["fakeGraphicPanelOrLegend"] = [
+            {"page": "+C1/800", "reason": "graphicPanelDevices", "panp": 0, "closedShapes": 4},
+            {"page": "+C1/800", "reason": "graphicEquipmentLegend", "lines": 15, "freeTexts": 13},
+            {"page": "+C1/800", "reason": "truncatedEquipmentLegend",
+             "truncatedText": ["其余 33 件详见部件汇总报表"]},
+        ]
+        self.audit["blackboxStandardDeviceAbuse"] = [
+            {"page": "+C1/150", "deviceTag": f"=CELL+C1-150{tag}", "symbol": "DC", "standardIecSymbols": 0}
+            for tag in ("QF1", "M1", "YV1")
+        ]
+        code, report, output = self.execute("design-review")
+        self.assertEqual((code, report["exitCode"]), (2, 2), report)
+        native = next(row for row in report["steps"] if row["step"] == "verify-design-review")
+        for gate in ("fakeGraphicPanelOrLegend", "blackboxStandardDeviceAbuse"):
+            self.assertEqual(native["evidence"][gate], self.audit[gate])
+        self.assertFalse(any(row["step"] == "pdf-visual" for row in report["steps"]))
+        self.assertFalse((output / "release.zip").exists())
 
     def test_each_native_finding_independently_blocks_even_with_zero_launcher_status(self):
         for gate in self.audit:
@@ -315,6 +337,9 @@ $flags = [Reflection.BindingFlags]'NonPublic,Static'
 $page = $r05.GetMethod('CircuitPageFailure', $flags)
 $terminal = $r05.GetMethod('HasZeroTerminalConnections', $flags)
 $panel = $r05.GetMethod('MeasurePanelDeviceCoverage', $flags)
+$fake = $r05.GetMethod('FakePanelReasons', $flags)
+$truncated = $r05.GetMethod('IsTruncatedPanelText', $flags)
+$blackbox = $r05.GetMethod('BlackboxFailure', $flags)
 $numbers = @(11, 25, 86, 105, 210, 215, 220)
 $devices = @(1..11 | ForEach-Object {"-D$_"})
 $placed = @("-D1", "-D2", "-d2", "-Other")
@@ -330,6 +355,17 @@ $placed = @("-D1", "-D2", "-d2", "-Other")
     thresholdExceededWithMissing = $panel.Invoke($null, @("C1", [string[]]$devices, [string[]]$devices[0..9], [double].90))
     completePanel = $panel.Invoke($null, @("C1", [string[]]$devices, [string[]]$devices, [double].90))
     adjustedTwoDevicePanel = $panel.Invoke($null, @("C2", [string[]]@("-D1", "-D2"), [string[]]@("-d1"), [double].50))
+    fakePanel = $fake.Invoke($null, @(0, $false, 4, 15, 13, $true))
+    realPanel = $fake.Invoke($null, @(1, $true, 10, 20, 17, $false))
+    nearThreshold = $fake.Invoke($null, @(0, $false, 3, 14, 12, $false))
+    truncated = @(@('其余 33 件详见部件汇总报表', '省略 3 件', 'remaining 5 items see BOM', 'truncated', 'All items listed') |
+        ForEach-Object { $truncated.Invoke($null, @( [string]$_ )) })
+    discrete = @(@('QF1','M1','YV1','KM1','SB1','HL1','SQ1') |
+        ForEach-Object { $blackbox.Invoke($null, @("=DEMO+C1-150$_", 0)) })
+    legal = @(@('PS1','SD1','UF1','VFD1','PLC1','IM1','SW1','GW1','HMI1','KAS1','RB1','XP1') |
+        Where-Object { $null -ne $blackbox.Invoke($null, @("=DEMO+C1-150$_", 0)) })
+    mixedPage = $blackbox.Invoke($null, @("=DEMO+C1-150M1", 5))
+    unknownOnlyPage = $blackbox.Invoke($null, @("=DEMO+C1-150DEVICE1", 0))
 } | ConvertTo-Json -Depth 4 -Compress
 """
         result = run([powershell, "-NoProfile", "-NonInteractive", "-Command", script],
@@ -351,3 +387,12 @@ $placed = @("-D1", "-D2", "-d2", "-Other")
         self.assertTrue(report["thresholdExceededWithMissing"]["failed"])
         self.assertFalse(report["completePanel"]["failed"])
         self.assertFalse(report["adjustedTwoDevicePanel"]["failed"])
+        self.assertEqual(report["fakePanel"], ["graphicPanelDevices", "graphicEquipmentLegend",
+                                               "truncatedEquipmentLegend"])
+        self.assertEqual(report["realPanel"], [])
+        self.assertEqual(report["nearThreshold"], [])
+        self.assertEqual(report["truncated"], [True, True, True, True, False])
+        self.assertEqual(report["discrete"], ["standardDeviceOnBlackboxOnlyPage"] * 7)
+        self.assertEqual(report["legal"], [])
+        self.assertEqual(report["mixedPage"], "standardDeviceInBlackbox")
+        self.assertEqual(report["unknownOnlyPage"], "unclassifiedBlackboxOnlyPage")

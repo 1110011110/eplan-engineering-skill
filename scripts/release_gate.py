@@ -101,7 +101,10 @@ def numbers(items, label):
     return ",".join(str(item) for item in sorted(set(items)))
 
 
-NATIVE_SUBSTANCE_GATES = ("graphicsPagesInCircuitRange", "zeroConnectionTerminals", "panelCoverageFailures")
+NATIVE_SUBSTANCE_GATES = (
+    "graphicsPagesInCircuitRange", "zeroConnectionTerminals", "panelCoverageFailures",
+    "fakeGraphicPanelOrLegend", "blackboxStandardDeviceAbuse",
+)
 
 
 def native_check_error_gate(path):
@@ -228,7 +231,8 @@ def gate(args):
         pdf = to / "project.pdf"
         visual = to / "visual.json"
         flags = [*python("qa_pdf_visual.py"), pdf, "--schematic-pages", design_pages,
-                 "--native-audit", to / "audit.json", "--jump-pages", jump_pages, "--output", visual]
+                 "--native-audit", to / "audit.json", "--jump-pages", jump_pages, "--output", visual,
+                 "--render-dir", to / "png-review"]
         if panel_pages:
             flags += ["--panel-pages", numbers(panel_pages, "panel")]
         references = sorted(set(deliverables["designPdfPageIndexes"]) -
@@ -298,6 +302,7 @@ def gate(args):
             report["passed"] = True
     except (GateFailure, OSError, ValueError, KeyError, TypeError, zipfile.BadZipFile) as exc:
         report["error"] = str(exc)
+    report["exitCode"] = 0 if report["passed"] else 2
     write_json(target / "release-gate.json", report)
     return report
 

@@ -67,6 +67,15 @@ class SkillContractTests(unittest.TestCase):
                     "disallowZeroConnectionTerminals", "legacyRedrawRequiresSourceManifest"):
             self.assertIs(gates[key], True)
 
+    def test_release_receipt_and_native_drawing_contract_in_both_documents(self):
+        for path in (ROOT / "SKILL.md", ROOT / "references/04-native-workflow-and-qa.md"):
+            with self.subTest(document=path.name):
+                text = path.read_text(encoding="utf-8")
+                for phrase in ("PANP", "ReportBlock", "G.Rectangle", "G.Line", "G.Text", "截断",
+                               "Blackbox", "IEC", "硬性交付回执契约", "release_gate.py", "release-gate.json",
+                               "退出码", "设计页数与连接数", "覆盖率", "Error", "高清 PNG"):
+                    self.assertIn(phrase, text)
+
 
 class ConfigInitializerTests(unittest.TestCase):
     def test_dry_run_creates_no_directory(self):

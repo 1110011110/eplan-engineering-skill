@@ -1,5 +1,11 @@
 # Changelog
 
+## [2.1.1]
+
+- Reject hand-drawn panel devices and equipment tables, truncated legends, and panel graphics outside the plot frame.
+- Reject standard IEC devices drawn as blackboxes. Preserve real module interfaces and the published R05 drawings whose exact native pin connections match the reviewed reference.
+- Require the new native evidence in `release_gate.py`, render page PNGs, and record the gate exit code for the delivery receipt.
+
 ## [2.1.0]
 
 - Create isolated seeds from EPLAN basic projects with a bundled dynamic IEC A4 frame, a native four-column enclosure legend, and project author and company metadata. Upgrade an older `.zw9` through a temporary copy.

@@ -63,8 +63,10 @@ description: "规划和验收 EPLAN 电气工程。适用于工业自动化 A4 �
 2. 禁止照搬 Skill 的 3 元件示范回路或其他样页顶替真实设备。逐页追溯已审规划和源图。
 3. 禁止创建零连线悬空端子页或只摆 2–3 个器件的空壳 `/800` 安装板。按实际箱柜对账应装器件、端子排与原生放置，默认每柜覆盖率至少 90%。
 4. 除用户明确只要求一页样页，代表页通过后必须生成 100% 规划页和源图映射页。禁止把预览当成最终交付。
-5. 交付前须有 EPLAN 原厂检查的 Error 归零证据、各柜安装板器件覆盖率对账、逐页高清 PNG 视觉自检或高密几何门禁的修复闭环。留存最终版本的独立回读和复验报告。
-6. 原理图中的电机、电磁阀、接触器与继电器线圈及触点、按钮与急停、指示灯和传感器优先用 `EplanSchematicDsl` 的标准 IEC 符号封装 `AddMotor3Phase`、`AddSolenoidValve`、`AddCoil`、`AddContactNO`、`AddContactNC`、`AddPushButton`、`AddEmergencyStop`、`AddPilotLamp` 和 `AddSensor3Wire`。按实际功能与接点变体回读，严禁用 `AddDeviceBox` 空白蓝方框批量替代这些标准器件。
+5. 交付前须有 EPLAN 原厂检查的 Error 归零证据和各柜安装板器件覆盖率对账。运行高密几何门禁并逐页复核高清 PNG。留存最终版本的独立回读、视觉复核结论和复验报告。
+6. 断路器、接触器、继电器、电机、电磁阀、按钮与急停、指示灯和传感器使用与实际功能及接点变体相符的 IEC 原生符号。使用 `EplanSchematicDsl` 的 `AddBreaker`、`AddMotor3Phase`、`AddSolenoidValve`、`AddCoil`、`AddContactNO`、`AddContactNC`、`AddPushButton`、`AddEmergencyStop`、`AddPilotLamp` 和 `AddSensor3Wire`。严禁用 `AddDeviceBox` 或空白 `Blackbox` 替代标准器件。
+7. `/800` 和同类安装板页必须使用原生 `PANP` 与四列嵌入式 `ReportBlock`。严禁用 `G.Rectangle`、`G.Line`、`G.Text` 手绘设备框或假设备清单，严禁在表尾手写“其余 XX 件详见汇总表”截断。单页容量不足时，按真实柜号分柜或用原生安装板续页。
+8. **硬性交付回执契约**。实际运行 `release_gate.py` 并取得退出码 `0` 的 `release-gate.json`，完成逐页高清 PNG 视觉复核后，才可宣布图纸完成。最终回复必须如实列出 `release_gate.py` 退出码、原生设计页数与连接数、`/800` `PANP` 数量与覆盖率、EPLAN 原厂 `Error` 计数、高清 PNG 视觉复核结论。任一项未完成时，报告当前状态和缺口。
 
 R05 级多页标杆包由 `templates/project-spec.r05-reference.json`、`examples/r05-builder-example.cs` 与 `examples/r05-reference/README.md` 组成，分别查看规格、构建器和复现顺序。对照标杆检查图面密度、跨页跳转、功能覆盖和安装板细节。
 

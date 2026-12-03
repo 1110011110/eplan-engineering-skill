@@ -60,6 +60,10 @@ python scripts/release_gate.py --project project.elk --plan project-spec.json --
 
 总门禁从独立副本取证。原生审计以 `--plan` 检查遗失设计页。PDF 根据原生页索引筛选跳转检查范围，拒绝自环和失效目标。报告统一写入 `release-gate.json`。缺少必备页、原生报表、交互跳转、配套文档或恢复证据均会阻断交付。
 
+- 使用原生 `PANP` 放置安装板器件，使用原生四列嵌入式 `ReportBlock` 生成清单。严禁拿 `G.Rectangle`、`G.Line` 或 `G.Text` 手绘器件和设备表，也严禁用“其余 XX 件详见汇总表”截断。容量不足时按真实柜号分柜或用原生安装板续页。手绘替代和截断由 `fakeGraphicPanelOrLegend` 拦截，越框由原生几何门禁检查。
+- 使用原生 IEC 符号绘制断路器、接触器、继电器、电机、电磁阀、按钮、指示灯和传感器。空白 `Blackbox` 替代标准器件时，`blackboxStandardDeviceAbuse` 记录页和位号。电源、驱动、PLC、网络设备及复杂接口可使用对应的黑盒表示。复杂接口可在已审核规格的 `blackboxInterfaces` 填写完整 `page`、`tag`、`partNumber`、`role` 和 `pins`。支持 `encoder-interface` 与 `multi-pin-interface`，逐项核对至少四个已连接的原生针脚。既有 R05 标杆的旧接口以已验收的确切部件、位号和原生连接拓扑核验。
+- **硬性交付回执契约**。实际运行 `release_gate.py`，核对 `release-gate.json` 退出码为 `0`，逐页查看 `png-review/` 中的高清 PNG 后才宣布图纸完成。最终回复列出退出码、原生设计页数与连接数、`/800` `PANP` 数量与覆盖率、EPLAN 原厂 `Error` 计数和高清 PNG 视觉复核结论。发现缺口时如实报告，修复后重新取证。
+
 `generate-pages <working.elk> <project-spec.json> <report.json>` 执行对应的原生页族生成器。按 `--pages` 或 `--cabinet` 限定范围。替换现有页须在该页规格明确 `replaceExisting`，缺证据时保留已存在页面。默认归档生成前的工程，已有可用回退基线时可用 `--no-backup`。宏偏移可用 `--macro-cache` 复用。生成报告列出未解决的接点、图形、尺寸等条件，按真实回读核验每个选中页。[工程规格示例](../templates/project-spec.example.json)
 
 ### 双引擎的输入和验收

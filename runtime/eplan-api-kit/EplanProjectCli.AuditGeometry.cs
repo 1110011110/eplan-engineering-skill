@@ -670,8 +670,9 @@ namespace EplanEngineering.Runtime
             var outOfFrame = new List<object>();
             var unavailableFrames = new List<object>();
             var unreadablePlacements = new List<object>();
-            foreach (var page in drawings.Where(item => item.ReportBlock == null))
+            foreach (var page in drawings.Where(item => item.ReportBlock == null || IsPanelDrawing(item)))
             {
+                bool panelDrawing = IsPanelDrawing(page);
                 var placements = page.AllPlacements.Where(item => item.IsValid && item.IsPlaced && !(item is MacroBox)).ToArray();
                 var frame = ReadPageFrame(page, placements.OfType<Function>()
                     .Any(function => physicalFunctions.Contains(Id(function))));
@@ -691,9 +692,11 @@ namespace EplanEngineering.Runtime
                     bool physicalFunction = function != null && physicalFunctions.Contains(Id(function));
                     if (shape == null)
                     {
-                        if (physicalFunction)
+                        if (physicalFunction || (panelDrawing &&
+                            (item is G.Line || item is G.PolyLine || item is G.Rectangle || item is G.Text)))
                             unreadablePlacements.Add(new { page = page.Name, objectId = Id(item),
-                                deviceTag = function.Name, symbol = Symbol(function) });
+                                deviceTag = function == null ? null : function.Name,
+                                symbol = function == null ? null : Symbol(function), kind = item.GetType().Name });
                         continue;
                     }
                     bool useDrawingBounds = physicalFunction && frame.DrawingBounds != null;

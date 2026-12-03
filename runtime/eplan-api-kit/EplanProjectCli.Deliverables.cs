@@ -35,13 +35,16 @@ namespace EplanEngineering.Runtime
             public int[] schematicPdfPageIndexes { get; set; }
             public object[] graphicsPagesInCircuitRange { get; set; }
             public object[] zeroConnectionTerminals { get; set; }
+            public object[] fakeGraphicPanelOrLegend { get; set; }
+            public object[] blackboxStandardDeviceAbuse { get; set; }
             public PanelDeviceCoverage[] panelDeviceCoverage { get; set; }
             public PanelDeviceCoverage[] panelCoverageFailures { get; set; }
             public string[] repairActions { get; set; }
             public int requiredFailures { get; set; }
         }
 
-        private static DeliverySummary InspectDeliverables(Project project, Page[] pages, Dictionary<string, string> options)
+        private static DeliverySummary InspectDeliverables(Project project, Page[] pages, Dictionary<string, string> options,
+            Connection[] connections = null)
         {
             string mode = Option(options, "--delivery-mode");
             if (mode != null && mode != "design-review" && mode != "full-release")
@@ -105,10 +108,14 @@ namespace EplanEngineering.Runtime
             cabinetIds.UnionWith(panels.Keys);
             var graphics = NoGraphicsInCircuitRange(project, pages);
             var zeroTerminals = ZeroConnectionTerminalsGate(functions);
+            var fakePanels = FakeGraphicPanelOrLegendGate(pages);
+            var blackboxes = BlackboxStandardDeviceAbuseGate(pages,
+                connections ?? new DMObjectsFinder(project).GetConnections(null), spec);
             var coverage = PanelDeviceCoverageGate(cabinetIds, panels, functions, plannedDevices,
                 ReadMinimumPanelCoverage(spec));
             var coverageFailures = coverage.Where(row => row.failed).ToArray();
-            int substanceFailures = graphics.Length + zeroTerminals.Length + coverageFailures.Length;
+            int substanceFailures = graphics.Length + zeroTerminals.Length + coverageFailures.Length +
+                fakePanels.Length + blackboxes.Length;
             var missingPanels = cabinetIds.Where(cabinet => !panels.ContainsKey(cabinet))
                 .OrderBy(item => item, StringComparer.OrdinalIgnoreCase).ToArray();
             var installedPanels = cabinetIds.Where(panels.ContainsKey).SelectMany(cabinet => panels[cabinet]).ToArray();
@@ -140,6 +147,8 @@ namespace EplanEngineering.Runtime
                 .ToList();
             if (graphics.Length != 0) actions.Add("Build the flagged /10–/799 pages as native electrical designs.");
             if (zeroTerminals.Length != 0) actions.Add("Wire each flagged non-spare terminal to its actual endpoints.");
+            if (fakePanels.Length != 0) actions.Add("Replace graphic devices and legends with native PANP and four-column report blocks.");
+            if (blackboxes.Length != 0) actions.Add("Use standard IEC symbols for the flagged discrete devices.");
             if (allDesign.Length == 0) actions.Add("Generate the project design pages before delivery.");
             return new DeliverySummary {
                 mode = mode, planChecked = planPath != null, plannedDesignPages = planned, missingPlannedPages = missingPlanned,
@@ -154,6 +163,7 @@ namespace EplanEngineering.Runtime
                 schematicPdfPageIndexes = allDesign.Where(row => IsNativeSchematic(row.native.PageType))
                     .Select(row => row.pdfPageIndex).ToArray(),
                 graphicsPagesInCircuitRange = graphics, zeroConnectionTerminals = zeroTerminals,
+                fakeGraphicPanelOrLegend = fakePanels, blackboxStandardDeviceAbuse = blackboxes,
                 panelDeviceCoverage = coverage, panelCoverageFailures = coverageFailures,
                 repairActions = actions.ToArray(),
                 requiredFailures = mode == null ? substanceFailures : designFailures + (mode == "full-release" ? missingReports.Length : 0)

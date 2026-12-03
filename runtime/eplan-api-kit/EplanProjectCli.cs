@@ -344,7 +344,7 @@ namespace EplanEngineering.Runtime
             }
 
             var geometry = AuditGeometry(pages, functions, wireConnections, pinSet);
-            var deliverables = InspectDeliverables(project, pages, options);
+            var deliverables = InspectDeliverables(project, pages, options, connections);
             var standards = AuditDrawingStandards(pages, functions, wireConnections,
                 Option(options, "--expected-frame"), Option(options, "--delivery-mode") != null);
             var mainCables = functions.OfType<Cable>().Where(item => item.IsMainFunction).ToArray();
