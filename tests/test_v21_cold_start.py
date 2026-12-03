@@ -87,10 +87,9 @@ class ColdStartAssets(unittest.TestCase):
                         seed.index('WriteJson(Path.Combine(outputDirectory, "eplan-working-copy.json")'))
         self.assertIn('approvedWorkingCopy = true', seed)
         self.assertIn('ImportLocalProjectMasterData(project, inputs[index], names[index], "Forms")', release)
-        self.assertIn('finally { settings.SetStringSetting(key, original, 0); }', release)
-        for attribute in ("PROJ_CREATOR", "PROJ_COMPANYNAME", "PROJ_INSTALLATIONNAME"):
-            self.assertIn("project.Properties." + attribute, seed)
-            self.assertIn("check.Properties." + attribute, seed)
+        self.assertIn('settings.SetStringSetting(key, original, 0);', release)
+        self.assertIn("SetTitleFields(project, titleChanges);", seed)
+        self.assertIn("VerifyTitleFields(check, titleChanges);", seed)
         self.assertLess(seed.index("articleSync = EnsureProjectArticles"), seed.index("EplanStandardGenerators.Generate"))
         self.assertIn("public static void HydrateProjectArticles(Project project", articles)
         self.assertIn("article.Create(project, number, variant)", articles)

@@ -44,7 +44,7 @@ namespace EplanEngineering.Runtime
                 case "audit": permitted = new[] { "--delivery-mode", "--plan", "--expected-frame" }; break;
                 case "verify-all": permitted = new[] { "--tasks", "--scheme", "--delivery-mode", "--plan", "--expected-frame" }; break;
                 case "create-seed": permitted = new[] { "--keep-pages", "--forms", "--frame", "--apply-frame",
-                    "--from-eplan-base", "--author", "--company", "--project-description" }; break;
+                    "--from-eplan-base", "--project-name", "--author", "--company", "--project-description" }; break;
                 case "generate-pages": permitted = new[] { "--pages", "--cabinet", "--no-backup", "--macro-cache",
                     "--catalog", "--macro-dir" }; break;
                 case "sync-articles": permitted = new[] { "--spec", "--catalog", "--macro-dir" }; break;
@@ -226,6 +226,7 @@ namespace EplanEngineering.Runtime
         {
             return new
             {
+                reportQuality = ReadReportQuality(project, pages),
                 pages = pages.Select(page => new
                 {
                     page = page.Name,
@@ -261,6 +262,7 @@ namespace EplanEngineering.Runtime
 
         private static object ProbePanel(Project project, Page[] pages)
         {
+            var macroEvidence = new Dictionary<string, PanelMacroReadback>(StringComparer.OrdinalIgnoreCase);
             var panelPages = pages.Where(page => page.PageType == DocumentTypeManager.DocumentType.PanelLayout ||
                 page.Functions.Any(function => Symbol(function) == "PAN" || Symbol(function) == "PANP")).ToArray();
             var panelPartNumbers = new HashSet<string>(panelPages.SelectMany(page => page.Functions)
@@ -275,6 +277,8 @@ namespace EplanEngineering.Runtime
                     scale = Read(() => page.Properties.PAGE_SCALE),
                     panels = page.Functions.Where(item => Symbol(item) == "PAN").Select(PanelObject).ToArray(),
                     articlePlacements = page.Functions.Where(item => Symbol(item) == "PANP").Select(PanelObject).ToArray(),
+                    panelOutlineEvidence = page.Functions.Where(item => Symbol(item) == "PANP")
+                        .Select(item => PanelOutline(item, macroEvidence)).ToArray(),
                     macroBoxes = page.AllPlacements.OfType<MacroBox>().Where(item => item.IsValid).Select(
                         item => new { objectId = Id(item), location = Coordinates(item.Location) }).ToArray()
                 }).ToArray(),
@@ -286,34 +290,54 @@ namespace EplanEngineering.Runtime
             };
         }
 
-        private static object ReadPanelMacro(Project project, string reference)
+        private sealed class PanelMacroReadback
         {
+            public string reference, status, detail;
+            public int[] representationTypes = new int[0], articlePlacementVariants = new int[0];
+        }
+
+        private static PanelMacroReadback ReadPanelMacro(Project project, string reference)
+        {
+            var result = new PanelMacroReadback { reference = reference, status = "unsupportedLocalPath" };
             try
             {
+                string installed = PathMap.SubstitutePath("$(MD_MACROS)");
                 string path = PathMap.SubstitutePath(reference);
                 if (!Path.IsPathRooted(path))
-                    path = Path.Combine(PathMap.SubstitutePath("$(MD_MACROS)"), path);
+                    path = Path.Combine(installed, path);
                 if (!Path.IsPathRooted(path) || path.StartsWith("\\\\", StringComparison.Ordinal) ||
                     !String.Equals(Path.GetExtension(path), ".ema", StringComparison.OrdinalIgnoreCase))
-                    return new { reference, status = "unsupportedLocalPath" };
+                    return result;
                 path = Path.GetFullPath(path);
                 if (new DriveInfo(Path.GetPathRoot(path)).DriveType == DriveType.Network)
-                    return new { reference, status = "networkMacroNotRead" };
-                if (!File.Exists(path))
-                    return new { reference, status = "missing" };
+                { result.status = "networkMacroNotRead"; return result; }
+                string extra = Environment.GetEnvironmentVariable("EPLAN_PANEL_MACRO_ROOTS") ?? "";
+                var localRoots = extra.Split(new[] { Path.PathSeparator }, StringSplitOptions.RemoveEmptyEntries)
+                    .Concat(new[] { installed, Path.GetDirectoryName(project.ProjectLinkFilePath) });
+                if (!localRoots.Where(root => !String.IsNullOrWhiteSpace(root) && Path.IsPathRooted(root))
+                    .Any(root => path.StartsWith(Path.GetFullPath(root).TrimEnd(Path.DirectorySeparatorChar) +
+                        Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)))
+                { result.status = "externalLibraryNotRead"; return result; }
+                if (!File.Exists(path)) { result.status = "missing"; return result; }
+                if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0) return result;
+                for (var folder = new DirectoryInfo(Path.GetDirectoryName(path)); folder != null; folder = folder.Parent)
+                    if ((folder.Attributes & FileAttributes.ReparsePoint) != 0) return result;
                 // Native read without placement works for a locally available macro under a read-only project.
                 using (var macro = new WindowMacro())
                 {
                     macro.Open(path, project, false);
                     var types = macro.RepresentationTypes;
                     var type2d = WindowMacro.Enums.RepresentationType.ArticlePlacement;
-                    return new { reference, status = "read", representationTypes = types.Select(type => (int)type).ToArray(),
-                        articlePlacementVariants = types.Contains(type2d) ? macro.GetVariants(type2d) : new int[0] };
+                    result.status = "read";
+                    result.representationTypes = types.Select(type => (int)type).ToArray();
+                    if (types.Contains(type2d)) result.articlePlacementVariants = macro.GetVariants(type2d);
                 }
             }
-            catch (ArgumentException ex) { return new { reference, status = "unreadable", detail = ex.Message }; }
-            catch (IOException ex) { return new { reference, status = "unreadable", detail = ex.Message }; }
-            catch (BaseException ex) { return new { reference, status = "unreadable", detail = ex.Message }; }
+            catch (ArgumentException ex) { result.status = "unreadable"; result.detail = ex.Message; }
+            catch (IOException ex) { result.status = "unreadable"; result.detail = ex.Message; }
+            catch (UnauthorizedAccessException ex) { result.status = "unreadable"; result.detail = ex.Message; }
+            catch (BaseException ex) { result.status = "unreadable"; result.detail = ex.Message; }
+            return result;
         }
 
         private static object Audit(Project project, Page[] pages, Connection[] connections,

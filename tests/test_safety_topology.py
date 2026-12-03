@@ -1,0 +1,78 @@
+"""Exercise the native topology decisions without starting EPLAN or using a license."""
+
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+
+
+ROOT = Path(__file__).resolve().parents[1]
+CSC = Path(os.environ.get("WINDIR", "")) / "Microsoft.NET/Framework64/v4.0.30319/csc.exe"
+
+
+@unittest.skipUnless(CSC.is_file(), "Windows .NET Framework C# compiler required")
+class NativeTopologyTests(unittest.TestCase):
+    def test_safety_cross_page_and_structure_rules(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory)
+            harness = path / "TopologyCases.cs"
+            harness.write_text(HARNESS, encoding="utf-8")
+            exe = path / "TopologyCases.exe"
+            subprocess.run([str(CSC), "/nologo", "/codepage:65001", "/langversion:5", f"/out:{exe}",
+                            str(ROOT / "runtime/eplan-api-kit/TopologyRules.cs"), str(harness)],
+                           check=True, capture_output=True)
+            result = subprocess.run([str(exe)], capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+
+HARNESS = r"""
+using System;
+using System.Linq;
+using EplanEngineering.Runtime;
+
+class TopologyCases {
+    static SafetyPin Pin(string name, string peer, string owner = "KSR1") {
+        return new SafetyPin { Page = "/600", Owner = owner, Name = name, Peer = peer };
+    }
+    static void Check(bool condition, string reason) {
+        if (!condition) throw new Exception(reason);
+    }
+    static void Main() {
+        Check(!TopologyRules.InCircuitBand(9) && TopologyRules.InCircuitBand(10) &&
+              TopologyRules.InCircuitBand(749) && !TopologyRules.InCircuitBand(750), "schematic page range");
+        Check(TopologyRules.CrossPageFailure(15, 0, false) == "missingInterruptionPoints", "15 disconnected circuits");
+        Check(TopologyRules.CrossPageFailure(3, 2, false) == "noCrossPageInterruptionGroup", "same-page pair");
+        Check(TopologyRules.CrossPageFailure(2, 0, false) == null, "two-page boundary");
+        Check(TopologyRules.CrossPageFailure(13, 103, true) == null, "R05 cross-page power distribution");
+        Check(TopologyRules.IsSafetyPage(600, "", false) && TopologyRules.IsSafetyPage(699, "", false) &&
+              TopologyRules.IsSafetyPage(30, "安全回路", false) && TopologyRules.IsSafetyPage(30, "", true) &&
+              !TopologyRules.IsSafetyPage(30, "Maintenance sockets", false), "explicit and numbered safety pages");
+        Check(TopologyRules.MalformedTag("=CELL+-A8") && TopologyRules.MalformedTag("+-X1:2") &&
+              !TopologyRules.MalformedTag("=CELL+C1-A8") && !TopologyRules.MalformedTag("-A8"), "empty location");
+        var r05 = new[] { Pin("S11", "contact1:11"), Pin("S12", "contact1:12"),
+                          Pin("S21", "contact2:11"), Pin("S22", "contact2:12") };
+        Check(TopologyRules.HasIndependentChannels(r05), "R05 /600 has two connected contact paths");
+        Check(!TopologyRules.HasIndependentChannels(new SafetyPin[0]), "five unconnected boxes");
+        Check(!TopologyRules.HasIndependentChannels(r05.Take(2)), "one contact path");
+        Check(!TopologyRules.HasIndependentChannels(r05.Take(3)), "missing second-channel return");
+        Check(!TopologyRules.HasIndependentChannels(new[] { Pin("A1", "supply:1"), Pin("A2", "supply:2") }),
+              "ordinary power supply");
+        Check(!TopologyRules.HasIndependentChannels(new[] { Pin("OSSD1", "PLC:1"), Pin("OSSD2", "PLC:1") }),
+              "channels bridged onto the same native target");
+        Check(!TopologyRules.HasIndependentChannels(new[] { Pin("OSSD1", "PLC:1"), Pin("OSSD2", "PLC:2", "B2") }),
+              "unrelated devices cannot supply each other's missing channel");
+        Check(TopologyRules.HasIndependentChannels(new[] { Pin("OSSD1", "PLC:1"), Pin("OSSD2", "PLC:2") }),
+              "two independent outputs of the same device");
+        var vendor = new[] { Pin("IN_A", "B1|Q_A"), Pin("IN_B", "B1|Q_B") };
+        var routes = new[] {
+            new SafetyRoute { Channel="A", From="KSR1|IN_A", To="B1|Q_A" },
+            new SafetyRoute { Channel="B", From="B1|Q_B", To="KSR1|IN_B" }
+        };
+        Check(TopologyRules.MatchesReviewedChannels(vendor, routes), "approved manufacturer-specific pins");
+        Check(!TopologyRules.MatchesReviewedChannels(vendor.Take(1).ToArray(), routes), "declared channel missing from the saved project");
+        routes[1].From = "B1|Q_A";
+        Check(!TopologyRules.MatchesReviewedChannels(vendor, routes), "actual peer differs from the planned one");
+    }
+}
+"""

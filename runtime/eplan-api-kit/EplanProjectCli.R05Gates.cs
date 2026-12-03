@@ -3,9 +3,6 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Linq;
-using System.Security.Cryptography;
-using System.Text;
-using System.Text.RegularExpressions;
 using Eplan.EplApi.DataModel;
 using Eplan.EplApi.DataModel.EObjects;
 using G = Eplan.EplApi.DataModel.Graphics;
@@ -82,7 +79,7 @@ namespace EplanEngineering.Runtime
             return page.PageType == DocumentType.PanelLayout || IsMountingPlatePage(page.Name);
         }
 
-        private static IEnumerable<Placement> OrdinaryPanelGraphics(IEnumerable<Placement> placements)
+        private static IEnumerable<Placement> OrdinaryPanelGraphics(IEnumerable<Placement> placements, bool skipArticles)
         {
             foreach (var item in placements)
             {
@@ -91,44 +88,150 @@ namespace EplanEngineering.Runtime
                 var group = item as Group;
                 if (group == null) yield return item;
                 else
-                    foreach (var nested in OrdinaryPanelGraphics(group.SubPlacements))
-                        yield return nested;
+                {
+                    var children = group.SubPlacements;
+                    var articles = skipArticles ? children.OfType<Function>().Where(f => Symbol(f) == "PANP").ToArray() :
+                        new Function[0];
+                    var article = articles.Length == 1 ? Bounds.Of(articles[0].GetBoundingBox()) : null;
+                    foreach (var nested in OrdinaryPanelGraphics(children, skipArticles))
+                    {
+                        var b = article == null ? null : Bounds.Of(nested.GetBoundingBox());
+                        if (b == null || b.Left < article.Left - .01 || b.Bottom < article.Bottom - .01 ||
+                            b.Right > article.Right + .01 || b.Top > article.Top + .01) yield return nested;
+                    }
+                }
             }
+        }
+
+        private static bool IsClosedPanelShape(Placement item)
+        {
+            return item is G.Rectangle || (item is G.PolyLine && ((G.PolyLine)item).Closed);
+        }
+
+        private static string[] HandDrawnPanelLabels(Placement[] graphics, Function[] plates)
+        {
+            Func<Placement, PanelShapeBounds> bounds = p => {
+                var b = Bounds.Of(p.GetBoundingBox());
+                return b == null ? null : new PanelShapeBounds(b.Left, b.Bottom, b.Right, b.Top);
+            };
+            var labels = graphics.OfType<G.Text>().Select(t => Tuple.Create(Read(() => t.Contents), t.Location.X, t.Location.Y));
+            var lineRectangles = graphics.OfType<G.Line>().GroupBy(line => line.LayerId).SelectMany(layer =>
+                PanelLineRectangles.Find(layer.Select(line =>
+                    Tuple.Create(line.StartPoint.X, line.StartPoint.Y, line.EndPoint.X, line.EndPoint.Y))));
+            var closed = graphics.Where(IsClosedPanelShape).Select(bounds).Concat(lineRectangles);
+            return R05GateRules.HandDrawnLabels(closed, plates.Select(bounds), labels);
+        }
+
+        private sealed class PanelOutlineReadback
+        {
+            public string deviceTag, reason, macroSourceStatus, outlineEvidence;
+            public int interiorGraphics;
+            public int[] sourceRt6Variants = new int[0];
+        }
+
+        private static PanelOutlineReadback PanelOutline(Function placement, Dictionary<string, PanelMacroReadback> macros)
+        {
+            // A mounted article saves its RT=6 graphics in the same group as its PANP.
+            // The PANP's own GetGraphics() is always a rectangle, even on a correct detailed placement.
+            var group = placement.Group;
+            var outline = Bounds.Of(placement.GetBoundingBox());
+            int details = 0;
+            var directions = new HashSet<string>(StringComparer.Ordinal);
+            bool shaped = false;
+            if (group != null && group.IsValid && outline != null &&
+                group.SubPlacements.OfType<Function>().Count(f => Symbol(f) == "PANP") == 1)
+            {
+                foreach (var item in OrdinaryPanelGraphics(group.SubPlacements, false).OfType<G.GraphicalPlacement>())
+                {
+                    if (item is G.TextBase) continue;
+                    var b = Bounds.Of(item.GetBoundingBox());
+                    if (b != null && R05GateRules.HasInteriorDetail(outline.Left, outline.Bottom, outline.Right,
+                        outline.Top, b.Left, b.Bottom, b.Right, b.Top))
+                    {
+                        details++;
+                        var line = item as G.Line;
+                        if (line == null) shaped = true;
+                        else directions.Add(b.Width < .01 ? "vertical" : b.Height < .01 ? "horizontal" : "diagonal");
+                    }
+                    else if (item is G.PolyLine && ((G.PolyLine)item).NumberOfPoints > 4 && b != null &&
+                        Enumerable.Range(0, ((G.PolyLine)item).NumberOfPoints).Select(((G.PolyLine)item).GetPointAt)
+                        .Any(p => R05GateRules.HasInteriorDetail(outline.Left, outline.Bottom,
+                            outline.Right, outline.Top, p.X, p.Y, p.X, p.Y)))
+                    {
+                        details++;
+                        shaped = true;
+                    }
+                }
+            }
+            // Bind the saved geometry to the exact native article variant; portable projects can
+            // retain the embedded graphics after the authoring workstation's macro library is moved.
+            var evidence = new PanelOutlineReadback { deviceTag = placement.Name, interiorGraphics = details,
+                macroSourceStatus = "none", outlineEvidence = "unverified" };
+            bool bound = false;
+            foreach (var reference in placement.ArticleReferences)
+            {
+                var article = reference.Article;
+                if (article == null || !article.IsValid || String.IsNullOrWhiteSpace(reference.PartNr)) continue;
+                string macro = Read(() => article.Properties.ARTICLE_GROUPSYMBOLMACRO);
+                bool panelSpecific = !String.IsNullOrWhiteSpace(macro);
+                if (!panelSpecific) macro = Read(() => article.Properties.ARTICLE_MACRO);
+                if (!macro.EndsWith(".ema", StringComparison.OrdinalIgnoreCase)) continue;
+                PanelMacroReadback source;
+                if (!macros.TryGetValue(macro, out source))
+                    macros[macro] = source = ReadPanelMacro(placement.Page.Project, macro);
+                evidence.macroSourceStatus = source.status;
+                evidence.sourceRt6Variants = source.articlePlacementVariants;
+                string kind = R05GateRules.PanelMacroEvidence(source.status, source.articlePlacementVariants.Length,
+                    panelSpecific, details, shaped, directions.Count);
+                if (kind != null) { evidence.outlineEvidence = kind; bound = true; break; }
+            }
+            evidence.reason = R05GateRules.PanelOutlineFailure(bound, details, shaped, directions.Count);
+            return evidence;
         }
 
         private static object[] FakeGraphicPanelOrLegendGate(Page[] pages)
         {
             var findings = new List<object>();
+            var macros = new Dictionary<string, PanelMacroReadback>(StringComparer.OrdinalIgnoreCase);
             foreach (var page in pages.Where(IsPanelDrawing))
             {
-                var graphics = OrdinaryPanelGraphics(page.AllFirstLevelPlacements).ToArray();
-                int closedShapes = graphics.Count(item => item is G.Rectangle ||
-                    (item is G.PolyLine && ((G.PolyLine)item).Closed));
+                var graphics = OrdinaryPanelGraphics(page.AllFirstLevelPlacements, true).ToArray();
+                int closedShapes = graphics.Count(IsClosedPanelShape);
                 int lines = graphics.Count(item => item is G.Line);
                 var texts = graphics.OfType<G.Text>().Select(item => Read(() => item.Contents)).ToArray();
                 var truncated = texts.Where(R05GateRules.IsTruncatedPanelText).Distinct().ToArray();
-                int panp = page.Functions.Count(item => IsNativePlacedFunction(item) && Symbol(item) == "PANP");
+                var articles = page.Functions.Where(item => IsNativePlacedFunction(item) && Symbol(item) == "PANP").ToArray();
+                int panp = articles.Length;
+                var labelled = HandDrawnPanelLabels(graphics, page.Functions.Where(f => Symbol(f) == "PAN").ToArray());
                 bool nativeLegend = PanelLegendReferences(page).Any();
                 foreach (var reason in R05GateRules.FakePanelReasons(panp, nativeLegend, closedShapes,
-                    lines, texts.Length, truncated.Length != 0))
+                    lines, texts.Length, truncated.Length != 0).Concat(R05GateRules.LabelledPanelReasons(labelled.Length)))
                     findings.Add(new {
                         page = page.Name, reason, panp, nativeLegend, closedShapes, lines, freeTexts = texts.Length,
-                        truncatedText = truncated,
+                        truncatedText = truncated, handDrawnDeviceLabels = labelled,
                         repairHint = "Place native PANP, insert the native four-column enclosure legend, and split crowded layouts across cabinets or continuation pages."
                     });
+                foreach (var placement in articles)
+                {
+                    var shape = PanelOutline(placement, macros);
+                    if (shape.reason != null) findings.Add(new { page = page.Name, shape.deviceTag, shape.reason,
+                        shape.interiorGraphics, shape.macroSourceStatus, shape.sourceRt6Variants, shape.outlineEvidence,
+                        repairHint = "Bind the exact native article variant and place its detailed RT=6 macro; verify its saved interior graphics." });
+                }
             }
             return findings.ToArray();
         }
 
         private sealed class BlackboxConnection
         {
-            public string Page, Name, Pin, Local, Peer;
+            public string Page, Name, Pin, Local, Peer, ObjectId, PeerPage;
         }
 
         private static BlackboxConnection ReadBlackboxConnection(SymbolReference local, int localIndex, string localPin,
             SymbolReference peer, int peerIndex, string peerPin)
         {
-            if (local == null || peer == null || !local.IsValid || !peer.IsValid) return null;
+            if (local == null || peer == null || !local.IsValid || !peer.IsValid || !local.IsPlaced ||
+                !peer.IsPlaced || local.Equals(peer)) return null;
             var function = local as Function;
             if (function == null) return null;
             var peerFunction = peer as Function;
@@ -136,10 +239,35 @@ namespace EplanEngineering.Runtime
             string peerName = peerFunction != null ? peerFunction.Name : interruption == null ? "" : interruption.Name;
             if (String.IsNullOrWhiteSpace(function.Name) || String.IsNullOrWhiteSpace(peerName)) return null;
             return new BlackboxConnection {
-                Page = local.Page.Name, Name = function.Name, Pin = localPin,
+                Page = local.Page.Name, Name = function.Name, Pin = localPin, ObjectId = Id(local), PeerPage = peer.Page.Name,
                 Local = String.Join("|", local.Page.Name, function.Name, localIndex.ToString(CultureInfo.InvariantCulture), localPin),
                 Peer = String.Join("|", peer.Page.Name, peerName, peerIndex.ToString(CultureInfo.InvariantCulture), peerPin)
             };
+        }
+
+        private static bool IsInterfacePin(Function item)
+        {
+            string category = Read(() => item.FunctionCategory);
+            return category == "DeviceEndTerminal" || category == "PLCTerminal";
+        }
+
+        private static bool IsElectricalIecFunction(Function item)
+        {
+            if (item is Terminal || item is TerminalStrip || item is PlugStrip || item is Cable ||
+                item is ConnectionDefinitionPoint || item is Shield) return false;
+            return R05GateRules.IsElectricalIecFunction(Read(() => item.SymbolVariant.SymbolLibraryName),
+                Read(() => item.FunctionCategory), Symbol(item), item.Pins.Any(pin => pin.Type != Pin.ConnPointType.NonElectrical));
+        }
+
+        private static HashSet<string> OwnedPinIds(Function owner)
+        {
+            var ids = new HashSet<string>(StringComparer.Ordinal) { Id(owner) };
+            var box = owner as BoxedDevice;
+            if (box != null)
+                foreach (var pin in box.FunctionsInside.Where(f => IsNativePlacedFunction(f) && IsInterfacePin(f) &&
+                    (f.Name == owner.Name || f.Name.StartsWith(owner.Name + ":", StringComparison.Ordinal))))
+                    ids.Add(Id(pin));
+            return ids;
         }
 
         private static object[] BlackboxStandardDeviceAbuseGate(Page[] pages, Connection[] wires,
@@ -155,38 +283,89 @@ namespace EplanEngineering.Runtime
                     wire.StartSymbolReference, wire.StartIndex, Read(() => wire.StartPin.Name))
             }).Where(row => row != null).ToLookup(row => row.Page, StringComparer.Ordinal);
             var findings = new List<object>();
-            foreach (var page in pages.Where(item => IsNativeSchematic(item.PageType) &&
-                CircuitPages.Contains(ReadMainPageNumber(item))))
+            var circuitPages = pages.Where(item => IsNativeSchematic(item.PageType) &&
+                CircuitPages.Contains(ReadMainPageNumber(item))).ToArray();
+            // Multiple representations of a PLC may put the separately wired power connector on another page.
+            // Index native PLC hosts and physically owned, live bus interfaces from the reopened model.
+            var plcHosts = circuitPages.SelectMany(p => p.Functions.Where(f => IsNativePlacedFunction(f) &&
+                f.IsMainFunction && !String.IsNullOrWhiteSpace(Read(() => f.Properties.FUNC_ARTICLE_PARTNR[1])) &&
+                (f is PLC || (f is BoxedDevice && ((BoxedDevice)f).FunctionsInside.Any(pin =>
+                    Symbol(pin) == "NWB1CPPO" && pin.Name.StartsWith(f.Name + ":", StringComparison.Ordinal) &&
+                    linked[p.Name].Any(edge => edge.ObjectId == Id(pin))))))).ToLookup(f => f.Name, StringComparer.Ordinal);
+            foreach (var page in circuitPages)
             {
                 var devices = page.Functions.Where(IsNativePlacedFunction).ToArray();
                 var boxes = devices.Where(item => Symbol(item) == "DC" &&
                     (item is BoxedDevice || Read(() => item.FunctionCategory) == "Blackbox")).ToArray();
-                if (boxes.Length == 0) continue;
-                int iec = devices.Count(item => item.Pins.Length != 0 &&
-                    String.Equals(Read(() => item.SymbolVariant.SymbolLibraryName), "IEC_symbol", StringComparison.OrdinalIgnoreCase));
+                int iec = devices.Count(IsElectricalIecFunction);
+                bool circuit = ReadMainPageNumber(page) <= 749;
+                var interfaces = devices.Where(IsInterfacePin).ToArray();
+                var pageEdges = linked[page.Name].ToArray();
+                var accepted = new HashSet<string>(StringComparer.Ordinal);
                 foreach (var box in boxes)
                 {
-                    string reason = R05GateRules.BlackboxFailure(box.Name, iec);
-                    if (reason == null) continue;
                     string part = Read(() => box.Properties.FUNC_ARTICLE_PARTNR[1]);
-                    var edges = linked[page.Name].Where(row => row.Name == box.Name ||
+                    var edges = pageEdges.Where(row => row.Name == box.Name ||
                         row.Name.StartsWith(box.Name + ":", StringComparison.Ordinal)).ToArray();
-                    var pins = new HashSet<string>(edges.Where(row => !String.IsNullOrWhiteSpace(row.Pin))
+                    var owned = OwnedPinIds(box);
+                    var wired = edges.Where(row => owned.Contains(row.ObjectId)).ToArray();
+                    var pins = new HashSet<string>(wired.Where(row => !String.IsNullOrWhiteSpace(row.Pin))
                         .Select(row => row.Pin), StringComparer.Ordinal);
                     bool reviewedModule = !String.IsNullOrWhiteSpace(part) && reviewed[page.Name].Any(row =>
                         ArticleText(row, "tag", "deviceTag") == box.Name &&
                         ArticleText(row, "partNumber") == part &&
                         R05GateRules.IsVerifiedInterface(ArticleText(row, "role"),
                             ValuesFromInterface(row), pins));
-                    if (reviewedModule || R05GateRules.MatchesReferenceInterface(page.Name, box.Name, part,
-                        edges.Select(row => row.Local + " > " + row.Peer)))
+                    bool reference = R05GateRules.MatchesReferenceInterface(page.Name, box.Name, part,
+                        edges.Select(row => row.Local + " > " + row.Peer));
+                    bool network = interfaces.Any(pin => owned.Contains(Id(pin)) && Symbol(pin) == "NWB1CPPO" &&
+                        wired.Any(row => row.ObjectId == Id(pin)));
+                    string reason = R05GateRules.BlackboxEvidenceFailure(box.Name, iec, circuit,
+                        box.Pins.Length, wired.Length, reviewedModule, reference);
+                    if (reason == null)
+                    {
+                        bool verified = reviewedModule || network || (!String.IsNullOrWhiteSpace(part) &&
+                            R05GateRules.HasKnownModuleInterface(box.Name, pins.Count));
+                        accepted.UnionWith(R05GateRules.AcceptedInterfacePins(verified, reference,
+                            wired.Select(row => row.ObjectId), edges.Select(row => row.ObjectId)));
                         continue;
+                    }
                     findings.Add(new {
                         page = page.Name, deviceTag = box.Name, partNumber = part, reason,
-                        symbol = "DC", standardIecSymbols = iec,
-                        repairHint = "Use the native IEC schematic DSL: AddBreaker, AddMotor3Phase, AddSolenoidValve, AddCoil, AddContactNO/NC, AddPushButton, AddEmergencyStop, AddPilotLamp or AddSensor3Wire."
+                        symbol = "DC", standardIecSymbols = iec, ownedConnectedPins = pins.ToArray(),
+                        repairHint = reason == "floatingBlackboxDevice" ?
+                            "Connect the device's own native pins on this page, including required feed and return, and use the correct IEC function." :
+                            "Use the native IEC schematic DSL: AddBreaker, AddMotor3Phase, AddSolenoidValve, AddCoil, AddContactNO/NC, AddPushButton, AddEmergencyStop, AddPilotLamp or AddSensor3Wire."
                     });
                 }
+                if (!circuit || iec != 0 || interfaces.Length == 0) continue;
+                // A real PLC may also have deliberately unused ports; only its native owned connection points qualify.
+                foreach (var plc in devices.OfType<PLC>().Where(f => plcHosts[f.Name].Any()))
+                {
+                    var owned = new HashSet<string>(plc.PLCTerminals.Where(IsNativePlacedFunction).Select(Id), StringComparer.Ordinal);
+                    var ports = interfaces.Where(pin => Read(() => pin.FunctionCategory) == "PLCTerminal" &&
+                        (owned.Contains(Id(pin)) || (pin.Name.StartsWith(plc.Name + ":", StringComparison.Ordinal) &&
+                        (Read(() => Id(pin.ParentFunction)) == Id(plc) || plc.IsPointInsideLogicalArea(pin.Location))))).ToArray();
+                    if (ports.Any(pin => pageEdges.Any(row => row.ObjectId == Id(pin))))
+                        accepted.UnionWith(ports.Select(Id));
+                }
+                var crossPage = interfaces.Where(pin => !accepted.Contains(Id(pin)) && Symbol(pin) == "DCP")
+                    .GroupBy(pin => PhysicalDeviceName(pin, true), StringComparer.Ordinal);
+                foreach (var group in crossPage)
+                {
+                    bool remoteHost = plcHosts[group.Key].Any(f => f.Page.Name != page.Name);
+                    var ports = new HashSet<string>(group.Select(Id), StringComparer.Ordinal);
+                    var feeds = pageEdges.Where(e => ports.Contains(e.ObjectId) && e.PeerPage != page.Name).ToArray();
+                    if (R05GateRules.HasRemoteInterface(remoteHost, feeds.Select(e => e.Pin)))
+                        accepted.UnionWith(feeds.Select(e => e.ObjectId));
+                }
+                var orphan = interfaces.Where(pin => !accepted.Contains(Id(pin))).Select(pin => pin.Name).Distinct().ToArray();
+                bool accessoryOnly = devices.All(f => boxes.Contains(f) || f is PLC || f is Terminal ||
+                    f is TerminalStrip || f is PlugStrip || f is Shield || f is ConnectionDefinitionPoint ||
+                    f is Cable || IsInterfacePin(f));
+                if (R05GateRules.IsStickFigureCircuit(accessoryOnly, iec, interfaces.Length, orphan.Length))
+                    findings.Add(new { page = page.Name, reason = "stickFigureOnlyCircuitPage", standardIecSymbols = iec,
+                        unverifiedEndpoints = orphan, repairHint = "Draw the real IEC devices and their complete circuits, or bind verified native pins to a reviewed module, PLC or network interface." });
             }
             return findings.ToArray();
         }
@@ -222,12 +401,14 @@ namespace EplanEngineering.Runtime
             var excluded = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (var device in devices)
             {
-                string face = MarkerValue(device, "mountingFace") as string;
-                if (panel ? face != "柜内" : face != "柜门" && face != "设备现场") continue;
+                string face = ArticleText(device, "mountingFace", "mounting");
+                bool external = new[] { "柜门", "设备现场", "door", "field", "enclosure-wall" }.Contains(face,
+                    StringComparer.OrdinalIgnoreCase);
+                if (panel ? !IsInCabinetFace(face) : !external) continue;
                 string tag = (MarkerValue(device, "tag") as string ?? "").Trim();
                 if (tag.Length == 0)
                     tag = (MarkerValue(device, "deviceTag") as string ?? "").Trim();
-                if (tag.StartsWith("=", StringComparison.Ordinal))
+                if (tag.StartsWith("=", StringComparison.Ordinal) || tag.StartsWith("+", StringComparison.Ordinal))
                     excluded.Add(tag);
                 else
                 {
@@ -242,12 +423,16 @@ namespace EplanEngineering.Runtime
 
         private static bool IsSchematicCabinetDevice(Function item)
         {
-            bool physicalStrip = item is TerminalStrip && IsNativePlacedFunction(item) &&
-                item.ArticleReferences.Any(reference => !String.IsNullOrWhiteSpace(reference.PartNr));
+            bool physicalStrip = item is TerminalStrip && IsNativePlacedFunction(item);
             return item.IsMainFunction && (IsNativeElectricalContent(item) || physicalStrip) && !IsSpare(item) &&
                 !(item is Cable) && !(item is Terminal) && CircuitPages.Contains(ReadMainPageNumber(item.Page)) &&
                 (IsNativeSchematic(item.Page.PageType) || item.Page.PageType == DocumentType.Overview ||
                     item.Page.PageType == DocumentType.Topology);
+        }
+
+        private static string LocalCabinetTag(string tag)
+        {
+            return "+" + NativeCabinet(tag) + "-" + DeviceTagWithinCabinet(tag);
         }
 
         private static bool IsNativePanelDevice(Function item)
@@ -264,149 +449,34 @@ namespace EplanEngineering.Runtime
             var comparer = StringComparer.OrdinalIgnoreCase;
             var excluded = PlannedDeviceTags(plannedDevices, false);
             var installed = PlannedDeviceTags(plannedDevices, true);
+            cabinets.UnionWith(installed.Select(NativeCabinet).Where(c => c.Length != 0));
             var doorTags = new HashSet<string>(functions.Where(item => ReadMainPageNumber(item.Page) == 805 &&
                 IsNativePanelDevice(item)).Select(item => item.Name), comparer);
-            var schematic = functions.Where(IsSchematicCabinetDevice).Where(item => {
-                string cabinet = NativeCabinet(item.Name);
-                string localTag = "+" + cabinet + "-" + DeviceTagWithinCabinet(item.Name);
-                bool plannedPanel = installed.Contains(item.Name) || installed.Contains(localTag);
-                return cabinets.Contains(cabinet) && (plannedPanel ||
-                    (!doorTags.Contains(item.Name) && !excluded.Contains(item.Name) && !excluded.Contains(localTag)));
-            }).ToLookup(item => NativeCabinet(item.Name), item => item.Name, comparer);
+            var mains = functions.Where(IsSchematicCabinetDevice).ToArray();
+            var additionalCabinets = mains.Where(f => !doorTags.Contains(f.Name) && !excluded.Contains(f.Name) &&
+                !excluded.Contains(LocalCabinetTag(f.Name)) && R05GateRules.IsCabinetPowerMain(f.Name,
+                    NativeCabinet(f.Name), NativeCabinet(f.Page.Name))).Select(f => NativeCabinet(f.Name));
+            cabinets.UnionWith(additionalCabinets);
+            // A strip can be unplaced itself while its real terminals are distributed across schematic pages.
+            var strips = functions.OfType<Terminal>().Where(t => IsNativeSchematic(t.Page.PageType) &&
+                CircuitPages.Contains(ReadMainPageNumber(t.Page)) && !IsSpare(t)).Select(t => t.TerminalStrip)
+                .Where(s => s != null && s.IsValid).Select(s => s.Name)
+                .Concat(functions.OfType<TerminalStrip>().Where(IsSchematicCabinetDevice).Select(s => s.Name))
+                .Where(tag => !String.IsNullOrWhiteSpace(tag) && !excluded.Contains(tag) &&
+                    !excluded.Contains(LocalCabinetTag(tag))).Distinct(comparer).ToArray();
+            cabinets.UnionWith(strips.Select(NativeCabinet).Where(c => c.Length != 0));
+            var schematic = new HashSet<string>(mains.Select(f => f.Name)
+                .Concat(strips).Where(tag => cabinets.Contains(NativeCabinet(tag)) &&
+                    (installed.Contains(tag) || installed.Contains(LocalCabinetTag(tag)) ||
+                     (!doorTags.Contains(tag) && !excluded.Contains(tag) && !excluded.Contains(LocalCabinetTag(tag))))), comparer);
             return cabinets.OrderBy(cabinet => cabinet, comparer).Select(cabinet => {
                 Page[] pages;
                 var placed = panels.TryGetValue(cabinet, out pages) ? pages.SelectMany(page => page.Functions)
-                    .Where(IsNativePanelDevice).Select(item => item.Name) : Enumerable.Empty<string>();
-                return R05GateRules.MeasurePanelDeviceCoverage(cabinet, schematic[cabinet], placed, minimum);
+                    .Where(IsNativePanelDevice).Select(item => item.Name).ToArray() : new string[0];
+                var native = schematic.Where(tag => comparer.Equals(NativeCabinet(tag), cabinet)).ToArray();
+                var planned = installed.Where(tag => comparer.Equals(NativeCabinet(tag), cabinet));
+                return R05GateRules.MeasurePlannedPanelCoverage(cabinet, native, planned, placed, minimum);
             }).ToArray();
-        }
-    }
-
-    internal sealed class PanelDeviceCoverage
-    {
-        public string cabinet { get; set; }
-        public string[] schematicCabinetDevices { get; set; }
-        public string[] placedPanelDevices { get; set; }
-        public string[] missingPanelDevices { get; set; }
-        public double coverageRatio { get; set; }
-        public double minimumCoverageRatio { get; set; }
-        public bool failed { get; set; }
-        public string repairHint { get; set; }
-    }
-
-    // No EPLAN host dependency. These decisions can also be tested on compiled readback data.
-    internal static class R05GateRules
-    {
-        internal const int FirstCircuitPage = 10;
-        internal const int LastCircuitPage = 799;
-        internal const double DefaultPanelCoverageRatio = 0.90;
-
-        private static readonly Regex TruncatedPanelText = new Regex(
-            @"其余[^;]*?件\s*详见|省略[^;]*?件|\bremaining\b[^;]*?\bitems?\b[^;]*?\bsee\b|\btruncated\b",
-            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
-        private static readonly Regex DevicePrefix = new Regex(@"^\d*([A-Z]+)(?:\d|$)",
-            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
-        private static readonly HashSet<string> StandardPrefixes = new HashSet<string>(StringComparer.OrdinalIgnoreCase) {
-            "QF", "QM", "FU", "KM", "KA", "M", "YV", "SB", "HL", "SQ", "BG", "B", "S", "H"
-        };
-        private static readonly HashSet<string> ModulePrefixes = new HashSet<string>(StringComparer.OrdinalIgnoreCase) {
-            "PS", "SD", "UF", "VFD", "PLC", "IM", "IO", "SW", "GW", "HMI", "KAS",
-            "R", "RB", "BR", "XS", "XP", "XJ", "XD", "XE", "A", "IPC", "FC"
-        };
-        // Only the published R05 drawings keep these legacy pin interfaces. Each digest binds the
-        // full tag, page, exact part and complete saved pin-to-peer topology. A plan cannot add to this set.
-        private static readonly HashSet<string> ReferenceInterfaces = new HashSet<string>(StringComparer.Ordinal) {
-            "653d7c34b7c4cb15323d33f1ef33dc0f2e0ab97274a3cf2e86cfc6d44e5cca94", // 50M1 · 10 native edges
-            "465b6670a9d70492a4e0aa686af93aebe9dedc4de2334770cf7741b78ef12bb7", // 50KA1 · 2 native edges
-            "70b83ca7d8ce239e835cf4e7adcb3494729031d2ee00d6811e337f11181e2a99", // 700SB1 · 1 native edges
-            "f6a147da85b656cdc926db98f00c7e2f62b0a3cbd53b4f08bffcb725b6e4a802", // 150BG1 · 3 native edges
-            "33751cea13343c1282ce08c3395c23084f5bd36c45ffb768b949140afb786048", // 150BG2 · 3 native edges
-            "dcb8dbb13bf6e6d2d7b6a11837cc12697e0072a3ab8b9a3cfb194587244cdcaa", // 60M1 · 4 native edges
-            "211334534803610834a2717cdb903e8bb8efbae47330264ac89aa792a9806e2a", // 200KA1 · 4 native edges
-            "622a9aee2db60e8adb2da486fb0270bee1b698f551a8baf91f4943fde98a263e", // 200YV1 · 2 native edges
-            "5df69d0d2de8693f903eb8f27a8ccf3a990a05326451cce26004c23d71b2a932", // 200KA2 · 4 native edges
-            "a15c2154810c70b30f60023ce512edcad04d34ca7f98da5a287cff88090308df", // 200YV2 · 2 native edges
-            "315ac7c75785003d3fe5ae3536179a6511bc4f99debc121bb1d8e189ec373670", // 200KA3 · 4 native edges
-            "7c18501f129af1fed9f329565a1ea7072b1ff0301b5b16693f256940fffa5ff9", // 200YV3 · 2 native edges
-            "38a5048c811fbe4e1cc519a72007fb8c085fb9dfafda19253cd16610ec11d479", // 200KA4 · 4 native edges
-            "b7e108744c303fc24a67d1ff020802a8f38a7ebd62bda9d55f76a7b2ae58a07c", // 200YV4 · 2 native edges
-        };
-
-        internal static bool IsTruncatedPanelText(string text)
-        {
-            return TruncatedPanelText.IsMatch(text);
-        }
-
-        internal static string[] FakePanelReasons(int panp, bool nativeLegend, int closedShapes,
-            int lines, int texts, bool truncated)
-        {
-            var reasons = new List<string>();
-            if (panp == 0 && closedShapes >= 4) reasons.Add("graphicPanelDevices");
-            if (!nativeLegend && lines >= 15 && texts >= 12) reasons.Add("graphicEquipmentLegend");
-            if (truncated) reasons.Add("truncatedEquipmentLegend");
-            return reasons.ToArray();
-        }
-
-        internal static string BlackboxFailure(string name, int iec)
-        {
-            string tag = name.Substring(name.LastIndexOf('-') + 1).Split(':')[0];
-            string prefix = DevicePrefix.Match(tag).Groups[1].Value;
-            if (StandardPrefixes.Contains(prefix))
-                return iec == 0 ? "standardDeviceOnBlackboxOnlyPage" : "standardDeviceInBlackbox";
-            return iec == 0 && !ModulePrefixes.Contains(prefix) ? "unclassifiedBlackboxOnlyPage" : null;
-        }
-
-        internal static bool IsVerifiedInterface(string role, IEnumerable<string> expectedPins, HashSet<string> actualPins)
-        {
-            return (role == "encoder-interface" || role == "multi-pin-interface") &&
-                actualPins.Count >= 4 && actualPins.SetEquals(expectedPins);
-        }
-
-        internal static bool MatchesReferenceInterface(string page, string tag, string part, IEnumerable<string> edges)
-        {
-            var ordered = edges.Distinct(StringComparer.Ordinal).OrderBy(edge => edge, StringComparer.Ordinal).ToArray();
-            if (ordered.Length == 0) return false;
-            string payload = String.Join("\n", new[] { page, tag, part }.Concat(ordered));
-            using (var sha = SHA256.Create())
-                return ReferenceInterfaces.Contains(BitConverter.ToString(sha.ComputeHash(Encoding.UTF8.GetBytes(payload)))
-                    .Replace("-", "").ToLowerInvariant());
-        }
-
-        internal static bool IsSchematicType(string type)
-        {
-            return type == "Circuit" || type == "CircuitSingleLine" || type == "CircuitFluid";
-        }
-
-        internal static string CircuitPageFailure(int number, string type, bool hasElectricalContent)
-        {
-            if (number < FirstCircuitPage || number > LastCircuitPage) return null;
-            if (type == "Graphics") return "graphicsPage";
-            if (!IsSchematicType(type) && type != "Overview" && type != "Topology")
-                return "nonElectricalPageType";
-            return hasElectricalContent ? null : "noNativeElectricalContent";
-        }
-
-        internal static bool HasZeroTerminalConnections(bool spare, int internalConnections, int externalConnections)
-        {
-            return !spare && internalConnections == 0 && externalConnections == 0;
-        }
-
-        internal static PanelDeviceCoverage MeasurePanelDeviceCoverage(string cabinet, IEnumerable<string> schematicTags,
-            IEnumerable<string> placedTags, double minimum)
-        {
-            var comparer = StringComparer.OrdinalIgnoreCase;
-            string[] expected = schematicTags.Distinct(comparer).OrderBy(tag => tag, comparer).ToArray();
-            string[] placed = placedTags.Distinct(comparer).OrderBy(tag => tag, comparer).ToArray();
-            string[] missing = expected.Except(placed, comparer).ToArray();
-            double ratio = expected.Length == 0 ? 1 : (double)(expected.Length - missing.Length) / expected.Length;
-            bool failed = ratio < minimum || (expected.Length >= 3 && missing.Length != 0);
-            return new PanelDeviceCoverage {
-                cabinet = cabinet, schematicCabinetDevices = expected, placedPanelDevices = placed,
-                missingPanelDevices = missing, coverageRatio = ratio, minimumCoverageRatio = minimum, failed = failed,
-                repairHint = missing.Length == 0 ? null :
-                    "Place verified native PANP articles for every missing device on " +
-                    (cabinet.Length == 0 ? "" : "+" + cabinet) + "/800 with the same full device tags."
-            };
         }
     }
 }

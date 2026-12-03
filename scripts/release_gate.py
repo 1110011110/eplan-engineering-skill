@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 from contextlib import ExitStack
 import json
+import math
 import os
 from pathlib import Path
 import shutil
@@ -104,7 +105,32 @@ def numbers(items, label):
 NATIVE_SUBSTANCE_GATES = (
     "graphicsPagesInCircuitRange", "zeroConnectionTerminals", "panelCoverageFailures",
     "fakeGraphicPanelOrLegend", "blackboxStandardDeviceAbuse",
+    "topologyFailures", "safetyCircuitFailures", "malformedDeviceTags",
+    "missingPlannedCables", "terminalRoleFailures",
 )
+
+
+def valid_report_quantities(quality):
+    """Independently validate the evaluated native cells, even if the receipt claims success."""
+    if not isinstance(quality, dict) or quality.get("passed") is not True or quality.get("issues") != []:
+        return False
+    rows = quality.get("quantities")
+    if not isinstance(rows, list) or not rows:
+        return False
+    identities = set()
+    for row in rows:
+        if not isinstance(row, dict):
+            return False
+        for field in ("page", "objectId"):
+            if not isinstance(row.get(field), str) or not row[field].strip():
+                return False
+        identity = (row["page"], row["objectId"])
+        number = row.get("quantity")
+        if (identity in identities or type(number) not in (int, float) or number <= 0
+                or (type(number) is float and not math.isfinite(number))):
+            return False
+        identities.add(identity)
+    return True
 
 
 def native_check_error_gate(path):
@@ -200,6 +226,12 @@ def gate(args):
         if findings:
             native_step["evidence"] = {"audit": audit, **findings}
             failures.append("Native substance gates failed")
+        if mode == "full-release":
+            quality = native_result(to / "inspect.json").get("reportQuality")
+            if not valid_report_quantities(quality):
+                native_step["exitCode"] = 2
+                native_step.setdefault("evidence", {})["reportQuality"] = quality
+                failures.append("Report quality failed: verify native page titles, report order and positive BOM row quantities")
         if source_manifest is not None:
             coverage = check_source_coverage(source_manifest, to / "inspect.json")
             evidence("source-coverage", coverage, mode=mode)

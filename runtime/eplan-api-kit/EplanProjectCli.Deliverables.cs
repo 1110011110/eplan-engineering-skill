@@ -37,6 +37,11 @@ namespace EplanEngineering.Runtime
             public object[] zeroConnectionTerminals { get; set; }
             public object[] fakeGraphicPanelOrLegend { get; set; }
             public object[] blackboxStandardDeviceAbuse { get; set; }
+            public object[] topologyFailures { get; set; }
+            public object[] safetyCircuitFailures { get; set; }
+            public object[] malformedDeviceTags { get; set; }
+            public object[] missingPlannedCables { get; set; }
+            public object[] terminalRoleFailures { get; set; }
             public PanelDeviceCoverage[] panelDeviceCoverage { get; set; }
             public PanelDeviceCoverage[] panelCoverageFailures { get; set; }
             public string[] repairActions { get; set; }
@@ -109,13 +114,19 @@ namespace EplanEngineering.Runtime
             var graphics = NoGraphicsInCircuitRange(project, pages);
             var zeroTerminals = ZeroConnectionTerminalsGate(functions);
             var fakePanels = FakeGraphicPanelOrLegendGate(pages);
-            var blackboxes = BlackboxStandardDeviceAbuseGate(pages,
-                connections ?? new DMObjectsFinder(project).GetConnections(null), spec);
+            var wires = connections ?? new DMObjectsFinder(project).GetConnections(null);
+            var blackboxes = BlackboxStandardDeviceAbuseGate(pages, wires, spec);
+            var topology = CrossPageTopologyGate(pages);
+            var safety = SafetyCircuitGate(pages, wires, spec);
+            var malformed = MalformedDeviceTagsGate(functions);
+            var cables = MissingPlannedCablesGate(spec, functions);
+            var terminalRoles = TerminalRoleGate(functions, wires);
             var coverage = PanelDeviceCoverageGate(cabinetIds, panels, functions, plannedDevices,
                 ReadMinimumPanelCoverage(spec));
             var coverageFailures = coverage.Where(row => row.failed).ToArray();
             int substanceFailures = graphics.Length + zeroTerminals.Length + coverageFailures.Length +
-                fakePanels.Length + blackboxes.Length;
+                fakePanels.Length + blackboxes.Length + topology.Length + safety.Length + malformed.Length +
+                cables.Length + terminalRoles.Length;
             var missingPanels = cabinetIds.Where(cabinet => !panels.ContainsKey(cabinet))
                 .OrderBy(item => item, StringComparer.OrdinalIgnoreCase).ToArray();
             var installedPanels = cabinetIds.Where(panels.ContainsKey).SelectMany(cabinet => panels[cabinet]).ToArray();
@@ -150,6 +161,11 @@ namespace EplanEngineering.Runtime
             if (fakePanels.Length != 0) actions.Add("Replace graphic devices and legends with native PANP and four-column report blocks.");
             if (blackboxes.Length != 0) actions.Add("Use standard IEC symbols for the flagged discrete devices.");
             if (allDesign.Length == 0) actions.Add("Generate the project design pages before delivery.");
+            if (topology.Length != 0) actions.Add("Complete the native cross-page power and signal references.");
+            if (safety.Length != 0) actions.Add("Connect the two safety channels to their approved endpoints.");
+            if (malformed.Length != 0) actions.Add("Correct the empty location identifier in each flagged device tag.");
+            if (cables.Length != 0) actions.Add("Place the missing planned cable definitions under their exact project device tags.");
+            if (terminalRoles.Length != 0) actions.Add("Verify the physical N/PE terminal roles and their native terminal-strip counts.");
             return new DeliverySummary {
                 mode = mode, planChecked = planPath != null, plannedDesignPages = planned, missingPlannedPages = missingPlanned,
                 cabinetsRequiringPanelLayout = cabinetIds.OrderBy(item => item, StringComparer.OrdinalIgnoreCase).ToArray(),
@@ -164,6 +180,8 @@ namespace EplanEngineering.Runtime
                     .Select(row => row.pdfPageIndex).ToArray(),
                 graphicsPagesInCircuitRange = graphics, zeroConnectionTerminals = zeroTerminals,
                 fakeGraphicPanelOrLegend = fakePanels, blackboxStandardDeviceAbuse = blackboxes,
+                topologyFailures = topology, safetyCircuitFailures = safety, malformedDeviceTags = malformed,
+                missingPlannedCables = cables, terminalRoleFailures = terminalRoles,
                 panelDeviceCoverage = coverage, panelCoverageFailures = coverageFailures,
                 repairActions = actions.ToArray(),
                 requiredFailures = mode == null ? substanceFailures : designFailures + (mode == "full-release" ? missingReports.Length : 0)
@@ -247,15 +265,20 @@ namespace EplanEngineering.Runtime
 
     public static partial class EplanStandardGenerators
     {
-        internal static string[] PlannedDeliveryPages(IDictionary<string, object> specification)
+        private static SpecPage[] ApprovedSpecPages(IDictionary<string, object> specification)
         {
             if (Integer(specification, "schemaVersion", 0) != 1)
                 throw new InvalidDataException("--plan requires project-spec schema version 1.");
             var options = Object(specification, "project");
             var cabinets = Table(specification, "cabinets").ToDictionary(
                 row => First(row, "id", "cabinet", "location"), StringComparer.OrdinalIgnoreCase);
-            var names = Sections.SelectMany(section => Table(specification, section)
-                .Select(page => ReadPage(page, section, options, cabinets).Name)).ToArray();
+            return Sections.SelectMany(section => Table(specification, section)
+                .Select(page => ReadPage(page, section, options, cabinets))).ToArray();
+        }
+
+        internal static string[] PlannedDeliveryPages(IDictionary<string, object> specification)
+        {
+            var names = ApprovedSpecPages(specification).Select(page => page.Name).ToArray();
             if (names.Length == 0 || names.Distinct(StringComparer.OrdinalIgnoreCase).Count() != names.Length)
                 throw new InvalidDataException("--plan must identify a nonempty set of unique design pages.");
             return names;

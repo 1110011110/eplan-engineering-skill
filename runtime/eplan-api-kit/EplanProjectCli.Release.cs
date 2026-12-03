@@ -74,6 +74,7 @@ namespace EplanEngineering.Runtime
                 var project = OpenWritableProject(manager, input);
                 string projectName = project.ProjectName;
                 ReleaseSnapshot baseline;
+                ReportQuality reportQuality;
                 DeliverySummary deliverables;
                 string[] addedForms;
                 string[] generatedTemplates;
@@ -97,9 +98,10 @@ namespace EplanEngineering.Runtime
                         catch (BaseException error) { reportErrors.Add("Existing report templates: " + error.Message); }
                         catch (ApplicationException error) { reportErrors.Add("Existing report templates: " + error.Message); }
                         generatedTemplates = FillMissingReportBlocks(project, reports, forms, required, reportErrors);
+                        bool filledTitles = FillReportTitles(project);
                         var contentsPages = project.Pages.Where(page => page.IsValid && page.ReportBlock != null &&
                             page.ReportBlock.Type == DocumentType.TableOfContents).ToArray();
-                        if (contentsPages.Length != 0 && generatedTemplates.Any(type => type != DocumentType.TableOfContents.ToString()))
+                        if (contentsPages.Length != 0 && (filledTitles || generatedTemplates.Length != 0))
                         {
                             try
                             {
@@ -113,9 +115,11 @@ namespace EplanEngineering.Runtime
                     try { generatedLegends = EnsurePanelLegends(project, forms); }
                     catch (BaseException error) { generatedLegends = 0; reportErrors.Add(error.Message); }
                     catch (InvalidOperationException error) { generatedLegends = 0; reportErrors.Add(error.Message); }
+                    FillReportTitles(project);
+                    reportQuality = ReadReportQuality(project, project.Pages.Where(page => page.IsValid).ToArray());
                     baseline = ReadReleaseSnapshot(project);
                     deliverables = InspectDeliverables(project, project.Pages.Where(page => page.IsValid).ToArray(), options);
-                    if (export && (allowIncomplete || deliverables.fullReleaseReady))
+                    if (export && (allowIncomplete || (deliverables.fullReleaseReady && reportQuality.passed)))
                         WritePdf(project.Pages.Where(page => page.IsValid).ToArray(),
                             Path.Combine(staging, "project.pdf"), Option(options, "--scheme"));
                 }
@@ -124,7 +128,7 @@ namespace EplanEngineering.Runtime
                 ReleaseSnapshot restored = null;
                 ReleaseSnapshot baseRestored = null;
                 var verificationErrors = new List<string>();
-                bool generateArtifacts = allowIncomplete || deliverables.fullReleaseReady;
+                bool generateArtifacts = allowIncomplete || (deliverables.fullReleaseReady && reportQuality.passed);
                 if (backup && generateArtifacts)
                 {
                     string archive = WriteProjectArchive(input, staging, "project", false, "Project release backup");
@@ -154,7 +158,7 @@ namespace EplanEngineering.Runtime
                 var report = new
                 {
                     passed, allowIncomplete, connectionsGenerated = true, requestedForms = forms, importedForms = addedForms,
-                    createdReportTypes = generatedTemplates, reportErrors = reportErrors.ToArray(), deliverables,
+                    createdReportTypes = generatedTemplates, reportErrors = reportErrors.ToArray(), reportQuality, deliverables,
                     panelLegendsGenerated = generatedLegends, projectSnapshot = baseline, restoredSnapshot = restored,
                     restoreVerified = verifyRestore && SameReleaseSnapshot(baseline, restored),
                     baseVerified = verifyBase && SameReleaseSnapshot(baseline, baseRestored), baseRestoredSnapshot = baseRestored,
@@ -212,6 +216,7 @@ namespace EplanEngineering.Runtime
                     var block = new ReportBlock();
                     block.Create(project);
                     block.Type = entry.Key;
+                    block.ManualPageDescription = EplanSchematicDsl.Localized(ReportTypeTitle(entry.Key));
                     block.FormName = Path.GetFileNameWithoutExtension(candidates[0]);
                     var updateForm = typeof(ReportBlock).GetProperty("UpdateUsingThisForm");
                     if (updateForm != null && updateForm.CanWrite)
@@ -232,8 +237,8 @@ namespace EplanEngineering.Runtime
         private static string NextReportPage(Project project, DocumentType type)
         {
             var pages = project.Pages.Where(page => page.IsValid).ToArray();
-            string original = pages.Where(IsDeliveryDesignPage).Select(page => page.Name)
-                .OrderBy(name => name, StringComparer.OrdinalIgnoreCase).FirstOrDefault() ?? "";
+            // Page enumeration is the native export order, including structure ordering.
+            string original = pages.Where(IsDeliveryDesignPage).Select(page => page.Name).LastOrDefault() ?? "";
             string prefix = original.Substring(0, original.LastIndexOf('/') + 1);
             var used = new HashSet<string>(pages.Select(page => page.Name), StringComparer.OrdinalIgnoreCase);
             int start = type == DocumentType.TableOfContents ? 900 : 910;
@@ -277,15 +282,41 @@ namespace EplanEngineering.Runtime
 
             // AddToProjectEx takes a file name and resolves it against the configured directory.
             // Point it to the source only for this import, then restore the previous directory.
+            return InMasterDataDirectory(directorySetting, Path.GetDirectoryName(source),
+                () => ImportProjectMasterData(project, new[] { name }, true));
+        }
+
+        // EPLAN routes both project-form exports and explicit-path imports through this user setting.
+        // The mutex is shared between every kit process using the same named directory.
+        private static T InMasterDataDirectory<T>(string directorySetting, string directory, Func<T> operation)
+        {
             string key = "USER.TrDMProject.Masterdata.Pathnames." + directorySetting;
-            var settings = new Settings();
-            string original = settings.GetStringSetting(key, 0);
-            try
+            using (var guard = new System.Threading.Mutex(false, @"Local\EplanEngineering_Masterdata_" + directorySetting))
             {
-                settings.SetStringSetting(key, Path.GetDirectoryName(source), 0);
-                return ImportProjectMasterData(project, new[] { name }, true);
+                try { guard.WaitOne(); }
+                catch (System.Threading.AbandonedMutexException) { /* this process owns the mutex */ }
+                try
+                {
+                    var settings = new Settings();
+                    string original = settings.GetStringSetting(key, 0);
+                    string target = Path.GetFullPath(directory);
+                    settings.SetStringSetting(key, target, 0);
+                    try
+                    {
+                        if (!String.Equals(Path.GetFullPath(settings.GetStringSetting(key, 0)), target, StringComparison.OrdinalIgnoreCase))
+                            throw new IOException("EPLAN did not activate the requested master data directory.");
+                        return operation();
+                    }
+                    finally
+                    {
+                        if (String.Equals(settings.GetStringSetting(key, 0), target, StringComparison.OrdinalIgnoreCase))
+                            settings.SetStringSetting(key, original, 0);
+                        else
+                            throw new IOException("The master data directory was changed externally during the operation.");
+                    }
+                }
+                finally { guard.ReleaseMutex(); }
             }
-            finally { settings.SetStringSetting(key, original, 0); }
         }
 
         private static string[] ImportProjectMasterData(Project project, IEnumerable<string> files, bool refresh = false)
@@ -379,7 +410,7 @@ namespace EplanEngineering.Runtime
             {
                 var block = page.ReportBlock;
                 if (block != null && block.IsValid)
-                    reports.Add(page.Name + "|page|" + block.Type + "|" + block.FormName);
+                    reports.Add(page.Name + "|page|" + block.Type + "|" + block.FormName + "|" + Read(() => page.Properties.PAGE_NOMINATIOMN));
                 foreach (var reference in ReportReferences(page.AllFirstLevelPlacements))
                 {
                     block = reference.ReportBlock;

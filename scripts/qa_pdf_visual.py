@@ -94,7 +94,8 @@ def frame_box(pdf, paper, drawings, spec):
                 continue
             # Plot-frame verticals may stop one grid band short of the title-block separator.
             top = [(t,l,r) for t,l,r in horizontal if abs(t-y0) < 4]
-            bottom = [(t,l,r) for t,l,r in horizontal if abs(t-y1) < 6 * POINTS_PER_MM]
+            grid_band = max(6 * POINTS_PER_MM, .03 * paper.height)
+            bottom = [(t,l,r) for t,l,r in horizontal if abs(t-y1) < grid_band]
             for t, left, right in top:
                 for b, bottom_left, bottom_right in bottom:
                     if max(abs(x0-left), abs(x1-right), abs(x0-bottom_left), abs(x1-bottom_right)) < 4:
@@ -148,6 +149,142 @@ def overlaps(items, fraction):
                     "intersectionBoundsMm": bounds_mm(bbox & next_box),
                 })
     return result
+
+
+def axis_edges(path):
+    """Read visible orthogonal strokes, including rectangles exported as one PDF item."""
+    if path.get("type") not in {"s", "fs"} or not path.get("stroke_opacity", 1):
+        return []
+    edges = []
+    for item in path["items"]:
+        if item[0] == "re":
+            box = item[1]
+            edges.extend([(True, box.y0, box.x0, box.x1), (True, box.y1, box.x0, box.x1),
+                          (False, box.x0, box.y0, box.y1), (False, box.x1, box.y0, box.y1)])
+        elif item[0] == "l":
+            a, b = item[1:3]
+            if abs(a.y - b.y) < .1:
+                edges.append((True, (a.y + b.y) / 2, min(a.x, b.x), max(a.x, b.x)))
+            elif abs(a.x - b.x) < .1:
+                edges.append((False, (a.x + b.x) / 2, min(a.y, b.y), max(a.y, b.y)))
+    return edges
+
+
+def rectangle_edges(edges):
+    if len(edges) != 4:
+        return False
+    horizontal = sorted((pos, start, end) for h, pos, start, end in edges if h)
+    vertical = sorted((pos, start, end) for h, pos, start, end in edges if not h)
+    if len(horizontal) != 2 or len(vertical) != 2:
+        return False
+    left, right = (item[0] for item in vertical)
+    top, bottom = (item[0] for item in horizontal)
+    return (right - left > 2 and bottom - top > 2 and
+            all(abs(start-left) < .2 and abs(end-right) < .2 for _, start, end in horizontal) and
+            all(abs(start-top) < .2 and abs(end-bottom) < .2 for _, start, end in vertical))
+
+
+def crosses_text(horizontal, position, start, end, box):
+    if horizontal:
+        lower, upper, first, last = box.y0, box.y1, box.x0, box.x1
+    else:
+        lower, upper, first, last = box.x0, box.x1, box.y0, box.y1
+    # Text boxes include font ascenders/descenders. Tangencies, underlines and
+    # labels outside the ends of a rule do not obscure the printed text.
+    pad = max(.6, (upper-lower) * .23) if horizontal else .65
+    penetration = min(end, last) - max(start, first)
+    return lower + pad < position < upper - pad and penetration >= min(.75 * (last-first), .65 * box.height)
+
+
+def title_and_label_collisions(text, paper, work_bottom, drawings, panel, *, title_only=False):
+    """Audit the reserved footer separately, and physical outlines against body labels."""
+    paths = [axis_edges(path) for path in drawings]
+    # Some custom sheets put the title grid inside the drawing frame, with a
+    # partial-width top border. Locate it by printed captions and adjacent dividers.
+    caption = re.compile(r"(?:A[0-4]\s*(?:横向|纵向|landscape|portrait)|页次|页号|校对|"
+                         r"Sheet|Page|Checked(?: by)?|Drawn by)[.:：]?", re.IGNORECASE)
+    captions = [(label, box) for label, box in text if caption.fullmatch(label)
+                and paper.y1-.25*paper.height < box.y0 < work_bottom]
+    embedded = []
+    if len({label.casefold() for label, _ in captions}) >= 2:
+        strokes = [edge for path in paths for edge in path]
+        for _, box in captions:
+            y = (box.y0 + box.y1) / 2
+            dividers = [(x, start, end) for h, x, start, end in strokes if not h
+                        and paper.y1 - .25*paper.height < start <= y <= end]
+            left = max((line for line in dividers if line[0] <= box.x0), default=None)
+            right = min((line for line in dividers if line[0] >= box.x1), default=None)
+            if left and right:
+                top = max(left[1], right[1])
+                # A partial-width band shares the page with valid circuit content
+                # to its left. Only extend it as far as its measured top border.
+                border = [(start, end) for h, pos, start, end in strokes if h and
+                          abs(pos-top) < FRAME_TOLERANCE_PT and start <= left[0]+.7 and end >= right[0]-.7]
+                x0 = min((start for start, _ in border), default=left[0])
+                x1 = max((end for _, end in border), default=right[0])
+                embedded.append((x0, top, x1, max(left[2], right[2])))
+    footer, body = [], []
+    for label, box in text:
+        y = (box.y0 + box.y1) / 2
+        if y >= work_bottom or any(top <= y <= bottom and box.x0 < x1 and box.x1 > x0
+                                   for x0, top, x1, bottom in embedded):
+            footer.append((label, box))
+        elif not title_only:
+            body.append((label, box))
+    if embedded:
+        work_bottom = min(work_bottom, min(region[1] for region in embedded))
+    hints = [{"code": "titleBlockTextOverlap", "severity": "error", **pair,
+              "action": "Shorten or reflow the project or page property inside its title-block cell."}
+             for pair in overlaps(footer, .15)]
+    # A visible word trimmed at the sheet edge may extend beyond the final divider.
+    for label, box in footer:
+        if (box.x0 < paper.x0 - FRAME_TOLERANCE_PT or box.x1 > paper.x1 + FRAME_TOLERANCE_PT
+                or box.y1 > paper.y1 + FRAME_TOLERANCE_PT):
+            hints.append({"code": "titleBlockCellOverflow", "severity": "error", "text": label,
+                          "bboxMm": bounds_mm(box), "paperBoundsMm": bounds_mm(paper),
+                          "action": "Fit the complete title-block value within its printed cell."})
+    rectangles = {i for i, edges in enumerate(paths) if rectangle_edges(edges)}
+    # Native EPLAN exports a hand-drawn rectangle as four consecutive line paths.
+    # Matching arbitrary remote edges would turn parallel wires into fictitious boxes.
+    for end in range(3, len(paths)):
+        group = paths[end-3:end+1]
+        if all(len(edges) == 1 for edges in group) and rectangle_edges([edges[0] for edges in group]):
+            rectangles.update(range(end-3, end+1))
+    seen = set()
+    for i, edges in enumerate(paths):
+        width = drawings[i].get("width")
+        outline = drawings[i]["rect"]
+        if (len(edges) == 4 and rectangle_edges(edges) and outline.width > .72 * paper.width
+                and outline.height > .72 * paper.height):
+            continue  # The measured plot-frame rectangle can extend through a reserved band.
+        # Detailed macro etching can be far thinner than a plotted outline or DIN rail.
+        if width is not None and 0 < width < .10:
+            continue
+        for horizontal, position, start, end in edges:
+            for is_footer, labels in ((True, footer), (False, body)):
+                if is_footer:
+                    if (position if horizontal else end) < work_bottom:
+                        continue
+                # In circuit diagrams native pin designations and cross-references
+                # are conventionally centered on vertical symbol boundaries.
+                elif not (panel or horizontal and i in rectangles) or end-start < 5 * POINTS_PER_MM:
+                    continue
+                for label, box in labels:
+                    if not crosses_text(horizontal, position, start, end, box):
+                        continue
+                    key = (is_footer, label, tuple(box), horizontal, round(position, 1))
+                    if key in seen:
+                        continue
+                    seen.add(key)
+                    coords = (start, position, end, position) if horizontal else (position, start, position, end)
+                    hints.append({
+                        "code": "titleBlockCellOverflow" if is_footer else "outlineThroughLabel",
+                        "severity": "error", "text": label, "bboxMm": bounds_mm(box),
+                        "drawingIndex": i + 1, "lineBoundsMm": bounds_mm(coords),
+                        "action": ("Shorten or wrap the property within its measured title-block cell."
+                                   if is_footer else "Move the source label clear of the rail or rectangle edge."),
+                    })
+    return hints
 
 
 def jumps(pdf, page, page_xrefs, names):
@@ -442,7 +579,9 @@ def page_metrics(pdf, page, thresholds, frame_spec, page_xrefs, names, *, dense,
     grid_paths, grid_labels = side_grid(drawings, text, plot_frame, tolerance) if plot_source == "vector" else (set(), set())
     inspected = []
     clipped = []
-    hints = []
+    work_bottom = min(area.y1, plot_frame.y1)
+    hints = title_and_label_collisions(text, paper, work_bottom, drawings, panel)
+    collision_codes = sorted({hint["code"] for hint in hints})
     for index, (label, rect) in enumerate(text):
         if index in grid_labels:
             continue
@@ -521,7 +660,7 @@ def page_metrics(pdf, page, thresholds, frame_spec, page_xrefs, names, *, dense,
         for line in text_lines:
             draft.extend([phrase] * line.casefold().count(phrase.casefold()))
     widget, link, invalid_links = jumps(pdf, page, page_xrefs, names)
-    issues = []
+    issues = list(collision_codes)
     ratio = None
     if page_kind == "schematic" and (native_schematic or "minContentCoverageRatio" in thresholds):
         minimum = thresholds.get("minContentCoverageRatio", DEFAULT_MIN_CONTENT_COVERAGE)
@@ -616,7 +755,8 @@ def worker_count(value):
 
 
 def evaluate(pdf, document, policy, pages=None, dense=None, panels=None, *, jump_check=True, render_dir=None,
-             workers=1, source=None, jump_pages=None, allow_empty=False, reference_pages=None, native_schematics=None):
+             workers=1, source=None, jump_pages=None, allow_empty=False, reference_pages=None, native_schematics=None,
+             all_title_blocks=False):
     count = len(document)
     selected = set(range(1, count+1)) if pages is None else pages
     references = reference_pages or set()
@@ -678,8 +818,20 @@ def evaluate(pdf, document, policy, pages=None, dense=None, panels=None, *, jump
                 "widgetGoTo": row["widgetGoTo"], "linkGoTo": row["linkGoTo"],
                 "action": "Regenerate this page's native cross-references, export interactive PDF with SimplifiedJump enabled, and test the destination.",
             })
+    additional = sorted(set(range(1, count + 1)) - selected) if all_title_blocks else []
+    for number in additional:
+        page = document[number - 1]
+        paper = page.rect * page.derotation_matrix
+        drawings = page.get_drawings()
+        # A native report may use a different plot frame and paper size from the designs.
+        frame, _ = frame_box(pdf, paper, drawings, {})
+        text, _ = spans(pdf, page)
+        findings = title_and_label_collisions(text, paper, frame.y1, drawings, False, title_only=True)
+        failures.update({hint["code"] for hint in findings})
+        repair_hints.extend({"page": number, **hint} for hint in findings)
     return {
         "passed": not failures and coverage_passed, "pageCount": count, "pagesChecked": len(rows),
+        "titleBlockPagesChecked": len(rows) + len(additional), "titleBlockOnlyPages": additional,
         "issues": dict(failures), "jumpCheckSkipped": not jump_check, "jumpCoverage": {
             "enabled": jump_check, "mode": scheme, "covered": covered, "eligible": len(eligible),
             "eligiblePages": sorted(eligible),
@@ -726,7 +878,8 @@ def main(argv=None):
     parser.add_argument("--overrides", type=Path)
     parser.add_argument("--schematic-pages", type=pages_argument, help="One-based design pages to audit")
     native_input = parser.add_mutually_exclusive_group()
-    native_input.add_argument("--native-audit", type=Path, help="Native audit JSON with designPages or schematicPdfPageIndexes")
+    native_input.add_argument("--native-audit", type=Path,
+                              help="Native design page evidence. Title blocks are checked throughout the PDF.")
     native_input.add_argument("--native-schematic-pages", type=pages_argument, help="One-based PDF indexes of native schematic pages")
     parser.add_argument("--dense-pages", type=pages_argument)
     parser.add_argument("--panel-pages", type=pages_argument)
@@ -768,7 +921,7 @@ def main(argv=None):
                               args.dense_pages, panels, jump_check=not args.no_jump_check,
                               render_dir=args.render_dir, workers=args.workers, source=source,
                               jump_pages=args.jump_pages, allow_empty=args.allow_empty_pages, reference_pages=args.reference_pages,
-                              native_schematics=native_schematics)
+                              native_schematics=native_schematics, all_title_blocks=args.native_audit is not None)
         after = source.stat()
         if (before.st_size, before.st_mtime_ns) != (after.st_size, after.st_mtime_ns):
             raise ValueError("Source PDF changed during inspection. Use a stable copy.")

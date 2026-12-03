@@ -1,5 +1,13 @@
 # Changelog
 
+## [2.1.2]
+
+- Reject terminal-only IEC counts, stick-figure circuits, disconnected device boxes, mixed graphic panel placeholders and bare panel placements. Include unresolved cabinet devices and main terminal strips in the panel reconciliation.
+- Check multi-page interruption points, native safety channel connections, and empty location identifiers. Check report titles, placement in the drawing set and quantities on native parts summaries.
+- Reconcile planned network, harness and valve cables with native main cable definitions. Compare neutral and protective-earth terminals with the native N and PE/PEN strip counts.
+- Clear inherited basic-project metadata when creating a seed, apply the project's title-block fields and verify saved values after reopening. Use the project proofreader in the bundled plot frame.
+- Check PDF title-block text against cell boundaries and other text. Detect panel outlines and rails passing through labels.
+
 ## [2.1.1]
 
 - Reject hand-drawn panel devices and equipment tables, truncated legends, and panel graphics outside the plot frame.

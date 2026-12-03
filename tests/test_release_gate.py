@@ -42,6 +42,7 @@ class ReleaseGateTests(unittest.TestCase):
                 (target / "example.edb").mkdir()
                 (target / "example.edb" / "IEC_symbol.slk").touch()
             elif argument == "verify-all":
+                data["reportQuality"] = {"passed": True, "issues": [], "quantities": [{"page": "/910", "objectId": "18", "quantity": 2}]}
                 for name in ("verify-all.json", "inspect.json"):
                     (target / name).write_text(json.dumps({"result": data}), encoding="utf-8")
                 audit = {**data, "deliverables": {"planChecked": True, "designReviewReady": True,

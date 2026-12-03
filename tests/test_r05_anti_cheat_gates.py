@@ -120,6 +120,7 @@ class R05ReleaseTests(unittest.TestCase):
         self.check = write(self.root / "check.json", {"result": {"countsBySeverity": {"Error": 0, "Warning": 1}}})
         self.audit = {gate: [] for gate in release.NATIVE_SUBSTANCE_GATES}
         self.readback = inspect([native_page("+C1/150", "Circuit", "M1")], [wire("+C1/150", "M1")])
+        self.readback["result"]["reportQuality"] = {"passed": True, "issues": [], "quantities": [{"page": "/910", "objectId": "18", "quantity": 3}]}
         self.native_status = 0
         self.calls = []
 
@@ -170,6 +171,20 @@ class R05ReleaseTests(unittest.TestCase):
         with patch.object(release.subprocess, "run", side_effect=self.simulate_launcher), redirect_stdout(io.StringIO()):
             code = release.main(flags)
         return code, json.loads((output / "release-gate.json").read_text(encoding="utf-8")), output
+
+    def test_release_rejects_disconnected_safety_and_malformed_tags_even_with_successful_native_exit(self):
+        self.audit["topologyFailures"] = [{"reason": "missingInterruptionPoints", "interruptionPoints": 0}]
+        self.audit["safetyCircuitFailures"] = [{"page": "+C1/30", "reason": "missingConnectedSafetyChannels"}]
+        self.audit["malformedDeviceTags"] = [{"deviceTag": "=CELL+-A8", "reason": "emptyLocationIdentifier"}]
+        self.audit["missingPlannedCables"] = [{"deviceTag": "=CELL+C1-W1"}]
+        self.audit["terminalRoleFailures"] = [{"deviceTag": "=CELL+C1-XAC"}]
+        code, report, output = self.execute("design-review")
+        self.assertEqual(code, 2, report)
+        step = next(row for row in report["steps"] if row["step"] == "verify-design-review")
+        for key in ("topologyFailures", "safetyCircuitFailures", "malformedDeviceTags",
+                    "missingPlannedCables", "terminalRoleFailures"):
+            self.assertEqual(step["evidence"][key], self.audit[key])
+        self.assertFalse((output / "release.zip").exists())
 
     def test_r05_evidence_and_zero_native_errors_pass_both_modes(self):
         inventory = manifest(block("drive", "old/1", "+C1/150", requiredDeviceTags=["M1"], kind="driveAxis"))

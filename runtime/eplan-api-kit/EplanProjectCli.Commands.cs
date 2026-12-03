@@ -204,13 +204,13 @@ namespace EplanEngineering.Runtime
             var directories = roots.Where(Directory.Exists)
                 .SelectMany(root => new[] { root, Path.Combine(root, "EPLAN"), Path.Combine(root, "CM") })
                 .Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
-            foreach (string name in new[] { "IEC_bas001.zw9", "GB_bas001.zw9" })
+            foreach (string name in new[] { "IEC_bas001.zw9", "IEC_bas003.zw9", "GB_bas001.zw9" })
                 foreach (string directory in directories)
                 {
                     string candidate = Path.Combine(directory, name);
                     if (File.Exists(candidate)) return Path.GetFullPath(candidate);
                 }
-            throw new FileNotFoundException("No IEC_bas001.zw9 or GB_bas001.zw9 was found in the EPLAN template directories. Supply a .zw9 path.");
+            throw new FileNotFoundException("No IEC_bas001.zw9, IEC_bas003.zw9 or GB_bas001.zw9 was found in the EPLAN template directories. Supply a .zw9 path.");
         }
 
         private static bool CreateSeedFromBase(ProjectManager manager, string projectPath, string input)
@@ -262,7 +262,9 @@ namespace EplanEngineering.Runtime
             bool applyFrame = options.ContainsKey("--apply-frame");
             if (applyFrame && frame == null)
                 throw new ArgumentException("--apply-frame requires --frame.");
-            string projectName = Path.GetFileNameWithoutExtension(input);
+            bool stockBase = String.Equals(Path.GetExtension(input), ".zw9", StringComparison.OrdinalIgnoreCase) &&
+                (options.ContainsKey("--from-eplan-base") || IsStockBaseName(Path.GetFileNameWithoutExtension(input)));
+            string projectName = SeedProjectName(input, outputDirectory, Option(options, "--project-name"), stockBase);
             string projectPath = Path.Combine(outputDirectory, projectName + ".elk");
             Directory.CreateDirectory(outputDirectory);
             string sourceType = Path.GetExtension(input).ToLowerInvariant();
@@ -279,6 +281,7 @@ namespace EplanEngineering.Runtime
             var project = OpenWritableProject(manager, projectPath);
             string[] retained;
             string[] importedForms;
+            var titleChanges = new Dictionary<int, string>();
             int removed = 0;
             try
             {
@@ -286,9 +289,12 @@ namespace EplanEngineering.Runtime
                 var keptPages = SelectPages(pages, requested);
                 retained = keptPages.Select(page => page.Name).ToArray();
                 importedForms = ImportSeedForms(project, formInputs, forms);
-                if (author != null) project.Properties.PROJ_CREATOR = author;
-                if (company != null) project.Properties.PROJ_COMPANYNAME = company;
-                if (description != null) project.Properties.PROJ_INSTALLATIONNAME = EplanSchematicDsl.Localized(description);
+                if (stockBase)
+                    foreach (int id in TitleFields.Values) titleChanges[id] = "";
+                if (author != null) titleChanges[10020] = author;
+                if (company != null) titleChanges[10015] = company;
+                if (description != null) titleChanges[10011] = description;
+                SetTitleFields(project, titleChanges);
                 if (frame != null)
                 {
                     ImportSeedFrame(project, requestedFrame, frame);
@@ -311,12 +317,12 @@ namespace EplanEngineering.Runtime
                 throw new InvalidOperationException("EPLAN could not reopen the seed.");
             try
             {
-                if (!check.IsReadOnly ||
-                    (author != null && (string)check.Properties.PROJ_CREATOR != author) ||
-                    (company != null && (string)check.Properties.PROJ_COMPANYNAME != company) ||
-                    (description != null && ((MultiLangString)check.Properties.PROJ_INSTALLATIONNAME)
-                        .GetString(ISOCode.Language.L_zh_CN) != description))
-                    throw new InvalidOperationException("The reopened seed did not retain the requested project properties.");
+                if (!check.IsReadOnly) throw new InvalidOperationException("The seed readback must be read-only.");
+                VerifyTitleFields(check, titleChanges);
+                if (!String.Equals(check.ProjectName, projectName, StringComparison.OrdinalIgnoreCase) ||
+                    !String.Equals(Path.GetFullPath((string)check.Properties.PROJ_FULL_PROJECTNAME),
+                        projectPath, StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidOperationException("The seed retained an incorrect native project name or path.");
                 var names = new HashSet<string>(check.Pages.Where(page => page.IsValid).Select(page => page.Name), StringComparer.Ordinal);
                 if (!names.SetEquals(retained))
                     throw new InvalidOperationException("The reopened seed does not match the requested page set.");
@@ -333,7 +339,8 @@ namespace EplanEngineering.Runtime
             }
             finally { check.Close(); }
             WriteProjectReport(Path.Combine(outputDirectory, "seed-report.json"), "create-seed", version, projectName, false,
-                new { passed = true, project = projectPath, source = input, baseUpgraded,
+                new { passed = true, project = projectPath, source = input, baseUpgraded, stockBase,
+                    reopenedTitleBlock = TitleReceipt(titleChanges), projectIdentityVerified = true,
                     keptPages = retained, removedPages = removed, embeddedForms = forms, importedForms,
                     plotFrame = frame, applyFrame, defaultFrameVerified = frame != null });
             WriteJson(Path.Combine(outputDirectory, "eplan-working-copy.json"),
@@ -431,6 +438,8 @@ namespace EplanEngineering.Runtime
             var project = OpenWritableProject(manager, input);
             EplanStandardGenerators.GenerationResult result;
             ProjectArticleSync articleSync;
+            Dictionary<int, string> titleChanges;
+            string requestedEditor;
             string projectName = project.ProjectName;
             try
             {
@@ -440,37 +449,150 @@ namespace EplanEngineering.Runtime
                         Option(options, "--macro-dir"));
                     transaction.Commit();
                 }
-                ApplyProjectTitleBlock(project, specification);
+                titleChanges = ApplyProjectTitleBlock(project, specification, out requestedEditor);
                 result = EplanStandardGenerators.Generate(project, specification, pages, cabinets, cache);
             }
             finally { project.Close(); }
+            if (titleChanges.Count > 0 || !String.IsNullOrWhiteSpace(requestedEditor))
+            {
+                var reopened = manager.OpenProject(input, ProjectManager.OpenMode.ReadOnly, false);
+                if (reopened == null || !reopened.IsValid)
+                    throw new InvalidOperationException("Could not reopen the generated project for title-block readback.");
+                try
+                {
+                    VerifyTitleFields(reopened, titleChanges);
+                    if (!String.IsNullOrWhiteSpace(requestedEditor))
+                    {
+                        var generated = new HashSet<string>(result.pages.Where(row => row.state.StartsWith("generated",
+                            StringComparison.Ordinal)).Select(row => row.page), StringComparer.OrdinalIgnoreCase);
+                        foreach (var page in reopened.Pages.Where(item => generated.Contains(item.Name)))
+                            if (Read(() => page.Properties.PAGE_LASTMODIFICATOR) != requestedEditor)
+                                throw new InvalidOperationException("The reopened page has an unexpected editor: " + page.Name);
+                    }
+                }
+                finally { reopened.Close(); }
+            }
             if (cachePath != null)
                 cache.Save(cachePath);
             WriteProjectReport(output, "generate-pages", version, projectName, false,
-                new { passed = result.passed, backup = backupPath, articleSync, generation = result });
+                new { passed = result.passed, backup = backupPath, articleSync, requestedEditor, reopenedTitleBlock = TitleReceipt(titleChanges), generation = result });
             return result.passed ? 0 : 2;
         }
 
-        private static void ApplyProjectTitleBlock(Project project, IDictionary<string, object> specification)
+        // IDs and types are shared by the supported API hosts. 10000/10009/10010 are
+        // derived from the project filename and directory; they cannot be cleared as user fields.
+        private static readonly Dictionary<string, int> TitleFields = new Dictionary<string, int> {
+            { "projectDescription", 10011 }, { "orderNumber", 10013 }, { "commission", 10014 },
+            { "company", 10015 }, { "companyAddress1", 10016 }, { "companyAddress2", 10017 },
+            { "author", 10020 }, { "checkedBy", 10162 }, { "responsible", 10025 },
+            { "make", 10030 }, { "projectType", 10031 }, { "installationLocation", 10032 },
+            { "partFeatures", 10033 }, { "customerCode", 10100 }, { "creatorStreet", 10235 },
+            { "creatorPostalCode", 10237 }, { "creatorCity", 10238 }, { "creatorPhone", 10240 },
+            { "coverNote", 10901 }
+        };
+
+        private static bool IsStockBaseName(string name)
+        {
+            return Regex.IsMatch(name ?? "", @"^(?:IEC_bas00[13]|GB_bas001)$", RegexOptions.IgnoreCase);
+        }
+
+        private static string SeedProjectName(string input, string outputDirectory, string requested, bool stockBase)
+        {
+            string fallback = stockBase ? new DirectoryInfo(outputDirectory).Name : Path.GetFileNameWithoutExtension(input);
+            if (stockBase && IsStockBaseName(fallback)) fallback = "Project";
+            string name = requested ?? fallback;
+            if (String.IsNullOrWhiteSpace(name) || name != name.Trim() || name.TrimEnd('.') != name ||
+                name.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0 || name == "." || name == ".." ||
+                (stockBase && IsStockBaseName(name)))
+                throw new ArgumentException("Choose a single project name distinct from the stock template.");
+            return name;
+        }
+
+        private static bool StockTitleValue(int id, string value)
+        {
+            if (String.IsNullOrWhiteSpace(value)) return false;
+            if (id == 10013) return IsStockBaseName(value);
+            if (id == 10011) return Regex.IsMatch(value,
+                @"Basisprojekt mit Kennzeichnungsstruktur|basic project with (?:an? )?identifier structure|带[有]?\s*(?:IEC|GB).*基本项目",
+                RegexOptions.IgnoreCase);
+            if (id == 10014) return ReportTextVariants(value).All(v => v.Equals("EPLAN", StringComparison.OrdinalIgnoreCase));
+            if (id == 10015 || id == 10020) return Regex.IsMatch(value, @"^EPLAN (?:GmbH|Software)", RegexOptions.IgnoreCase);
+            if (id == 10901) return Regex.IsMatch(value, @"EPLAN (?:Beispielprojekt|sample project|example project)", RegexOptions.IgnoreCase);
+            return false;
+        }
+
+        private static AnyPropertyId TitleId(int id)
+        {
+            var property = new AnyPropertyId { AsInt = id };
+            if (id == 10901) property.Index = 1; // F26_001 uses supplementary field [1].
+            return property;
+        }
+
+        private static bool MultilingualTitle(int id)
+        {
+            return id == 10011 || id == 10014 || (id >= 10030 && id <= 10033) || id == 10901;
+        }
+
+        private static void SetTitleFields(Project project, IDictionary<int, string> changes)
+        {
+            foreach (var pair in changes)
+            {
+                ValidateMacroLabel(pair.Value);
+                var id = TitleId(pair.Key);
+                if (MultilingualTitle(pair.Key))
+                    project.Properties[id] = pair.Value.Length == 0 ? new MultiLangString() : EplanSchematicDsl.Localized(pair.Value);
+                else
+                    project.Properties[id] = pair.Value;
+            }
+        }
+
+        private static object[] TitleReceipt(Dictionary<int, string> fields)
+        {
+            return fields.OrderBy(pair => pair.Key).Select(pair => (object)new { id = pair.Key, value = pair.Value }).ToArray();
+        }
+
+        private static void VerifyTitleFields(Project project, IDictionary<int, string> changes)
+        {
+            foreach (var pair in changes)
+            {
+                string raw = Read(() => project.Properties[TitleId(pair.Key)]);
+                var variants = ReportTextVariants(raw);
+                bool matches = pair.Value.Length == 0 ? variants.Length == 0 :
+                    (MultilingualTitle(pair.Key) ? variants.Length == 1 && variants[0] == NormalizeReportText(pair.Value) :
+                    raw == pair.Value);
+                if (!matches) throw new InvalidOperationException("Reopened title-block property " + pair.Key + " differs from its expected value.");
+            }
+        }
+
+        private static Dictionary<int, string> ApplyProjectTitleBlock(Project project, IDictionary<string, object> specification, out string editor)
         {
             var projectSpec = MarkerValue(specification, "project") as IDictionary<string, object>;
             var title = projectSpec == null ? null : MarkerValue(projectSpec, "titleBlock") as IDictionary<string, object>;
-            if (title == null) return;
-
-            string editor = MarkerValue(title, "editor") as string;
-            string description = MarkerValue(title, "projectDescription") as string;
+            var changes = new Dictionary<int, string>();
+            bool stockContact = StockTitleValue(10020, Read(() => project.Properties.PROJ_CREATOR));
+            foreach (var field in TitleFields)
+            {
+                object value;
+                if (title != null && title.TryGetValue(field.Key, out value))
+                {
+                    if (!(value is string)) throw new InvalidDataException("Expected text for titleBlock." + field.Key);
+                    changes[field.Value] = (string)value;
+                }
+                else if (StockTitleValue(field.Value, Read(() => project.Properties[TitleId(field.Value)])) ||
+                    (stockContact && (field.Value == 10016 || field.Value == 10017 || (field.Value >= 10235 && field.Value <= 10240))))
+                    changes[field.Value] = "";
+            }
+            editor = title == null ? null : MarkerValue(title, "editor") as string;
             ValidateMacroLabel(editor);
-            ValidateMacroLabel(description);
             if (!String.IsNullOrWhiteSpace(editor))
             {
-                // The writable native editor identity is available in newer API hosts.
                 var currentUser = typeof(Project).GetProperty("CurrentUserName");
                 if (currentUser == null || !currentUser.CanWrite)
                     throw new NotSupportedException("This EPLAN host cannot set the title-block editor identity.");
                 currentUser.SetValue(project, editor, null);
             }
-            if (description != null)
-                project.Properties.PROJ_INSTALLATIONNAME = EplanSchematicDsl.Localized(description);
+            SetTitleFields(project, changes);
+            return changes;
         }
 
         private static void NormalizeMacroPaths(object value, string directory)

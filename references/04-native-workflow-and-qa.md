@@ -4,6 +4,10 @@
 
 ## 建立工作基线
 
+冷启动从基础模板创建隔离工程后，在重开回读中确认标题栏绑定的项目描述、项目号、图号、公司、制图人和校对人。未指定的示例信息应清空。已有项目复制时保留项目实际值。规格中的 `project.titleBlock` 用于更新项目的正式数据。导出 PDF 后逐格检查中文长描述、人员字段和页次。
+
+三个随 EPLAN 安装的基础模板 `IEC_bas001`、`IEC_bas003`、`GB_bas001` 均使用封面表格 `F26_001`。其项目字段为 10000、10011、10013–10015、10021–10023、10025、10030–10033、10100、10235、10237、10238、10240、10300 及 10901[1]。随包图框中公司、描述、图号、校对和总页数分别绑定 10015、10011、10013、10162 和 10300。文件派生的名称和路径随 `create-seed --project-name` 和输出目录确定。19 个可写字段按冷启动策略清空或覆写，系统时间及页数由 EPLAN 维护。`editor` 用于新页编辑者，`checkedBy` 单独填写。
+
 - 明确实际 EPLAN 构建、许可、项目根、图框与配置版本、用户批准的源工程和写入范围。在线操作定向到约定实例，离线操作使用独立副本，`.elk` 与同名 `.edb` 成对处理。不直接编辑 EPLAN 二进制数据库。模板、共享主数据、在用部件库和旧发布均单独核对授权与写入影响。
 - 移交项目先比对发布 ZIP、SHA256 清单和已解压工作副本。发现工作副本漂移时并存保留。使用经核验的归档恢复到新区做语义对比，保存差异。哈希一致支持字节完整性，当前连接和外部资源解析需用原生回读验证。
 - 先静态预检安装、平台目录、API 程序集、部件库与桥接源码。按安装附带 API XML 核对签名及 x64 宿主。历史独立宿主采用 x64 .NET Framework 4.x、STA、Starter AssemblyResolver、`app.Init("Basic", false, false)`，引用已安装的 Systemu、Baseu、DataModelu、HEServicesu、MasterDatau、AFu 和 Starteru。编译、初始化、许可和加载项目分别验证，正式发布包仅保存应用侧源码及所需证据，不复制官方程序集。
@@ -16,6 +20,17 @@ python scripts/inspect_intake.py --workbook "<项目输入.xlsx>" --strict
 ```
 
 详见[制图参考规范](01-drawing-standards.md)、[输入表规范](02-excel-intake-schema.md)和[部件库同步](03-dataportal-sync.md)。
+
+已有旧工作副本若文件名仍为 `IEC_bas003.elk`，可用 `create-seed IEC_bas003.elk <新的隔离目录> --project-name <实际项目名>` 生成正确的文件身份，再应用规格中的标题栏数据。
+
+## 多页电路与报表的发布证据
+
+- `audit` 及两档交付报告列出 `topologyFailures`、`safetyCircuitFailures`、`malformedDeviceTags`。遇到单线火柴棍页或空框，从设备主功能逐针追溯其实际同属端点，补齐已确认的供电、控制和回线。跨页馈线使用同名原生中断点，禁止以 `SUPACC`、`SUPPLC` 替代真实源端。三张及以上原理图应可回读跨页点组。
+- 在安全页核实不同通道的原生端点与实际对端。常见两路 OSSD 或 STO 各自需要实连，双通道干接点回路需核对两组出线和返回。以原厂针表和审批图纸复核通道的功能，保留原厂检查与独立回读。
+- 厂家使用专用针名时，可在已有的 `safetyPages` 填入针表依据 `safetyEvidence`，按通道填写 `wireRoutes` 或自动布局的 `circuitTopology.routes`。门禁核对两个独立通道中声明的器件、针脚及其真实对端。
+- 安装件的 `sourceRt6Variant` 表示读到了可用宏中的原生 ArticlePlacement 表示。迁移到新电脑后，`embeddedArticlePlacementGeometry` 表示只能核验项目内已保存的放置、部件与详细二维图形。如需复核原始宏，在 `EPLAN_PANEL_MACRO_ROOTS` 指定已批准的本地宏根目录，多个目录以分号分隔，再运行 `probe-panel`。报告保留每件的宏来源状态和内部图元数。
+- 多高层代号工程将自动报表集中排在设计页之后。目录和 PDF 使用同一实际页序。生成并刷新报表后，重开核对每张报表的原生页描述，核对部件汇总每一实际数据行的数量。模板附带的空料号和数量零行应在源数据或报表表格中修正。
+- `missingPlannedCables` 按规格中明确的电缆位号核对原生主 CABDL。`terminalRoleFailures` 用端子标识、功能文字及已保存连接的电位与引脚类型，核对真实端子排的原生 N 统计 35003、PE/PEN 统计 35004。PLC 供电接口上的 PE 单独按模块引脚检查。
 
 ## 旧图重绘的源图清单
 
