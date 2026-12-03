@@ -29,7 +29,7 @@ namespace EplanEngineering.Runtime
                     throw new ArgumentException("Unknown or duplicate option: " + option);
                 if (option == "--no-backup" || option == "--export-pdf" || option == "--backup-zw1" ||
                     option == "--base-zw9" || option == "--verify-restore" || option == "--verify-base" ||
-                    option == "--allow-incomplete" || option == "--apply-frame" || option == "--create-page")
+                    option == "--allow-incomplete" || option == "--apply-frame" || option == "--create-page" || option == "--from-eplan-base")
                     options.Add(option, "true");
                 else if (++i == arguments.Length || String.IsNullOrWhiteSpace(arguments[i]) ||
                     arguments[i].StartsWith("--", StringComparison.Ordinal))
@@ -171,12 +171,57 @@ namespace EplanEngineering.Runtime
                 throw new IOException("The seed cannot be written back to the source directory.");
         }
 
-        private static int CreateSeed(ProjectManager manager, string input, string outputDirectory, bool archive,
+        private static bool AutoSeedSource(string source, bool fromEplanBase)
+        {
+            bool isAuto = String.Equals(source, "auto", StringComparison.OrdinalIgnoreCase);
+            if (fromEplanBase && source != null && !isAuto)
+                throw new ArgumentException("--from-eplan-base accepts no source or the positional value auto.");
+            if (!fromEplanBase && source == null)
+                throw new ArgumentException("Supply a source or use --from-eplan-base.");
+            return fromEplanBase || isAuto;
+        }
+
+        private static string DiscoverEplanBase()
+        {
+            string templates = PathMap.SubstitutePath("$(MD_TEMPLATES)");
+            string data = PathMap.SubstitutePath("$(EPLAN_DATA)");
+            var roots = new List<string>();
+            if (Directory.Exists(templates))
+            {
+                string configured = Path.GetFullPath(templates);
+                string parent = Path.GetDirectoryName(configured.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
+                if (parent != null) roots.Add(Path.Combine(parent, "CM"));
+                roots.Add(configured);
+            }
+            if (Directory.Exists(data))
+                roots.AddRange(new[] { "Templates", "Vorlagen", "模板" }.Select(name => Path.Combine(data, name)));
+            return FindStandardBase(roots);
+        }
+
+        private static string FindStandardBase(IEnumerable<string> roots)
+        {
+            var directories = roots.Where(Directory.Exists)
+                .SelectMany(root => new[] { Path.Combine(root, "CM"), root })
+                .Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+            foreach (string name in new[] { "IEC_bas001.zw9", "GB_bas001.zw9" })
+                foreach (string directory in directories)
+                {
+                    string candidate = Path.Combine(directory, name);
+                    if (File.Exists(candidate)) return Path.GetFullPath(candidate);
+                }
+            throw new FileNotFoundException("No IEC_bas001.zw9 or GB_bas001.zw9 was found in the EPLAN template directories. Supply a .zw9 path.");
+        }
+
+        private static int CreateSeed(ProjectManager manager, string input, string outputDirectory,
             Dictionary<string, string> options, string version)
         {
+            CheckSeedDestination(input, outputDirectory);
             var requested = ListOption(options, "--keep-pages");
-            var forms = ListOption(options, "--forms");
-            ValidateReportFormNames(forms);
+            var formInputs = ListOption(options, "--forms");
+            var forms = SeedFormNames(formInputs);
+            string author = Option(options, "--author");
+            string company = Option(options, "--company");
+            string description = Option(options, "--project-description");
             string requestedFrame = Option(options, "--frame");
             string frame = PlotFrameFileName(requestedFrame);
             bool applyFrame = options.ContainsKey("--apply-frame");
@@ -185,14 +230,22 @@ namespace EplanEngineering.Runtime
             string projectName = Path.GetFileNameWithoutExtension(input);
             string projectPath = Path.Combine(outputDirectory, projectName + ".elk");
             Directory.CreateDirectory(outputDirectory);
-            if (archive)
+            string sourceType = Path.GetExtension(input).ToLowerInvariant();
+            if (sourceType == ".zw9")
+            {
+                var created = manager.CreateProject(projectPath, input);
+                if (created == null || !created.IsValid)
+                    throw new InvalidOperationException("EPLAN did not create a project from the basic template.");
+                created.Close();
+            }
+            else if (sourceType == ".zw1")
                 new Restore().Project(new StringCollection { input }, outputDirectory, projectName, false, true);
             else
                 manager.CopyProject(input, projectPath, ProjectManager.CopyMode.All);
             if (!File.Exists(projectPath) || !Directory.Exists(Path.ChangeExtension(projectPath, ".edb")))
                 throw new IOException("EPLAN did not create the seed project pair.");
 
-            var project = manager.OpenProject(projectPath, ProjectManager.OpenMode.Exclusive, false);
+            var project = OpenWritableProject(manager, projectPath);
             string[] retained;
             string[] importedForms;
             int removed = 0;
@@ -201,7 +254,10 @@ namespace EplanEngineering.Runtime
                 var pages = project.Pages.Where(page => page.IsValid).ToArray();
                 var keptPages = SelectPages(pages, requested);
                 retained = keptPages.Select(page => page.Name).ToArray();
-                importedForms = ImportProjectMasterData(project, forms);
+                importedForms = ImportSeedForms(project, formInputs, forms);
+                if (author != null) project.Properties.PROJ_CREATOR = author;
+                if (company != null) project.Properties.PROJ_COMPANYNAME = company;
+                if (description != null) project.Properties.PROJ_INSTALLATIONNAME = EplanSchematicDsl.Localized(description);
                 if (frame != null)
                 {
                     ImportSeedFrame(project, requestedFrame, frame);
@@ -220,8 +276,16 @@ namespace EplanEngineering.Runtime
             finally { project.Close(); }
 
             var check = manager.OpenProject(projectPath, ProjectManager.OpenMode.ReadOnly, false);
+            if (check == null || !check.IsValid)
+                throw new InvalidOperationException("EPLAN could not reopen the seed.");
             try
             {
+                if (!check.IsReadOnly ||
+                    (author != null && (string)check.Properties.PROJ_CREATOR != author) ||
+                    (company != null && (string)check.Properties.PROJ_COMPANYNAME != company) ||
+                    (description != null && ((MultiLangString)check.Properties.PROJ_INSTALLATIONNAME)
+                        .GetString(ISOCode.Language.L_zh_CN) != description))
+                    throw new InvalidOperationException("The reopened seed did not retain the requested project properties.");
                 var names = new HashSet<string>(check.Pages.Where(page => page.IsValid).Select(page => page.Name), StringComparer.Ordinal);
                 if (!names.SetEquals(retained))
                     throw new InvalidOperationException("The reopened seed does not match the requested page set.");
@@ -241,6 +305,8 @@ namespace EplanEngineering.Runtime
                 new { passed = true, project = projectPath, source = input,
                     keptPages = retained, removedPages = removed, embeddedForms = forms, importedForms,
                     plotFrame = frame, applyFrame, defaultFrameVerified = frame != null });
+            WriteJson(Path.Combine(outputDirectory, "eplan-working-copy.json"),
+                new { schemaVersion = 1, approvedWorkingCopy = true, project = projectPath, source = input });
             Console.WriteLine(projectPath);
             return 0;
         }
@@ -288,19 +354,7 @@ namespace EplanEngineering.Runtime
                 return;
             }
 
-            string source = Path.GetFullPath(requested);
-            if (!File.Exists(source)) throw new FileNotFoundException("The selected plot frame is unavailable.");
-            // Masterdata imports a local file name from this settings directory only.
-            // Override it in the launcher process for the import, then restore it before closing EPLAN.
-            const string key = "USER.TrDMProject.Masterdata.Pathnames.Frames";
-            var settings = new Settings();
-            string original = settings.GetStringSetting(key, 0);
-            try
-            {
-                settings.SetStringSetting(key, Path.GetDirectoryName(source), 0);
-                ImportProjectMasterData(project, new[] { name }, true);
-            }
-            finally { settings.SetStringSetting(key, original, 0); }
+            ImportLocalProjectMasterData(project, requested, name, "Frames");
         }
 
         private static int GeneratePages(ProjectManager manager, string input, string specPath, string output,
@@ -345,9 +399,16 @@ namespace EplanEngineering.Runtime
 
             var project = OpenWritableProject(manager, input);
             EplanStandardGenerators.GenerationResult result;
+            ProjectArticleSync articleSync;
             string projectName = project.ProjectName;
             try
             {
+                using (var transaction = new TransactionManager().CreateTransaction())
+                {
+                    articleSync = EnsureProjectArticles(project, specification, Option(options, "--catalog"),
+                        Option(options, "--macro-dir"));
+                    transaction.Commit();
+                }
                 ApplyProjectTitleBlock(project, specification);
                 result = EplanStandardGenerators.Generate(project, specification, pages, cabinets, cache);
             }
@@ -355,7 +416,7 @@ namespace EplanEngineering.Runtime
             if (cachePath != null)
                 cache.Save(cachePath);
             WriteProjectReport(output, "generate-pages", version, projectName, false,
-                new { passed = result.passed, backup = backupPath, generation = result });
+                new { passed = result.passed, backup = backupPath, articleSync, generation = result });
             return result.passed ? 0 : 2;
         }
 
@@ -454,9 +515,8 @@ namespace EplanEngineering.Runtime
             string sourceExtension = Path.GetExtension(source);
             if (!String.Equals(project, input, StringComparison.OrdinalIgnoreCase) || !File.Exists(source) ||
                 String.Equals(source, input, StringComparison.OrdinalIgnoreCase) ||
-                (!String.Equals(sourceExtension, ".elk", StringComparison.OrdinalIgnoreCase) &&
-                 !String.Equals(sourceExtension, ".zw1", StringComparison.OrdinalIgnoreCase)))
-                throw new InvalidDataException("The marker must point to this working project and a distinct existing source .elk or .zw1.");
+                !new[] { ".elk", ".zw1", ".zw9" }.Contains(sourceExtension, StringComparer.OrdinalIgnoreCase))
+                throw new InvalidDataException("The marker must point to this working project and a distinct existing source .elk, .zw1 or .zw9.");
             EnsureOutputOutsideDatabase(source);
             if (String.Equals(sourceExtension, ".elk", StringComparison.OrdinalIgnoreCase))
             {

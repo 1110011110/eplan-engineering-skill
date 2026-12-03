@@ -71,9 +71,16 @@ namespace EplanEngineering.Runtime
                         var device = row as IDictionary<string, object>;
                         if (device == null)
                             throw new InvalidDataException("The plan devices field must contain objects.");
-                        plannedDevices.Add(device);
-                        if ((MarkerValue(device, "mountingFace") as string) != "柜内")
+                        string face = MarkerValue(device, "mountingFace") as string;
+                        if (!IsInCabinetFace(face))
+                        {
+                            plannedDevices.Add(device);
                             continue;
+                        }
+                        // The coverage gate consumes the canonical plan value.
+                        var inCabinet = new Dictionary<string, object>(device);
+                        inCabinet["mountingFace"] = "柜内";
+                        plannedDevices.Add(inCabinet);
                         string cabinet = MarkerValue(device, "cabinet") as string;
                         if (String.IsNullOrWhiteSpace(cabinet))
                             throw new InvalidDataException("An in-cabinet device is missing its plan cabinet ID.");
@@ -156,6 +163,12 @@ namespace EplanEngineering.Runtime
         internal static bool IsMountingPlatePage(string name)
         {
             return Regex.IsMatch(name ?? "", @"(?:^|/)0*800$");
+        }
+
+        private static bool IsInCabinetFace(string value)
+        {
+            return value != null && new[] { "柜内", "in-cabinet", "inside", "panel", "cabinet" }
+                .Contains(value.Trim(), StringComparer.OrdinalIgnoreCase);
         }
 
         private static string NativeCabinet(string name)
