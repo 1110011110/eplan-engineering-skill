@@ -247,6 +247,47 @@ namespace EplanEngineering.Runtime
             throw new InvalidOperationException("The report page band 900–999 has no free page in " + prefix + ".");
         }
 
+        private static string[] SeedFormNames(string[] inputs)
+        {
+            var names = inputs.Select(Path.GetFileName).ToArray();
+            ValidateReportFormNames(names);
+            if (names.Distinct(StringComparer.OrdinalIgnoreCase).Count() != names.Length)
+                throw new ArgumentException("Specify each seed form name only once.");
+            for (int index = 0; index < inputs.Length; ++index)
+                if (inputs[index] != names[index] && !File.Exists(inputs[index]))
+                    throw new FileNotFoundException("The specified seed form is unavailable.", inputs[index]);
+            return names;
+        }
+
+        private static string[] ImportSeedForms(Project project, string[] inputs, string[] names)
+        {
+            var imported = new List<string>();
+            for (int index = 0; index < inputs.Length; ++index)
+                imported.AddRange(inputs[index] == names[index] ?
+                    ImportProjectMasterData(project, new[] { names[index] }) :
+                    ImportLocalProjectMasterData(project, inputs[index], names[index], "Forms"));
+            return imported.ToArray();
+        }
+
+        private static string[] ImportLocalProjectMasterData(Project project, string requested, string name, string directorySetting)
+        {
+            string source = Path.GetFullPath(requested);
+            if (!File.Exists(source))
+                throw new FileNotFoundException("The selected local master data file is unavailable.", source);
+
+            // AddToProjectEx takes a file name and resolves it against the configured directory.
+            // Point it to the source only for this import, then restore the previous directory.
+            string key = "USER.TrDMProject.Masterdata.Pathnames." + directorySetting;
+            var settings = new Settings();
+            string original = settings.GetStringSetting(key, 0);
+            try
+            {
+                settings.SetStringSetting(key, Path.GetDirectoryName(source), 0);
+                return ImportProjectMasterData(project, new[] { name }, true);
+            }
+            finally { settings.SetStringSetting(key, original, 0); }
+        }
+
         private static string[] ImportProjectMasterData(Project project, IEnumerable<string> files, bool refresh = false)
         {
             var requested = files.ToArray();

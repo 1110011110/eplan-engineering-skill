@@ -27,9 +27,14 @@ namespace EplanEngineering.Runtime
                 return RunBuilder(platformBin, variantBin, arguments);
             if (!new[] { "inspect", "audit", "probe-panel", "export-pdf", "verify-all", "create-seed",
                 "verify-panel-form", "generate-pages", "build-reports", "render-dxf", "create-2d-macro",
-                "probe-geometry" }.Contains(command))
+                "probe-geometry", "sync-articles" }.Contains(command))
                 throw new ArgumentException("Unknown command: " + command);
-            int positionals = command == "generate-pages" ? 4 : command == "render-dxf" || command == "create-2d-macro" ? 5 : 3;
+            if (command == "create-seed" && arguments[1] == "--from-eplan-base")
+                arguments = new[] { command }.Concat(arguments.Skip(2)).Concat(new[] { "--from-eplan-base" }).ToArray();
+            bool implicitSeedSource = command == "create-seed" &&
+                (arguments.Length == 2 || arguments[2].StartsWith("--", StringComparison.Ordinal));
+            int positionals = implicitSeedSource ? 2 : command == "generate-pages" ? 4 :
+                command == "render-dxf" || command == "create-2d-macro" ? 5 : 3;
             if (arguments.Length < positionals)
                 throw new ArgumentException("Missing input or output for " + command + ". Run the launcher with --help.");
             string[] permitted;
@@ -38,24 +43,32 @@ namespace EplanEngineering.Runtime
                 case "export-pdf": permitted = new[] { "--scheme", "--pages" }; break;
                 case "audit": permitted = new[] { "--delivery-mode", "--plan", "--expected-frame" }; break;
                 case "verify-all": permitted = new[] { "--tasks", "--scheme", "--delivery-mode", "--plan", "--expected-frame" }; break;
-                case "create-seed": permitted = new[] { "--keep-pages", "--forms", "--frame", "--apply-frame" }; break;
-                case "generate-pages": permitted = new[] { "--pages", "--cabinet", "--no-backup", "--macro-cache" }; break;
+                case "create-seed": permitted = new[] { "--keep-pages", "--forms", "--frame", "--apply-frame",
+                    "--from-eplan-base", "--author", "--company", "--project-description" }; break;
+                case "generate-pages": permitted = new[] { "--pages", "--cabinet", "--no-backup", "--macro-cache",
+                    "--catalog", "--macro-dir" }; break;
+                case "sync-articles": permitted = new[] { "--spec", "--catalog", "--macro-dir" }; break;
                 case "build-reports": permitted = new[] { "--forms", "--export-pdf", "--scheme", "--backup-zw1",
                     "--base-zw9", "--verify-restore", "--verify-base", "--allow-incomplete", "--plan" }; break;
                 case "render-dxf": permitted = new[] { "--scale", "--offset", "--create-page", "--no-backup" }; break;
-                case "create-2d-macro": permitted = new[] { "--style", "--category" }; break;
+                case "create-2d-macro": permitted = new[] { "--style", "--category" }.Concat(new[] { "--representation" }).ToArray(); break;
                 case "probe-geometry": permitted = new[] { "--page", "--library", "--symbol", "--variant" }; break;
                 default: permitted = new string[0]; break;
             }
             var options = ParseOptions(arguments, positionals, permitted);
 
-            string input = Path.GetFullPath(arguments[1]);
+            string source = implicitSeedSource ? null : arguments[1];
+            bool discoverSeed = command == "create-seed" && AutoSeedSource(source, options.ContainsKey("--from-eplan-base"));
+            string input = discoverSeed ? null : Path.GetFullPath(source);
             string output = Path.GetFullPath(arguments[positionals - 1]);
-            bool archive = command == "create-seed" && String.Equals(Path.GetExtension(input), ".zw1", StringComparison.OrdinalIgnoreCase);
-            if ((!archive && !String.Equals(Path.GetExtension(input), ".elk", StringComparison.OrdinalIgnoreCase)) || !File.Exists(input))
-                throw new FileNotFoundException("A readable EPLAN .elk project is required.", input);
+            string extension = Path.GetExtension(input);
+            bool projectPair = String.Equals(extension, ".elk", StringComparison.OrdinalIgnoreCase);
+            bool seedArchive = command == "create-seed" && new[] { ".zw1", ".zw9" }.Contains(extension, StringComparer.OrdinalIgnoreCase);
+            if (!discoverSeed && ((!projectPair && !seedArchive) || !File.Exists(input)))
+                throw new FileNotFoundException(command == "create-seed"
+                    ? "A readable .elk, .zw1 or .zw9 seed source is required." : "A readable EPLAN .elk project is required.", input);
             string database = Path.ChangeExtension(input, ".edb");
-            if (!archive && !Directory.Exists(database))
+            if (projectPair && !Directory.Exists(database))
                 throw new DirectoryNotFoundException("The companion EPLAN .edb project directory is missing.");
             string suffix = command == "export-pdf" ? ".pdf" : ".json";
             bool directoryOutput = command == "verify-all" || command == "create-seed" || command == "build-reports";
@@ -71,13 +84,15 @@ namespace EplanEngineering.Runtime
                     throw new ArgumentException("The verification output must differ from the supplied page plan.");
             }
             if ((!directoryOutput && !String.Equals(Path.GetExtension(output), suffix, StringComparison.OrdinalIgnoreCase)) ||
-                output.Equals(database, StringComparison.OrdinalIgnoreCase) ||
-                output.StartsWith(database + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
+                (projectPair && (output.Equals(database, StringComparison.OrdinalIgnoreCase) ||
+                output.StartsWith(database + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))))
                 throw new ArgumentException("Supply an output " + suffix + " path outside the project database.");
             EnsureOutputOutsideDatabase(directoryOutput ? Path.Combine(output, "output.json") : output);
             if (command == "create-seed")
                 CheckSeedDestination(input, output);
-            if (command == "generate-pages" || command == "build-reports" || command == "render-dxf")
+            if (command == "sync-articles" || command == "generate-pages")
+                CheckArticleReportPath(output, options);
+            if (command == "generate-pages" || command == "build-reports" || command == "render-dxf" || command == "sync-articles")
                 AuthorizeWorkingCopy(input, new JavaScriptSerializer());
             if (command == "create-2d-macro" || command == "probe-geometry")
             {
@@ -102,7 +117,9 @@ namespace EplanEngineering.Runtime
                     var manager = new ProjectManager();
                     string version = application.Version.ToString();
                     if (command == "create-seed")
-                        return CreateSeed(manager, input, output, archive, options, version);
+                        return CreateSeed(manager, discoverSeed ? DiscoverEplanBase() : input, output, options, version);
+                    if (command == "sync-articles")
+                        return SyncArticles(manager, input, output, options, version);
                     if (command == "generate-pages")
                         return GeneratePages(manager, input, Path.GetFullPath(arguments[2]), output, options, version);
                     if (command == "build-reports")
@@ -497,6 +514,7 @@ namespace EplanEngineering.Runtime
             {
                 partNr = item.PartNr,
                 variant = item.VariantNr,
+                typeNumber = Read(() => item.Properties.ARTICLE_TYPENR),
                 orderNumber = Read(() => item.Properties.ARTICLE_ORDERNR),
                 macro = Read(() => item.Properties.ARTICLE_MACRO),
                 groupSymbolMacro = Read(() => item.Properties.ARTICLE_GROUPSYMBOLMACRO),
