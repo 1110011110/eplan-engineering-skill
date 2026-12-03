@@ -207,6 +207,9 @@ namespace EplanEngineering.Runtime
                 PointD point;
                 if (!network || !networkPoints.TryGetValue(Tuple.Create(cable.Name, cable.Page.Name), out point))
                     continue;
+                var visibleLabels = cable.PropertyPlacements.Where(item => item.IsVisible).ToArray();
+                if (visibleLabels.Length == 1 && visibleLabels[0].DisplayedProperty.AsInt == 20010)
+                    continue;
                 cable.SwitchLocalPropertyPlacements(true);
                 foreach (var label in cable.PropertyPlacements.Where(item => item.DisplayedProperty.AsInt == 20010 && item.IsVisible))
                 {

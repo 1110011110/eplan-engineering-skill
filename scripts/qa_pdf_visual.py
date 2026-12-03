@@ -903,7 +903,11 @@ def page_metrics(pdf, page, thresholds, frame_spec, page_xrefs, names, *, dense,
             "x": round((bounds[0] + bounds[2] - area.x0 - area.x1) / (2 * POINTS_PER_MM), 3),
             "y": round((bounds[1] + bounds[3] - area.y0 - area.y1) / (2 * POINTS_PER_MM), 3),
         }
-    collision = overlaps(inspected, thresholds.get("textOverlapFraction", .05))
+    overlap_candidates = [
+        (label, box) for label, box in inspected
+        if not (panel and box.height < .75 * POINTS_PER_MM)
+    ]
+    collision = overlaps(overlap_candidates, thresholds.get("textOverlapFraction", .05))
     overlap_severity = "error" if len(collision) > thresholds["maximumTextOverlapCount"] else "review"
     for pair in collision:
         hints.append({

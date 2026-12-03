@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.2.1]
+
+- Enforce customer parts-library and Data Portal macro priority (`usePlannedPanelMacros: false`, `macroFromArticle: true`) across the runtime engine, `SKILL.md`, and `references/00-engineering-mindset.md`, falling back to procedural `create-2d-macro --style detailed` outlines only when vendor `RT=1`/`RT=6` variants are unavailable.
+- Upgrade `EplanProjectCli.R05Gates.cs`, `EplanProjectCli.ProjectArticles.cs`, and `EplanStandardGenerators` to natively read and validate vendor Data Portal `RT=6` CAD `Block` sub-placements, dual `ARTICLE_GROUPSYMBOLMACRO`/`ARTICLE_MACRO` bindings, vendor tall-device panel rail heights, whole terminal-strip `8/1/1` legend normalization, and vendor schematic macro text de-overlapping.
+- Rebuild the public 17-page sanitized `LINE01` benchmark (`templates/project-spec.r05-reference.json` and all 9 180 DPI previews in `examples/r05-reference/page-*.png`) to full industrial R05 visual craftsmanship: floorplan `/2` with formal 2-column table, `/10` warning box and real 3P `Q_3LI`, `/20` centered compact PSU + dual combs + `BU / 1.5mm²` ticks, `/50` compartmentalized servo + teal field zone, `/105` library-first Siemens `SCALANCE XB008` + industrial cards, `/150` teal door/sensor zones, `/200` native `LocationBox +f02`, `/600` compact Pilz safety relay + 3 real IEC NO contacts, and `/800` library-first panel layout with 30/30 legend rows — passing `verify-all` (exit 0), `check_source_coverage` (16/16), and `qa_pdf_visual` (exit 0, 0 issues, 13/13 jumps).
+- Rebuild and double-verify deterministic EPLAN 2027 prebuilt runtime assets and verify EPLAN 2025 zero-warning compilation.
+
 ## [2.2.0]
 
 - Add six high-level native circuit blocks (`AddPower24VComb`, `AddSensor3WireLoop`, `AddButtonDiLoop`, `AddValveDoLoop`, `AddSafetyDualChannelBlock`, `AddMotorStarterColumn`) and three adaptive layout helpers (`AutoColumns`, `ShouldRotateLabel90`, `SelectOptimalPanelScale`) to `EplanSchematicDsl`, documented in `references/07-dsl-circuit-blocks.md`.

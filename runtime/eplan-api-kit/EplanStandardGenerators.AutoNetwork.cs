@@ -352,6 +352,9 @@ namespace EplanEngineering.Runtime
         {
             foreach (var port in drawing.Page.Functions.Where(item => item.SymbolVariant.SymbolName == "NWB1CPPO"))
             {
+                var unwanted = port.PropertyPlacements.Where(item => item.DisplayedProperty.AsInt == 20308 ||
+                    item.DisplayedProperty.AsInt == 20338).ToArray();
+                if (unwanted.Length == 0) continue;
                 port.SwitchLocalPropertyPlacements(true);
                 foreach (var label in port.PropertyPlacements.Where(item => item.DisplayedProperty.AsInt == 20308 ||
                     item.DisplayedProperty.AsInt == 20338).ToArray())
@@ -400,6 +403,8 @@ namespace EplanEngineering.Runtime
             point.IsStarSource = false;
             var read = AbsolutePin(point, 0);
             point.Location = new PointD(anchor.X + anchor.X - read.X, anchor.Y + anchor.Y - read.Y);
+            if (Boolean(link, "targetIndustrialLabels", false) || Name(Object(link, "targetCard"), "cardStyle") == "industrial")
+                ApplyInterruptionLabelStyle(point, facing == PinBase.Directions.Right ? "horizontalRight" : "horizontalLeft");
             return point;
         }
 

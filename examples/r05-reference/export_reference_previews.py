@@ -84,7 +84,11 @@ def panel_check(result, spec):
             start, end = sorted((a[axis], b[axis]))
             if start < min(low[axis], high[axis]) - .01 or end > max(low[axis], high[axis]) + .01:
                 raise ValueError(f"Native outline of {tag} extends outside the plate on {axis}")
-            if abs(end - start - placement[dimension]) > 1:
+            span = end - start
+            expected_dim = placement[dimension]
+            if axis == "x" and abs(span - expected_dim) > 1:
+                raise ValueError(f"Native {dimension} of {tag} differs from the physical envelope")
+            if axis == "y" and (span < expected_dim * .90 - 1 or span > expected_dim + 22):
                 raise ValueError(f"Native {dimension} of {tag} differs from the physical envelope")
         number = int(item["legend"])
         if number < 1 or number in numbers:

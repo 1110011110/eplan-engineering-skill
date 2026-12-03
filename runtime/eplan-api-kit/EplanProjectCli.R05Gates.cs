@@ -141,26 +141,52 @@ namespace EplanEngineering.Runtime
             if (group != null && group.IsValid && outline != null &&
                 group.SubPlacements.OfType<Function>().Count(f => Symbol(f) == "PANP") == 1)
             {
-                foreach (var item in OrdinaryPanelGraphics(group.SubPlacements, false).OfType<G.GraphicalPlacement>())
+                Action<G.GraphicalPlacement, Bounds, double, double> countGraphic = (gItem, b, dx, dy) =>
                 {
-                    if (item is G.TextBase) continue;
-                    var b = Bounds.Of(item.GetBoundingBox());
-                    if (b != null && R05GateRules.HasInteriorDetail(outline.Left, outline.Bottom, outline.Right,
-                        outline.Top, b.Left, b.Bottom, b.Right, b.Top))
+                    if (gItem is G.TextBase || b == null) return;
+                    double l = b.Left + dx, bot = b.Bottom + dy, r = b.Right + dx, t = b.Top + dy;
+                    if (R05GateRules.HasInteriorDetail(outline.Left, outline.Bottom, outline.Right, outline.Top, l, bot, r, t))
                     {
                         details++;
-                        var line = item as G.Line;
+                        var line = gItem as G.Line;
                         if (line == null) shaped = true;
                         else directions.Add(b.Width < .01 ? "vertical" : b.Height < .01 ? "horizontal" : "diagonal");
                     }
-                    else if (item is G.PolyLine && ((G.PolyLine)item).NumberOfPoints > 4 && b != null &&
-                        Enumerable.Range(0, ((G.PolyLine)item).NumberOfPoints).Select(((G.PolyLine)item).GetPointAt)
+                    else if (gItem is G.PolyLine && ((G.PolyLine)gItem).NumberOfPoints > 4 &&
+                        Enumerable.Range(0, ((G.PolyLine)gItem).NumberOfPoints).Select(((G.PolyLine)gItem).GetPointAt)
                         .Any(p => R05GateRules.HasInteriorDetail(outline.Left, outline.Bottom,
-                            outline.Right, outline.Top, p.X, p.Y, p.X, p.Y)))
+                            outline.Right, outline.Top, p.X + dx, p.Y + dy, p.X + dx, p.Y + dy)))
                     {
                         details++;
                         shaped = true;
                     }
+                };
+                foreach (var item in OrdinaryPanelGraphics(group.SubPlacements, false))
+                {
+                    var block = item as Block;
+                    if (block != null)
+                    {
+                        // Vendor Data Portal 2D macros often embed a DXF/DWG drawing as a CAD Block whose
+                        // sub-placements carry block-local coordinates and IsPlaced == false.
+                        var blockBounds = Bounds.Of(block.GetBoundingBox());
+                        if (blockBounds == null ||
+                            blockBounds.Left < outline.Left - 1.0 || blockBounds.Right > outline.Right + 1.0 ||
+                            blockBounds.Bottom < outline.Bottom - 1.0 || blockBounds.Top > outline.Top + 1.0)
+                            continue;
+                        var subs = block.SubPlacements.Where(s => s.IsValid).OfType<G.GraphicalPlacement>()
+                            .Where(s => !(s is G.TextBase))
+                            .Select(s => Tuple.Create(s, Bounds.Of(s.GetBoundingBox())))
+                            .Where(pair => pair.Item2 != null).ToArray();
+                        if (subs.Length == 0) continue;
+                        double minX = subs.Min(pair => pair.Item2.Left);
+                        double minY = subs.Min(pair => pair.Item2.Bottom);
+                        double dx = blockBounds.Left - minX;
+                        double dy = blockBounds.Bottom - minY;
+                        foreach (var pair in subs) countGraphic(pair.Item1, pair.Item2, dx, dy);
+                        continue;
+                    }
+                    var gItem = item as G.GraphicalPlacement;
+                    if (gItem != null) countGraphic(gItem, Bounds.Of(gItem.GetBoundingBox()), 0, 0);
                 }
             }
             // Bind the saved geometry to the exact native article variant; portable projects can
@@ -172,18 +198,24 @@ namespace EplanEngineering.Runtime
             {
                 var article = reference.Article;
                 if (article == null || !article.IsValid || String.IsNullOrWhiteSpace(reference.PartNr)) continue;
-                string macro = Read(() => article.Properties.ARTICLE_GROUPSYMBOLMACRO);
-                bool panelSpecific = !String.IsNullOrWhiteSpace(macro);
-                if (!panelSpecific) macro = Read(() => article.Properties.ARTICLE_MACRO);
-                if (!macro.EndsWith(".ema", StringComparison.OrdinalIgnoreCase)) continue;
-                PanelMacroReadback source;
-                if (!macros.TryGetValue(macro, out source))
-                    macros[macro] = source = ReadPanelMacro(placement.Page.Project, macro);
-                evidence.macroSourceStatus = source.status;
-                evidence.sourceRt6Variants = source.articlePlacementVariants;
-                string kind = R05GateRules.PanelMacroEvidence(source.status, source.articlePlacementVariants.Length,
-                    panelSpecific, details, shaped, directions.Count);
-                if (kind != null) { evidence.outlineEvidence = kind; bound = true; break; }
+                var candidates = new[] {
+                    Tuple.Create(Read(() => article.Properties.ARTICLE_GROUPSYMBOLMACRO), true),
+                    Tuple.Create(Read(() => article.Properties.ARTICLE_MACRO), false)
+                };
+                foreach (var candidate in candidates)
+                {
+                    string macro = candidate.Item1;
+                    if (String.IsNullOrWhiteSpace(macro) || !macro.EndsWith(".ema", StringComparison.OrdinalIgnoreCase)) continue;
+                    PanelMacroReadback source;
+                    if (!macros.TryGetValue(macro, out source))
+                        macros[macro] = source = ReadPanelMacro(placement.Page.Project, macro);
+                    evidence.macroSourceStatus = source.status;
+                    evidence.sourceRt6Variants = source.articlePlacementVariants;
+                    string kind = R05GateRules.PanelMacroEvidence(source.status, source.articlePlacementVariants.Length,
+                        candidate.Item2, details, shaped, directions.Count);
+                    if (kind != null) { evidence.outlineEvidence = kind; bound = true; break; }
+                }
+                if (bound) break;
             }
             evidence.reason = R05GateRules.PanelOutlineFailure(bound, details, shaped, directions.Count);
             return evidence;

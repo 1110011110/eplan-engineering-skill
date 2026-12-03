@@ -78,9 +78,20 @@ namespace EplanEngineering.Runtime
                 var reserves = Table(rail, "reserves").ToDictionary(row => Required(row, "afterDeviceId"), StringComparer.Ordinal);
                 if (reserves.Keys.Any(id => !ids.Contains(id)))
                     throw new ArgumentException("An expansion reserve must follow a device on its own rail: " + railId + ".");
-                var dimensions = ids.ToDictionary(id => id, id => new PointD(
-                    PanelDimension(devices[id], Device(drawing, id), "width"),
-                    PanelDimension(devices[id], Device(drawing, id), "height")), StringComparer.Ordinal);
+                var dimensions = ids.ToDictionary(id => id, id => {
+                    var dev = Device(drawing, id);
+                    double w = PanelDimension(devices[id], dev, "width");
+                    double h = PanelDimension(devices[id], dev, "height");
+                    string pnr = First(dev, "partNumber", "partNr", "model");
+                    string varNr = ArticleVariant(dev, true);
+                    var art = drawing.Project.Articles.FirstOrDefault(a => a.PartNr == pnr && a.VariantNr == varNr);
+                    if (art != null && !art.Properties.ARTICLE_HEIGHT.IsEmpty)
+                    {
+                        double artH = (double)art.Properties.ARTICLE_HEIGHT;
+                        if (artH > h && artH <= h + 22) h = artH;
+                    }
+                    return new PointD(w, h);
+                }, StringComparer.Ordinal);
                 if (dimensions.Values.Any(size => !(size.X > 0 && size.Y > 0) ||
                     Double.IsInfinity(size.X) || Double.IsInfinity(size.Y)))
                     throw new ArgumentException("Supply measured dimensions for every device on " + railId + ".");
@@ -184,8 +195,27 @@ namespace EplanEngineering.Runtime
             foreach (var line in railLines)
                 EplanSchematicDsl.AddDinRail(drawing.Page, absolute(line.Item1), line.Item2);
             foreach (var label in labels)
-                EplanSchematicDsl.AddZoneLabel(drawing.Page, label.Item2, absolute(label.Item1), labelHeight)
-                    .Justification = G.TextBase.JustificationType.MiddleRight;
+            {
+                var zl = EplanSchematicDsl.AddZoneLabel(drawing.Page, label.Item2, absolute(label.Item1), labelHeight);
+                zl.Justification = G.TextBase.JustificationType.MiddleRight;
+                zl.TextColorId = 5;
+            }
+            string plateSubtitle = Name(spec, "plateSubtitle");
+            if (plateSubtitle.Length != 0)
+            {
+                var sub = EplanSchematicDsl.AddZoneLabel(drawing.Page, plateSubtitle,
+                    absolute(new PointD(width / 2, height + cabinetMargin + 4.5 * scale)), 1.65 * scale);
+                sub.Justification = G.TextBase.JustificationType.BottomCenter;
+                sub.TextColorId = 5;
+            }
+            string headerTitle = Name(spec, "headerTitle");
+            if (headerTitle.Length != 0)
+            {
+                var hdr = EplanSchematicDsl.AddZoneLabel(drawing.Page, headerTitle,
+                    new PointD(area.Left + 14 * scale, area.Top - 12 * scale), 2.0 * scale);
+                hdr.Justification = G.TextBase.JustificationType.TopLeft;
+                hdr.TextColorId = 5;
+            }
             foreach (var row in pending)
             {
                 string id = Required(row, "deviceId");

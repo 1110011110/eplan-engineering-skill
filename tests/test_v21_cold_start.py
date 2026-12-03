@@ -24,7 +24,7 @@ def source(name):
 
 def member(name, identifier):
     code = source(name)
-    match = re.search(r"^        private static [^\n]+ " + identifier + r"\(", code, re.MULTILINE)
+    match = re.search(r"^        (?:private|internal) static [^\n]+ " + identifier + r"\(", code, re.MULTILINE)
     if match is None:
         raise AssertionError(f"Missing runtime method {identifier}")
     end = code.index("\n        }", match.start())
@@ -122,6 +122,7 @@ class ColdStartLogic(unittest.TestCase):
             "EplanProjectCli.ProjectArticles.cs": ("ArticleRows", "ArticleText", "ArticlePartNumber",
                                                   "ArticleVariantNumber", "ArticleIdentity", "MatchCatalogArticle",
                                                   "PlanArticleMetadata", "ArticleDimension", "IsRt6ArticleMacro",
+                                                  "HasMacroVariant",
                                                   "AddArticleDimensions", "MissingArticleMetadata", "ArticleMetadataMatches"),
             "EplanProjectCli.Deliverables.cs": ("IsInCabinetFace",),
         }

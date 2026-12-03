@@ -1,5 +1,9 @@
 # EPLAN 2027 prebuilt runtime
 
+## v2.2.1 build
+
+Two clean Roslyn builds against EPLAN 2027.0.3.27481 produced identical SHA256 digests for all nine distributed files. Only `EplanApiRuntime.dll` changed since v2.2.0, adding customer parts-library / Data Portal macro priority (`usePlannedPanelMacros: false`, `macroFromArticle: true`), native `Block` sub-placement readback and dual `ARTICLE_GROUPSYMBOLMACRO`/`ARTICLE_MACRO` verification in `EplanProjectCli.R05Gates.cs`, tall-device panel rail sizing, whole terminal-strip `8/1/1` legend normalization, vendor schematic macro text de-overlapping, floorplan `/2` rendering, industrial network cards, native `LocationBox` support, and upgraded 14-category procedural 2D fallback macros. The API kit also compiled with zero warnings against EPLAN 2025.0.3.23821 using both the Framework C# 5 compiler and Roslyn. [Distributed hashes](checksums.sha256)
+
 ## v2.2.0 build
 
 Two clean Roslyn builds against EPLAN 2027.0.3.27481 produced identical SHA256 digests for all nine distributed files. Only `EplanApiRuntime.dll` changed since v2.1.3, adding the six high-level `EplanSchematicDsl` circuit blocks (`EplanSchematicDsl.CircuitBlocks.cs`) and three adaptive layout helpers (`EplanSchematicDsl.Layout.cs`). The API kit also compiled with zero warnings against EPLAN 2025.0.3.23821 using both the Framework C# 5 compiler and Roslyn. [Distributed hashes](checksums.sha256)

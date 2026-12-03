@@ -75,6 +75,10 @@ namespace EplanEngineering.Runtime
             public readonly Dictionary<string, string> WireNumbers = new Dictionary<string, string>(StringComparer.Ordinal);
             public readonly List<Tuple<PointD, PointD>> PathSegments = new List<Tuple<PointD, PointD>>();
             public readonly Dictionary<string, string> AutoNets = new Dictionary<string, string>(StringComparer.Ordinal);
+            public readonly Dictionary<string, Dictionary<string, PointD>> VendorPortAnchors =
+                new Dictionary<string, Dictionary<string, PointD>>(StringComparer.Ordinal);
+            public readonly Dictionary<string, Tuple<double, double>> VendorSwitchEdges =
+                new Dictionary<string, Tuple<double, double>>(StringComparer.Ordinal);
             public object LayoutEvidence;
             public string Stage;
             public int NativeConnectionCount;
@@ -402,6 +406,8 @@ namespace EplanEngineering.Runtime
         private static void Place(Drawing drawing, IDictionary<string, object> row)
         {
             string id = Required(row, "id");
+            if (drawing.Functions.ContainsKey(id))
+                return;
             string deviceId = Name(row, "deviceId");
             var device = deviceId.Length == 0 ? row : Device(drawing, deviceId);
             string role = Name(row, "role");
@@ -411,10 +417,12 @@ namespace EplanEngineering.Runtime
             if (tag.Length == 0)
                 throw new ArgumentException("Supply the actual device tag for " + id + ".");
             var origin = Point(row);
-            string macro = MacroPath(drawing.Project, row, device, "schematicMacroPath");
+            int macroVariant;
+            bool fromArticle;
+            string macro = ResolveSchematicMacro(drawing.Project, row, device, out macroVariant, out fromArticle);
             if (role != "interruption" && role != "terminal" && macro.Length != 0 && File.Exists(macro))
             {
-                PlaceSchematicMacro(drawing, row, device, id, tag, origin, macro);
+                PlaceSchematicMacro(drawing, row, device, id, tag, origin, macro, macroVariant, fromArticle);
                 return;
             }
             if (macro.Length != 0 || Boolean(row, "macroFromArticle", false))
@@ -449,6 +457,7 @@ namespace EplanEngineering.Runtime
                 interruption.IsStarSource = Boolean(row, "starSource", false);
                 if (interruption.IsStarSource)
                     interruption.Properties.INTERRUPTIONPOINT_SHOWALLCROSSREFERENCES = false;
+                ApplyInterruptionLabelStyle(interruption, Name(row, "labelStyle"));
                 drawing.Functions.Add(id, interruption);
                 return;
             }
@@ -594,6 +603,14 @@ namespace EplanEngineering.Runtime
             item.SwitchLocalPropertyPlacements(true);
             AnyPropertyId article = Properties.Function.FUNC_ARTICLE_PARTNR;
             article.Index = 1;
+            if (Boolean(row, "clearDefaultLabels", false))
+            {
+                foreach (var old in item.PropertyPlacements.Where(p =>
+                    p.DisplayedProperty.AsInt == 20010 || p.DisplayedProperty.AsInt == 20011 ||
+                    p.DisplayedProperty.AsInt == article.AsInt || p.DisplayedProperty.AsInt == 20100 ||
+                    p.DisplayedProperty.AsInt == 20101).ToArray())
+                    old.Remove();
+            }
             var fields = new[] { Tuple.Create("tagLabel", Property(20010)), Tuple.Create("partLabel", article),
                 Tuple.Create("functionLabel", (AnyPropertyId)Properties.Function.FUNC_TEXT) };
             foreach (var field in fields)
@@ -602,19 +619,40 @@ namespace EplanEngineering.Runtime
                 if (layout.Count == 0) continue;
                 foreach (var old in item.PropertyPlacements.Where(p => p.DisplayedProperty.AsInt == field.Item2.AsInt).ToArray())
                     old.Remove();
+                var align = Name(layout, "align");
                 EplanApiToolkit.AppendProperty(item, field.Item2, Point(layout), Number(layout, "height", 1.7),
-                    G.TextBase.JustificationType.TopLeft);
+                    align.Length != 0 ? ParseTextJustification(align) : G.TextBase.JustificationType.TopLeft);
+            }
+            var xrefLayout = Object(row, "xrefLabel");
+            if (xrefLayout.Count != 0)
+            {
+                var xrefPos = Point(xrefLayout);
+                double xrefH = Number(xrefLayout, "height", 1.45);
+                var xrefAlign = Name(xrefLayout, "align");
+                var xrefJust = xrefAlign.Length != 0 ? ParseTextJustification(xrefAlign) : G.TextBase.JustificationType.TopRight;
+                foreach (var p in item.PropertyPlacements.ToArray())
+                {
+                    int pid = p.DisplayedProperty.AsInt;
+                    if (pid == 20017 || pid == 20018 || pid == 20039 || pid == 20300 || pid == 20301 || pid == 20302 || pid == 20303)
+                    {
+                        p.Location = xrefPos;
+                        p.Height = xrefH;
+                        p.Justification = xrefJust;
+                    }
+                }
             }
         }
 
         private static void PlaceSchematicMacro(Drawing drawing, IDictionary<string, object> row,
-            IDictionary<string, object> device, string id, string tag, PointD origin, string macro)
+            IDictionary<string, object> device, string id, string tag, PointD origin, string macro,
+            int macroVariant, bool fromArticle)
         {
             var before = new HashSet<string>(drawing.Page.Functions.Select(Id));
             var existingPlacements = new HashSet<string>(drawing.Page.AllFirstLevelPlacements.Select(Id));
             int representation = Integer(row, "representationType", 1);
+            PointD insertAt = fromArticle && Has(row, "vendorMacroOrigin") ? Point(Object(row, "vendorMacroOrigin")) : origin;
             new Insert().WindowMacro(Path.GetFullPath(macro), (WindowMacro.Enums.RepresentationType)representation,
-                Integer(row, "macroVariant", 0), drawing.Page, origin, Insert.MoveKind.Absolute,
+                macroVariant, drawing.Page, insertAt, Insert.MoveKind.Absolute,
                 WindowMacro.Enums.NumerationMode.None);
             foreach (var group in drawing.Page.AllFirstLevelPlacements.OfType<Eplan.EplApi.DataModel.Group>()
                 .Where(group => !existingPlacements.Contains(Id(group))).ToArray())
@@ -637,21 +675,87 @@ namespace EplanEngineering.Runtime
                     function.Name = newName;
                 else if (function is Terminal && name.StartsWith(oldName + ":", StringComparison.Ordinal))
                     function.Name = newName + name.Substring(oldName.Length);
-                else if (drawing.Spec.Section == "networkPages" && Name(drawing.Spec.Value, "layoutMode") == "auto" &&
-                    IsSwitchAuxiliaryPin(function) && (name.StartsWith(oldName + ":", StringComparison.OrdinalIgnoreCase) ||
-                    name.StartsWith(oldName + "-", StringComparison.OrdinalIgnoreCase)))
-                    function.Name = newName + (name.StartsWith(oldName + ":", StringComparison.OrdinalIgnoreCase) ?
-                        name.Substring(oldName.Length) : "");
+                else if (drawing.Spec.Section == "networkPages" &&
+                    (fromArticle || Name(drawing.Spec.Value, "layoutMode") == "auto") &&
+                    (IsSwitchAuxiliaryPin(function) || function.Pins.Length == 1) &&
+                    (String.IsNullOrEmpty(name) || name == oldName ||
+                     name.StartsWith(oldName + ":", StringComparison.OrdinalIgnoreCase) ||
+                     name.StartsWith(oldName + "-", StringComparison.OrdinalIgnoreCase) ||
+                     fromArticle))
+                {
+                    function.Name = newName;
+                }
                 else
                     drawing.Missing.Add(id + ": macro contains additional identities requiring review.");
+
+                if (fromArticle && !System.Object.ReferenceEquals(function, main))
+                {
+                    function.IsMainFunction = false;
+                    function.SwitchLocalPropertyPlacements(true);
+                    foreach (var label in function.PropertyPlacements.ToArray()) label.Remove();
+                    var descProp = function.Properties.FUNC_CONNECTIONDESCRIPTION[1];
+                    if (!descProp.IsEmpty)
+                    {
+                        string descText = descProp.ToString().Trim();
+                        if (descText.Length != 0)
+                        {
+                            function.Properties.FUNC_CONNECTIONDESCRIPTION[1] = "";
+                            var tDesc = EplanSchematicDsl.AddZoneLabel(drawing.Page, descText,
+                                new PointD(function.Location.X + 1.5, function.Location.Y - 3.8), 1.2);
+                            tDesc.Justification = G.TextBase.JustificationType.TopCenter;
+                            tDesc.TextColorId = 5;
+                        }
+                    }
+                }
             }
             var suppressed = new HashSet<string>(Values(row, "omitMacroText").Select(Describe), StringComparer.Ordinal);
             EplanApiToolkit.CleanMacroMetadata(drawing.Page.AllFirstLevelPlacements
                 .Where(item => !existingPlacements.Contains(Id(item))), text =>
                     !(text is G.PropertyPlacement) && suppressed.Contains(MacroLabel(text)));
-            ConfigureDevice(drawing, main, row, device, id, !System.Object.ReferenceEquals(row, device));
+            if (fromArticle)
+                DeoverlapVendorMacroTexts(drawing.Page.AllFirstLevelPlacements
+                    .Where(item => !existingPlacements.Contains(Id(item))).ToArray());
+            IDictionary<string, object> effectiveRow = row;
+            if (fromArticle && Has(row, "vendorMacroLabels"))
+            {
+                var merged = new Dictionary<string, object>(row, StringComparer.Ordinal);
+                foreach (var kv in Object(row, "vendorMacroLabels"))
+                    merged[kv.Key] = kv.Value;
+                effectiveRow = merged;
+            }
+            ConfigureDevice(drawing, main, effectiveRow, device, id, !System.Object.ReferenceEquals(row, device));
             drawing.Functions.Add(id, main);
             drawing.InsertedMacros.Add(id);
+            if (fromArticle)
+            {
+                var powerMap = Object(row, "vendorMacroPowerIds");
+                if (powerMap.Count != 0)
+                {
+                    foreach (var kv in powerMap)
+                    {
+                        string wantedPin = kv.Key;
+                        string mappedId = Describe(kv.Value);
+                        var hit = added.FirstOrDefault(fn => !System.Object.ReferenceEquals(fn, main) && fn.Pins.Length == 1 &&
+                            String.Equals(fn.Pins[0].Name, wantedPin, StringComparison.OrdinalIgnoreCase));
+                        if (hit != null && mappedId.Length != 0 && !drawing.Functions.ContainsKey(mappedId))
+                            drawing.Functions.Add(mappedId, hit);
+                    }
+                }
+                var anchorMap = Object(row, "vendorMacroPortAnchors");
+                if (anchorMap.Count != 0)
+                {
+                    var pts = new Dictionary<string, PointD>(StringComparer.Ordinal);
+                    foreach (var kv in anchorMap)
+                    {
+                        var ptObj = kv.Value as IDictionary<string, object>;
+                        if (ptObj != null) pts[kv.Key] = Point(ptObj);
+                    }
+                    drawing.VendorPortAnchors[id] = pts;
+                }
+                var edgeObj = Object(row, "vendorMacroPortLabelX");
+                if (edgeObj.Count != 0)
+                    drawing.VendorSwitchEdges[id] = Tuple.Create(Number(edgeObj, "left"), Number(edgeObj, "right"));
+            }
             foreach (var component in Table(row, "macroPorts"))
             {
                 string symbol = Required(component, "symbol");
@@ -776,10 +880,10 @@ namespace EplanEngineering.Runtime
                 exits.Add(Tuple.Create(endpoint, index, AbsolutePin(endpoint, index)));
             }
             exits.Sort((left, right) => left.Item3.X.CompareTo(right.Item3.X));
-            if (incoming.Y <= railY || incoming.X > exits[0].Item3.X ||
+            if (incoming.Y <= railY ||
                 exits.Any(exit => exit.Item3.Y >= railY) ||
                 exits.Select(exit => exit.Item3.X).Distinct().Count() != exits.Count)
-                throw new ArgumentException(field + " comb requires one top feed at or left of distinct downward terminals.");
+                throw new ArgumentException(field + " comb requires one top feed above distinct downward terminals.");
             // P8 represents a bridged strip as consecutive terminal-to-terminal edges.
             // Register only the measured pin on each tap, so the same native graph
             // can prove either a direct feed or a chain of saved bridges.
@@ -795,10 +899,40 @@ namespace EplanEngineering.Runtime
                     throw new ArgumentException("A distribution terminal is assigned to different supplies: " + key);
                 drawing.AutoNets[key] = net;
             }
+            double firstX = exits[0].Item3.X;
+            double lastX = exits.Last().Item3.X;
+            double minX = Math.Min(incoming.X, firstX);
+            double maxX = Math.Max(incoming.X, lastX);
+            if (incoming.X > firstX + .001)
+            {
+                double elbowY = Number(source, "elbowY", railY + Math.Min(14.0, (incoming.Y - railY) / 2.0));
+                if (elbowY <= railY + 2.0 || elbowY >= incoming.Y - 2.0)
+                    throw new ArgumentException(field + " comb elbowY must lie strictly between railY and incoming feed.");
+                SymbolReference.Create(Variant(drawing, "SPECIAL", "CO", 2), drawing.Page).Location = new PointD(incoming.X, elbowY);
+                SymbolReference.Create(Variant(drawing, "SPECIAL", "CO", 0), drawing.Page).Location = new PointD(firstX, elbowY);
+                string wireNo = Name(source, "wireNumber");
+                if (wireNo.Length != 0)
+                    PlaceWireNumber(drawing, feed, inputIndex, exits[0].Item1, exits[0].Item2, wireNo,
+                        new PointD((incoming.X + firstX) / 2.0, elbowY), Name(source, "color"), null, true, false);
+                for (int i = 0; i < exits.Count; i++)
+                {
+                    var exit = exits[i];
+                    double x = exit.Item3.X;
+                    if (exits.Count > 1)
+                    {
+                        string symbol = i == 0 ? "TOUR" : i == exits.Count - 1 ? "CO" : "TLRU";
+                        int variant = symbol == "CO" ? 3 : 0;
+                        SymbolReference.Create(Variant(drawing, "SPECIAL", symbol, variant), drawing.Page).Location =
+                            new PointD(x, railY);
+                    }
+                    Expect(drawing, feed, inputIndex, exit.Item1, exit.Item2);
+                }
+                return Tuple.Create(minX, maxX);
+            }
             double begin = incoming.X;
-            double end = exits.Last().Item3.X;
+            double end = lastX;
             bool straight = Near(begin, end) && exits.Count == 1;
-            if (!straight && !Near(begin, exits[0].Item3.X))
+            if (!straight && !Near(begin, firstX))
                 SymbolReference.Create(Variant(drawing, "SPECIAL", "CO", 1), drawing.Page).Location = new PointD(begin, railY);
             for (int i = 0; i < exits.Count; i++)
             {
@@ -852,21 +986,53 @@ namespace EplanEngineering.Runtime
                 bool targetPlacementExists = drawing.Functions.ContainsKey(targetId);
                 if (!sourcePlacementExists && !Has(link, "sourceCard")) drawing.Missing.Add("Source device card unavailable: " + sourceId);
                 if (!targetPlacementExists && !Has(link, "targetCard")) drawing.Missing.Add("Target device card unavailable: " + targetId);
-                var source = Port(drawing, link, sourceId, sourcePort, "source");
+                var effectiveLink = link;
+                Dictionary<string, PointD> vendorAnchors;
+                PointD vendorAnchor;
+                if (drawing.VendorPortAnchors.TryGetValue(sourceId, out vendorAnchors) &&
+                    vendorAnchors.TryGetValue(sourcePort, out vendorAnchor))
+                {
+                    var cloned = new Dictionary<string, object>(link, StringComparer.Ordinal);
+                    cloned["sourceX"] = vendorAnchor.X;
+                    cloned["sourceY"] = vendorAnchor.Y;
+                    var origCorners = Table(link, "corners").ToArray();
+                    if (origCorners.Length > 0)
+                    {
+                        var updatedCorners = new List<object>();
+                        for (int ci = 0; ci < origCorners.Length; ci++)
+                        {
+                            var c = new Dictionary<string, object>(origCorners[ci], StringComparer.Ordinal);
+                            if (ci == 0) c["y"] = vendorAnchor.Y;
+                            updatedCorners.Add(c);
+                        }
+                        cloned["corners"] = updatedCorners;
+                    }
+                    effectiveLink = cloned;
+                    Tuple<double, double> labelX;
+                    if (drawing.VendorSwitchEdges.TryGetValue(sourceId, out labelX))
+                    {
+                        bool leftSide = Integer(link, "sourceVariant", 1) == 1;
+                        var badge = EplanSchematicDsl.AddZoneLabel(drawing.Page, sourcePort,
+                            new PointD(leftSide ? labelX.Item1 : labelX.Item2, vendorAnchor.Y + 0.9), 1.65);
+                        badge.Justification = leftSide ? G.TextBase.JustificationType.BottomRight : G.TextBase.JustificationType.BottomLeft;
+                        badge.TextColorId = 5;
+                    }
+                }
+                var source = Port(drawing, effectiveLink, sourceId, sourcePort, "source");
                 SymbolReference target, cableTarget;
-                if (Has(link, "trunkTag"))
-                    cableTarget = NetworkPageContinuation(drawing, link, targetId, targetPort, out target);
+                if (Has(effectiveLink, "trunkTag"))
+                    cableTarget = NetworkPageContinuation(drawing, effectiveLink, targetId, targetPort, out target);
                 else
-                    cableTarget = target = Port(drawing, link, targetId, targetPort, "target");
-                var vertices = new[] { AbsolutePin(source, 0) }.Concat(Table(link, "corners").Select(Point))
+                    cableTarget = target = Port(drawing, effectiveLink, targetId, targetPort, "target");
+                var vertices = new[] { AbsolutePin(source, 0) }.Concat(Table(effectiveLink, "corners").Select(Point))
                     .Concat(new[] { AbsolutePin(target, 0) }).ToArray();
                 NativePath(drawing, vertices);
-                string type = Required(link, "cableType");
-                string tag = Name(link, "cableTag");
+                string type = Required(effectiveLink, "cableType");
+                string tag = Name(effectiveLink, "cableTag");
                 if (tag.Length == 0)
                     tag = drawing.Spec.Counter + "W_" + PortName(drawing, sourceId, sourcePort) + "_" +
                         PortName(drawing, targetId, targetPort);
-                NativeNetworkCable(drawing, link, drawing.Tag(tag), type, vertices);
+                NativeNetworkCable(drawing, effectiveLink, drawing.Tag(tag), type, vertices);
                 Expect(drawing, source, 0, target, 0);
                 drawing.ExpectedCableConnections.Add(Tuple.Create(Id(source) + ":0", Id(cableTarget) + ":0",
                     drawing.Cables.Last(), First(link, "core").Length == 0 ? "ETH" : Required(link, "core")));
@@ -911,6 +1077,18 @@ namespace EplanEngineering.Runtime
                 port.SwitchLocalPropertyPlacements(true);
                 foreach (var label in port.PropertyPlacements.ToArray()) label.Remove();
             }
+            else if (Boolean(link, side + "IndustrialLabels", false))
+            {
+                int variant = Integer(link, side + "Variant", -1);
+                bool facesLeft = variant == 1;
+                double dx = facesLeft ? -6.0 : 6.0;
+                var pinJust = facesLeft ? G.TextBase.JustificationType.BottomRight : G.TextBase.JustificationType.BottomLeft;
+                var xrefJust = facesLeft ? G.TextBase.JustificationType.TopRight : G.TextBase.JustificationType.TopLeft;
+                port.SwitchLocalPropertyPlacements(true);
+                foreach (var label in port.PropertyPlacements.ToArray()) label.Remove();
+                EplanApiToolkit.AppendProperty(port, Property(20022, 1), new PointD(dx, 1.5), 1.5, pinJust);
+                EplanApiToolkit.AppendProperty(port, Property(20301), new PointD(dx, -1.6), 1.4, xrefJust);
+            }
             else
                 EplanApiToolkit.ShowProperty(port, Property(20301), new PointD(4, -2), 1.4,
                     G.TextBase.JustificationType.TopLeft);
@@ -941,10 +1119,30 @@ namespace EplanEngineering.Runtime
             if (part.Length != 0)
                 cable.AddArticleReference(part, ArticleVariant(link), 1);
             cable.SwitchLocalPropertyPlacements(true);
-            foreach (var placement in cable.PropertyPlacements.Where(value => value.DisplayedProperty.AsInt == 20010).ToArray())
-                placement.Remove();
-            EplanApiToolkit.ShowProperty(cable, Property(20010), new PointD(3.6, 2.1), 1.5,
-                G.TextBase.JustificationType.BottomLeft);
+            if (Boolean(link, "compactCableLabel", false))
+            {
+                foreach (var placement in cable.PropertyPlacements.ToArray())
+                    placement.Remove();
+                string shortCable = fullTag.IndexOf('-') >= 0 ? fullTag.Substring(fullTag.IndexOf('-')) : fullTag;
+                cable.VisibleName = shortCable;
+                if (cable.Name != fullTag) cable.Name = fullTag;
+                EplanApiToolkit.AppendProperty(cable, Property(20010), new PointD(0, 3.8), 1.5,
+                    G.TextBase.JustificationType.BottomCenter);
+                string note = Name(link, "cableNote");
+                if (note.Length != 0)
+                {
+                    var noteText = EplanSchematicDsl.AddZoneLabel(drawing.Page, note, new PointD(middle.X, middle.Y - 2.3), 1.45);
+                    noteText.Justification = G.TextBase.JustificationType.TopCenter;
+                    noteText.TextColorId = 5;
+                }
+            }
+            else
+            {
+                foreach (var placement in cable.PropertyPlacements.Where(value => value.DisplayedProperty.AsInt == 20010).ToArray())
+                    placement.Remove();
+                EplanApiToolkit.ShowProperty(cable, Property(20010), new PointD(3.6, 2.1), 1.5,
+                    G.TextBase.JustificationType.BottomLeft);
+            }
             if (point == null)
             {
                 point = (ConnectionDefinitionPoint)SymbolReference.Create(Variant(drawing, "SPECIAL", "CDP", 0), drawing.Page);
@@ -1230,6 +1428,14 @@ namespace EplanEngineering.Runtime
                 else if (cache != null) drawing.MacroCacheMisses++;
                 ap.Name = name;
                 ap.IsMainFunction = false;
+                if (ap.FunctionDefinition != null &&
+                    ap.FunctionDefinition.FunctionCategory == Eplan.EplApi.Base.Enums.FunctionCategory.ArticlePlacement &&
+                    ap.FunctionDefinition.Group == 1 && ap.FunctionDefinition.Id == 3 &&
+                    !name.Contains(":"))
+                {
+                    ap.FunctionDefinition = new FunctionDefinition(drawing.Project,
+                        Eplan.EplApi.Base.Enums.FunctionCategory.ArticlePlacement, 1, 1);
+                }
                 if (!ap.ArticleReferences.Any(reference => reference.PartNr == partNr && reference.VariantNr == articleVariant))
                     ap.AddArticleReference(partNr, articleVariant, 1);
                 ap.Properties.FUNC_TEXT = Text(First(device, "name", "description", "functionText"));
@@ -1239,7 +1445,20 @@ namespace EplanEngineering.Runtime
                 if (bb.Any(point => point.X < origin.X - .01 || point.X > origin.X + width + .01 ||
                     point.Y < origin.Y - .01 || point.Y > origin.Y + height + .01))
                     throw new InvalidOperationException("Saved article outline extends beyond its mounting plate: " + id);
-                if (Math.Abs(actualWidth - partWidth) > 1 || Math.Abs(actualHeight - partHeight) > 1)
+                string mdMacros = PathMap.SubstitutePath("$(MD_MACROS)");
+                bool vendorLibraryMacro = !String.IsNullOrEmpty(mdMacros) &&
+                    (Path.GetFullPath(macro).StartsWith(Path.GetFullPath(mdMacros), StringComparison.OrdinalIgnoreCase) ||
+                     (Boolean(row, "macroFromArticle", false) && drawing.Project.Articles.Any(art =>
+                         art.PartNr == partNr && art.VariantNr == articleVariant &&
+                         ((!art.Properties.ARTICLE_MACRO.IsEmpty &&
+                           PathMap.SubstitutePath((string)art.Properties.ARTICLE_MACRO).IndexOf(mdMacros, StringComparison.OrdinalIgnoreCase) >= 0) ||
+                          (!art.Properties.ARTICLE_GROUPSYMBOLMACRO.IsEmpty &&
+                           PathMap.SubstitutePath((string)art.Properties.ARTICLE_GROUPSYMBOLMACRO).IndexOf(mdMacros, StringComparison.OrdinalIgnoreCase) >= 0)))));
+                bool widthMismatch = Math.Abs(actualWidth - partWidth) > 1;
+                bool heightMismatch = vendorLibraryMacro
+                    ? (actualHeight < partHeight * .90 - 1 || actualHeight > partHeight + 22)
+                    : Math.Abs(actualHeight - partHeight) > 1;
+                if (widthMismatch || heightMismatch)
                     drawing.Missing.Add(String.Format(Invariant,
                         "{0}: native placement is {1:0.##} x {2:0.##} mm; specified envelope is {3:0.##} x {4:0.##} mm.",
                         id, actualWidth, actualHeight, partWidth, partHeight));
@@ -1305,21 +1524,68 @@ namespace EplanEngineering.Runtime
 
         private static bool ValidatePanelMacro(Project project, Article article, string macro, int variant)
         {
-            string actual = article.Properties.ARTICLE_GROUPSYMBOLMACRO;
-            if (String.IsNullOrEmpty(actual)) actual = article.Properties.ARTICLE_MACRO;
-            if (String.IsNullOrEmpty(actual) || !String.Equals(Path.GetExtension(macro), ".ema", StringComparison.OrdinalIgnoreCase))
+            if (String.IsNullOrEmpty(macro) || !String.Equals(Path.GetExtension(macro), ".ema", StringComparison.OrdinalIgnoreCase))
                 return false;
-            actual = PathMap.SubstitutePath(actual);
-            if (!Path.IsPathRooted(actual)) actual = Path.Combine(PathMap.SubstitutePath("$(MD_MACROS)"), actual);
-            if (!File.Exists(actual) ||
-                !String.Equals(Path.GetFullPath(actual), Path.GetFullPath(macro), StringComparison.OrdinalIgnoreCase))
-                return false;
-            using (var nativeMacro = new WindowMacro())
+            string fullMacro = Path.GetFullPath(macro);
+            string[] candidates = {
+                article.Properties.ARTICLE_GROUPSYMBOLMACRO.IsEmpty ? "" : (string)article.Properties.ARTICLE_GROUPSYMBOLMACRO,
+                article.Properties.ARTICLE_MACRO.IsEmpty ? "" : (string)article.Properties.ARTICLE_MACRO
+            };
+            foreach (string raw in candidates)
             {
-                nativeMacro.Open(actual, project, false);
-                var type = WindowMacro.Enums.RepresentationType.ArticlePlacement;
-                return nativeMacro.RepresentationTypes.Contains(type) && nativeMacro.GetVariants(type).Contains(variant);
+                if (String.IsNullOrEmpty(raw)) continue;
+                string actual = PathMap.SubstitutePath(raw);
+                if (!Path.IsPathRooted(actual)) actual = Path.Combine(PathMap.SubstitutePath("$(MD_MACROS)"), actual);
+                if (!File.Exists(actual) ||
+                    !String.Equals(Path.GetFullPath(actual), fullMacro, StringComparison.OrdinalIgnoreCase))
+                    continue;
+                using (var nativeMacro = new WindowMacro())
+                {
+                    nativeMacro.Open(actual, project, false);
+                    var type = WindowMacro.Enums.RepresentationType.ArticlePlacement;
+                    if (nativeMacro.RepresentationTypes.Contains(type) && nativeMacro.GetVariants(type).Contains(variant))
+                        return true;
+                }
             }
+            return false;
+        }
+
+        private static string ResolveSchematicMacro(Project project, IDictionary<string, object> row,
+            IDictionary<string, object> device, out int macroVariant, out bool fromArticle)
+        {
+            macroVariant = Integer(row, "macroVariant", 0);
+            fromArticle = false;
+            if (Boolean(row, "nativeSymbolOnly", false))
+                return "";
+            int representation = Integer(row, "representationType", 1);
+            if (Boolean(row, "macroFromArticle", false))
+            {
+                string number = First(device, "partNumber", "partNr", "model");
+                string artVariant = ArticleVariant(device, !System.Object.ReferenceEquals(row, device));
+                var article = project.Articles.SingleOrDefault(item => item.PartNr == number && item.VariantNr == artVariant);
+                if (article != null)
+                {
+                    int wantedVariant = Integer(row, "articleMacroVariant", macroVariant);
+                    string[] candidates = { article.Properties.ARTICLE_MACRO, article.Properties.ARTICLE_GROUPSYMBOLMACRO };
+                    foreach (string raw in candidates)
+                    {
+                        if (String.IsNullOrEmpty(raw)) continue;
+                        string resolved = PathMap.SubstitutePath(raw);
+                        if (!Path.IsPathRooted(resolved))
+                            resolved = Path.Combine(PathMap.SubstitutePath("$(MD_MACROS)"), resolved);
+                        if (EplanProjectCli.HasMacroVariant(resolved, representation.ToString(Invariant), wantedVariant))
+                        {
+                            macroVariant = wantedVariant;
+                            fromArticle = true;
+                            return resolved;
+                        }
+                    }
+                }
+            }
+            string fallback = First(row, "schematicMacroPath", "macroPath");
+            if (fallback.Length == 0)
+                fallback = First(device, "schematicMacroPath", "macroPath");
+            return fallback;
         }
 
         private static string MacroPath(Project project, IDictionary<string, object> row,
@@ -1337,16 +1603,101 @@ namespace EplanEngineering.Runtime
             var article = project.Articles.SingleOrDefault(item => item.PartNr == number && item.VariantNr == variant);
             if (article == null)
                 return "";
-            if (specificKey == "schematicMacroPath")
-                macro = article.Properties.ARTICLE_MACRO;
-            if (String.IsNullOrEmpty(macro))
-                macro = article.Properties.ARTICLE_GROUPSYMBOLMACRO;
-            if (String.IsNullOrEmpty(macro))
-                macro = article.Properties.ARTICLE_MACRO;
-            if (String.IsNullOrEmpty(macro))
-                return "";
-            string resolved = PathMap.SubstitutePath(macro);
-            return Path.IsPathRooted(resolved) ? resolved : Path.Combine(PathMap.SubstitutePath("$(MD_MACROS)"), resolved);
+            int mv = Integer(row, "macroVariant", 0);
+            string[] candidates = specificKey == "schematicMacroPath"
+                ? new[] {
+                    article.Properties.ARTICLE_MACRO.IsEmpty ? "" : (string)article.Properties.ARTICLE_MACRO,
+                    article.Properties.ARTICLE_GROUPSYMBOLMACRO.IsEmpty ? "" : (string)article.Properties.ARTICLE_GROUPSYMBOLMACRO
+                }
+                : new[] {
+                    article.Properties.ARTICLE_GROUPSYMBOLMACRO.IsEmpty ? "" : (string)article.Properties.ARTICLE_GROUPSYMBOLMACRO,
+                    article.Properties.ARTICLE_MACRO.IsEmpty ? "" : (string)article.Properties.ARTICLE_MACRO
+                };
+            string wantedRt = specificKey == "panelMacroPath" ? "6" : null;
+            string firstResolved = "";
+            foreach (string raw in candidates)
+            {
+                if (String.IsNullOrEmpty(raw)) continue;
+                string resolved = PathMap.SubstitutePath(raw);
+                if (!Path.IsPathRooted(resolved)) resolved = Path.Combine(PathMap.SubstitutePath("$(MD_MACROS)"), resolved);
+                if (firstResolved.Length == 0) firstResolved = resolved;
+                if (wantedRt == null || EplanProjectCli.HasMacroVariant(resolved, wantedRt, mv))
+                    return resolved;
+            }
+            return firstResolved;
+        }
+
+        private static void DeoverlapVendorMacroTexts(Placement[] addedPlacements)
+        {
+            var texts = addedPlacements.OfType<G.Text>()
+                .Where(t => t.IsValid && !String.IsNullOrWhiteSpace(MacroLabel(t)))
+                .OrderByDescending(t => t.Location.Y)
+                .ThenBy(t => t.Location.X)
+                .ToArray();
+            // Separate tightly packed silkscreen labels inside vendor Data Portal macros (e.g. brand/model
+            // two-line titles, clustered power-LED glyphs, or terminal captions touching pin numbers).
+            var pinLocations = addedPlacements.OfType<Function>()
+                .Where(f => f.IsValid && !f.IsMainFunction && f.Pins.Length == 1)
+                .Select(f => f.Location).ToArray();
+            foreach (var t in texts)
+            {
+                string lbl = MacroLabel(t).Trim();
+                if ((lbl == "PE" || lbl == "M" || lbl == "L+" || lbl == "FE") &&
+                    pinLocations.Any(p => Math.Abs(p.X - t.Location.X) < 3.0 && p.Y > t.Location.Y && p.Y - t.Location.Y < 4.5))
+                {
+                    t.Location = new PointD(t.Location.X, t.Location.Y - 1.1);
+                }
+            }
+            for (int pass = 0; pass < 3; pass++)
+            {
+                bool moved = false;
+                for (int i = 0; i < texts.Length; i++)
+                {
+                    var a = texts[i];
+                    if (!a.IsValid) continue;
+                    string la = MacroLabel(a).Trim();
+                    double wa = Math.Max(1.2, la.Length * a.Height * 0.65);
+                    for (int j = i + 1; j < texts.Length; j++)
+                    {
+                        var b = texts[j];
+                        if (!b.IsValid) continue;
+                        string lb = MacroLabel(b).Trim();
+                        double wb = Math.Max(1.2, lb.Length * b.Height * 0.65);
+                        double dx = Math.Abs(a.Location.X - b.Location.X);
+                        double dy = Math.Abs(a.Location.Y - b.Location.Y);
+                        double maxH = Math.Max(a.Height, b.Height);
+                        if (dx < Math.Max(wa, wb) * 0.85 && dy < maxH * 1.38)
+                        {
+                            if (la.Length <= 2 && lb.Length <= 2 && dx < 2.2)
+                            {
+                                // Clustered micro-glyphs like L / + / M next to a vendor LED
+                                if (lb == "+")
+                                    b.Location = new PointD(a.Location.X + a.Height * 0.85, a.Location.Y);
+                                else if (b.Location.Y <= a.Location.Y)
+                                    b.Location = new PointD(b.Location.X, a.Location.Y - maxH * 1.45);
+                                else
+                                    a.Location = new PointD(a.Location.X, b.Location.Y - maxH * 1.45);
+                            }
+                            else
+                            {
+                                double shift = (maxH * 1.45 - dy) / 2.0 + 0.15;
+                                if (a.Location.Y >= b.Location.Y)
+                                {
+                                    a.Location = new PointD(a.Location.X, a.Location.Y + shift);
+                                    b.Location = new PointD(b.Location.X, b.Location.Y - shift);
+                                }
+                                else
+                                {
+                                    b.Location = new PointD(b.Location.X, b.Location.Y + shift);
+                                    a.Location = new PointD(a.Location.X, a.Location.Y - shift);
+                                }
+                            }
+                            moved = true;
+                        }
+                    }
+                }
+                if (!moved) break;
+            }
         }
 
         private static string MacroLabel(G.TextBase text)
@@ -1377,14 +1728,32 @@ namespace EplanEngineering.Runtime
                 return;
             }
             int p = PinIndex(a, from), q = PinIndex(b, to);
-            var vertices = new[] { AbsolutePin(a, p) }.Concat(Table(route, "corners").Select(Point))
-                .Concat(new[] { AbsolutePin(b, q) }).ToArray();
+            PointD startPt = AbsolutePin(a, p), endPt = AbsolutePin(b, q);
+            PointD[] vertices;
+            if (Boolean(route, "autoFanFromStart", false))
+            {
+                if (Near(startPt.X, endPt.X))
+                    vertices = new[] { startPt, endPt };
+                else
+                {
+                    double elbowY = Number(route, "fanElbowY", Math.Round((startPt.Y + endPt.Y) / 2.0));
+                    vertices = new[] { startPt, new PointD(startPt.X, elbowY), new PointD(endPt.X, elbowY), endPt };
+                }
+            }
+            else
+                vertices = new[] { startPt }.Concat(Table(route, "corners").Select(Point)).Concat(new[] { endPt }).ToArray();
             NativePath(drawing, vertices);
             string number = Name(route, "number");
             if (number.Length != 0)
+            {
+                int segIndex = Math.Max(0, Math.Min(vertices.Length - 2, Integer(route, "labelSegment", 0)));
+                PointD s0 = vertices[segIndex], s1 = vertices[segIndex + 1];
+                bool horizontal = Near(s0.Y, s1.Y);
                 PlaceWireNumber(drawing, a, p, b, q, number,
-                    new PointD((vertices[0].X + vertices[1].X) / 2, (vertices[0].Y + vertices[1].Y) / 2),
-                    Name(route, "color"), Has(route, "crossSectionMm2") ? (double?)Positive(route, "crossSectionMm2") : null);
+                    new PointD((s0.X + s1.X) / 2, (s0.Y + s1.Y) / 2),
+                    Name(route, "color"), Has(route, "crossSectionMm2") ? (double?)Positive(route, "crossSectionMm2") : null,
+                    horizontal, Boolean(route, "showGaugeTick", false));
+            }
             Expect(drawing, a, p, b, q);
             var branches = Table(route, "branches").ToArray();
             if (branches.Length != 0)
@@ -1431,7 +1800,8 @@ namespace EplanEngineering.Runtime
         }
 
         private static void PlaceWireNumber(Drawing drawing, SymbolReference a, int p, SymbolReference b, int q,
-            string number, PointD point, string color = "", double? crossSectionMm2 = null)
+            string number, PointD point, string color = "", double? crossSectionMm2 = null,
+            bool horizontal = false, bool showGaugeTick = false)
         {
             var definition = (ConnectionDefinitionPoint)SymbolReference.Create(Variant(drawing, "SPECIAL", "CDPNG", 0), drawing.Page);
             definition.Location = point;
@@ -1448,12 +1818,97 @@ namespace EplanEngineering.Runtime
             if (!assigned)
                 try { definition.Properties.CONNECTION_DESIGNATION = number; assigned = true; }
                 catch (BaseException) { }
-            if (assigned)
-                EplanApiToolkit.ShowProperty(definition, Property(31011), new PointD(-1, 0), 1.45,
-                    G.TextBase.JustificationType.MiddleRight);
+            definition.SwitchLocalPropertyPlacements(true);
+            foreach (var existing in definition.PropertyPlacements.ToArray())
+                existing.Remove();
+            if (showGaugeTick && !horizontal)
+            {
+                var tick = new G.Line();
+                tick.Create(drawing.Page, new PointD(point.X - 1.5, point.Y + 1.5), new PointD(point.X + 1.5, point.Y - 1.5));
+                tick.Pen = new G.Pen(0, 0, 1, .28, tick.Pen.LineEndType);
+                if (color.Length != 0)
+                {
+                    var cTxt = EplanSchematicDsl.AddZoneLabel(drawing.Page, color, new PointD(point.X + 1.8, point.Y + 0.5), 1.3);
+                    cTxt.Justification = G.TextBase.JustificationType.BottomLeft;
+                    cTxt.TextColorId = 5;
+                }
+                if (crossSectionMm2.HasValue)
+                {
+                    var gTxt = EplanSchematicDsl.AddZoneLabel(drawing.Page, crossSectionMm2.Value.ToString(Invariant) + "mm²",
+                        new PointD(point.X + 1.8, point.Y - 0.5), 1.25);
+                    gTxt.Justification = G.TextBase.JustificationType.TopLeft;
+                    gTxt.TextColorId = 5;
+                }
+            }
+            else if (assigned)
+                EplanApiToolkit.AppendProperty(definition, Property(31011),
+                    horizontal ? new PointD(0, 1.5) : new PointD(-1.1, 0), 1.45,
+                    horizontal ? G.TextBase.JustificationType.BottomCenter : G.TextBase.JustificationType.MiddleRight);
             else
                 drawing.Missing.Add("Wire designation " + number + " requires the host's native label property.");
-            drawing.WireNumbers.Add(Id(a) + ":" + p.ToString(Invariant) + "|" + Id(b) + ":" + q.ToString(Invariant), number);
+            string key = Id(a) + ":" + p.ToString(Invariant) + "|" + Id(b) + ":" + q.ToString(Invariant);
+            if (!drawing.WireNumbers.ContainsKey(key))
+                drawing.WireNumbers.Add(key, number);
+        }
+
+        private static void ApplyInterruptionLabelStyle(InterruptionPoint ip, string style)
+        {
+            if (String.IsNullOrEmpty(style)) return;
+            string full = ip.Name;
+            int plus = full.IndexOf('+');
+            int dash = full.IndexOf('-', plus >= 0 ? plus : 0);
+            if (dash >= 0 && dash + 1 < full.Length)
+            {
+                ip.VisibleName = full.Substring(dash + 1);
+                if (ip.Name != full) ip.Name = full;
+            }
+            ip.SwitchLocalPropertyPlacements(true);
+            foreach (var p in ip.PropertyPlacements.ToArray()) p.Remove();
+            string s = style.Trim().ToLowerInvariant();
+            if (s == "vertical" || s == "verticallabelonly")
+            {
+                var pName = EplanApiToolkit.AppendProperty(ip, Property(20010), new PointD(-1.6, -3.2), 1.65,
+                    G.TextBase.JustificationType.BottomRight);
+                pName.Rotation = Math.PI / 2.0;
+                if (s == "vertical")
+                {
+                    var pXref = EplanApiToolkit.AppendProperty(ip, Property(24301), new PointD(1.8, -3.2), 1.45,
+                        G.TextBase.JustificationType.TopRight);
+                    pXref.Rotation = Math.PI / 2.0;
+                }
+            }
+            else if (s == "below" || s == "belowlabelonly")
+            {
+                EplanApiToolkit.AppendProperty(ip, Property(20010), new PointD(0, -4.2), 1.7,
+                    G.TextBase.JustificationType.TopCenter);
+                if (s == "below")
+                    EplanApiToolkit.AppendProperty(ip, Property(24301), new PointD(0, -7.4), 1.4,
+                        G.TextBase.JustificationType.TopCenter);
+            }
+            else if (s == "above" || s == "abovelabelonly")
+            {
+                EplanApiToolkit.AppendProperty(ip, Property(20010), new PointD(0, 4.4), 1.7,
+                    G.TextBase.JustificationType.BottomCenter);
+                if (s == "above")
+                    EplanApiToolkit.AppendProperty(ip, Property(24301), new PointD(0, 7.6), 1.4,
+                        G.TextBase.JustificationType.BottomCenter);
+            }
+            else if (s == "horizontalright" || s == "horizontalrightlabelonly")
+            {
+                EplanApiToolkit.AppendProperty(ip, Property(20010), new PointD(3.2, 3.6), 1.7,
+                    G.TextBase.JustificationType.TopLeft);
+                if (s == "horizontalright")
+                    EplanApiToolkit.AppendProperty(ip, Property(24301), new PointD(3.2, -1.5), 1.4,
+                        G.TextBase.JustificationType.TopLeft);
+            }
+            else if (s == "horizontalleft" || s == "horizontalleftlabelonly")
+            {
+                EplanApiToolkit.AppendProperty(ip, Property(20010), new PointD(-3.2, 3.6), 1.7,
+                    G.TextBase.JustificationType.TopRight);
+                if (s == "horizontalleft")
+                    EplanApiToolkit.AppendProperty(ip, Property(24301), new PointD(-3.2, -1.5), 1.4,
+                        G.TextBase.JustificationType.TopRight);
+            }
         }
 
         private static void PlaceValveCable(Drawing drawing, IDictionary<string, object> spec)

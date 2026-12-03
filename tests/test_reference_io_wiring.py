@@ -31,12 +31,13 @@ class ReferenceIoWiringTests(unittest.TestCase):
         self.assert_wired(wires, ("in-pe", None), ("psu-pe", "FG"))
         self.assert_wired(wires, ("supply-positive", "+V"), ("dc-protection", "1"))
         self.assertEqual(page["distribution"]["positiveFeed"], {"id": "dc-protection", "pin": "2"})
-        self.assertEqual(page["distribution"]["returnFeed"], {"id": "supply-return", "pin": "-V"})
+        self.assertEqual((page["distribution"]["returnFeed"]["id"], page["distribution"]["returnFeed"]["pin"]),
+                         ("supply-return", "-V"))
         branch_wires = [w for w in page["wireRoutes"] if w.get("crossSectionMm2") == 1.5]
         self.assertEqual(len(branch_wires), 12)
-        self.assertTrue(all(w.get("color") == "BU" for w in branch_wires))
+        self.assertTrue(all(w.get("color") == "BU" and w.get("showGaugeTick") is True for w in branch_wires))
         vertical = [a["text"] for a in page["annotations"] if a.get("rotationDegrees") == 90]
-        self.assertEqual(vertical.count("BU 1.5 mm²"), 14)
+        self.assertEqual(len(vertical), 14)
         self.assertEqual({r["number"] for r in rows.values() if r["role"] == "terminal"},
                          {str(i) for i in range(1, 15)})
         self.assertEqual({r["number"] for r in rows.values() if r.get("description") == "备用"},

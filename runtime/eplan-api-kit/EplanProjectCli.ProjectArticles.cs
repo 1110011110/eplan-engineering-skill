@@ -172,6 +172,22 @@ namespace EplanEngineering.Runtime
                     !loadedMasters.Contains(item.number) && existing[item.Key].LoadFromMasterdata())
                     loadedMasters.Add(item.number);
 
+            var requiredVariantsByPart = new Dictionary<string, HashSet<int>>(ArticleIdentityComparer);
+            foreach (var row in placements)
+            {
+                var device = devicesById[ArticleText(row, "deviceId")];
+                string partNumber = ArticlePartNumber(device);
+                if (partNumber == null) continue;
+                string key = ArticleIdentity(partNumber, ArticleVariantNumber(device));
+                HashSet<int> set;
+                if (!requiredVariantsByPart.TryGetValue(key, out set))
+                    requiredVariantsByPart.Add(key, set = new HashSet<int>());
+                int mv = 0;
+                object rawMv = MarkerValue(row, "macroVariant");
+                if (rawMv != null) Int32.TryParse(Convert.ToString(rawMv, CultureInfo.InvariantCulture), out mv);
+                set.Add(mv);
+            }
+
             foreach (var item in planned)
             {
                 Article article;
@@ -182,15 +198,31 @@ namespace EplanEngineering.Runtime
                 }
                 var original = ReadArticleMetadata(article);
                 var delta = MissingArticleMetadata(original, item.candidates);
-                if (usePlannedMacros && item.candidates.groupSymbolMacro != null)
+                HashSet<int> neededVariants;
+                bool needsRt6 = requiredVariantsByPart.TryGetValue(item.Key, out neededVariants) && neededVariants.Count > 0;
+                bool originalHasValidRt6 = false;
+                string[] origMacros = { original.groupSymbolMacro, ArticleString(article.Properties.ARTICLE_MACRO) };
+                foreach (string origMacro in origMacros)
+                {
+                    if (String.IsNullOrWhiteSpace(origMacro)) continue;
+                    string resolvedOrig = PathMap.SubstitutePath(origMacro);
+                    if (!Path.IsPathRooted(resolvedOrig))
+                        resolvedOrig = Path.Combine(PathMap.SubstitutePath("$(MD_MACROS)"), resolvedOrig);
+                    bool ok = needsRt6
+                        ? neededVariants.All(v => HasMacroVariant(resolvedOrig, "6", v))
+                        : IsRt6ArticleMacro(resolvedOrig);
+                    if (ok) { originalHasValidRt6 = true; break; }
+                }
+                bool fallbackToPlannedMacro = !originalHasValidRt6 && item.candidates.groupSymbolMacro != null &&
+                    (usePlannedMacros || needsRt6);
+                if ((usePlannedMacros || fallbackToPlannedMacro) && item.candidates.groupSymbolMacro != null)
                 {
                     if (Math.Abs(original.width - item.candidates.width) > .001) delta.width = item.candidates.width;
                     if (Math.Abs(original.height - item.candidates.height) > .001) delta.height = item.candidates.height;
                     if (Math.Abs(original.depth - item.candidates.depth) > .001) delta.depth = item.candidates.depth;
+                    if (!ArticleIdentityComparer.Equals(original.groupSymbolMacro, item.candidates.groupSymbolMacro))
+                        delta.groupSymbolMacro = item.candidates.groupSymbolMacro;
                 }
-                if (usePlannedMacros && item.candidates.groupSymbolMacro != null &&
-                    !ArticleIdentityComparer.Equals(original.groupSymbolMacro, item.candidates.groupSymbolMacro))
-                    delta.groupSymbolMacro = item.candidates.groupSymbolMacro;
                 WriteArticleMetadata(article, delta);
                 if (item.created || delta.HasValues)
                     result.changes.Add(new ArticleChange { partNumber = item.number, variant = item.variant,
@@ -217,13 +249,25 @@ namespace EplanEngineering.Runtime
                 string partNumber = ArticlePartNumber(device);
                 if (partNumber == null || !existing.TryGetValue(ArticleIdentity(partNumber, ArticleVariantNumber(device)), out article))
                     continue;
-                string macro = ArticleString(article.Properties.ARTICLE_GROUPSYMBOLMACRO);
-                if (String.IsNullOrWhiteSpace(macro)) continue;
-                macro = PathMap.SubstitutePath(macro);
-                if (!Path.IsPathRooted(macro)) macro = Path.Combine(PathMap.SubstitutePath("$(MD_MACROS)"), macro);
-                if (IsRt6ArticleMacro(macro) &&
-                    !IsRt6ArticleMacro(ArticleText(row, "macroPath") ?? ArticleText(device, "macroPath")))
-                    row["panelMacroPath"] = macro;
+                string[] artMacros = {
+                    ArticleString(article.Properties.ARTICLE_GROUPSYMBOLMACRO),
+                    ArticleString(article.Properties.ARTICLE_MACRO)
+                };
+                int wantedMv = 0;
+                object rawMv = MarkerValue(row, "macroVariant");
+                if (rawMv != null) Int32.TryParse(Convert.ToString(rawMv, CultureInfo.InvariantCulture), out wantedMv);
+                foreach (string rawMac in artMacros)
+                {
+                    if (String.IsNullOrWhiteSpace(rawMac)) continue;
+                    string macro = PathMap.SubstitutePath(rawMac);
+                    if (!Path.IsPathRooted(macro)) macro = Path.Combine(PathMap.SubstitutePath("$(MD_MACROS)"), macro);
+                    if (HasMacroVariant(macro, "6", wantedMv) &&
+                        !IsRt6ArticleMacro(ArticleText(row, "macroPath") ?? ArticleText(device, "macroPath")))
+                    {
+                        row["panelMacroPath"] = macro;
+                        break;
+                    }
+                }
             }
             return result;
         }
@@ -356,11 +400,17 @@ namespace EplanEngineering.Runtime
 
         private static bool IsRt6ArticleMacro(string path)
         {
-            if (!String.Equals(Path.GetExtension(path), ".ema", StringComparison.OrdinalIgnoreCase) || !File.Exists(path))
+            return HasMacroVariant(path, "6", null);
+        }
+
+        internal static bool HasMacroVariant(string path, string funcType, int? requiredVariant)
+        {
+            if (String.IsNullOrWhiteSpace(path) ||
+                !String.Equals(Path.GetExtension(path), ".ema", StringComparison.OrdinalIgnoreCase) || !File.Exists(path))
                 return false;
             try
             {
-                bool hasRt6 = false;
+                string wantedVar = requiredVariant.HasValue ? requiredVariant.Value.ToString(CultureInfo.InvariantCulture) : null;
                 using (var reader = XmlReader.Create(path, new XmlReaderSettings { DtdProcessing = DtdProcessing.Prohibit, XmlResolver = null }))
                 {
                     if (reader.MoveToContent() != XmlNodeType.Element || reader.LocalName != "EplanPxfRoot" ||
@@ -368,10 +418,11 @@ namespace EplanEngineering.Runtime
                         return false;
                     while (reader.Read())
                         if (reader.Depth == 1 && reader.NodeType == XmlNodeType.Element && reader.LocalName == "MacroVariant" &&
-                            reader.GetAttribute("MacroFuncType") == "6")
-                            hasRt6 = true;
+                            reader.GetAttribute("MacroFuncType") == funcType &&
+                            (wantedVar == null || reader.GetAttribute("VariantId") == wantedVar))
+                            return true;
                 }
-                return hasRt6;
+                return false;
             }
             catch (XmlException) { return false; }
         }

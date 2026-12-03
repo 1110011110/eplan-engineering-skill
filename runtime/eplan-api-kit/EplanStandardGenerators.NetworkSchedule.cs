@@ -15,10 +15,31 @@ namespace EplanEngineering.Runtime
         {
             // Preserve electrical identity and main/auxiliary assignments. Lay out the device data inside its box.
             var origin = Point(card);
-            double top = origin.Y + Positive(card, "height") - Number(card, "headerClearanceMm", 0);
+            double width = Positive(card, "width"), height = Positive(card, "height");
+            double top = origin.Y + height - Number(card, "headerClearanceMm", 0);
             string role = Required(card, "role");
             string model = Required(device, "orderNumber");
             string page = Required(card, "detailPage");
+            if (Name(card, "cardStyle") == "industrial")
+            {
+                var frame = new G.Rectangle();
+                frame.Create(drawing.Page);
+                frame.SetArea(origin, new PointD(origin.X + width, origin.Y + height));
+                frame.Pen = new G.Pen(0, 0, 1.0, .32, frame.Pen.LineEndType);
+                string badge = Name(card, "locationBadge");
+                string shortTag = tag.IndexOf('+') >= 0 ? tag.Substring(tag.IndexOf('+')) : tag;
+                string line1 = (badge.Length != 0 ? badge + " " : "") + shortTag + " " + role;
+                string brand = Name(device, "brand");
+                string line2 = (brand.Length != 0 ? brand + ". " : "") + model;
+                string line3 = "IP: " + address + "   (" + page + ")";
+                var t1 = EplanSchematicDsl.AddZoneLabel(drawing.Page, line1, new PointD(origin.X + 3.2, top - 3.6), 2.0);
+                t1.TextColorId = 5;
+                var t2 = EplanSchematicDsl.AddZoneLabel(drawing.Page, line2, new PointD(origin.X + 3.2, top - 11.4), 1.8);
+                t2.TextColorId = 5;
+                var t3 = EplanSchematicDsl.AddZoneLabel(drawing.Page, line3, new PointD(origin.X + 3.2, top - 19.2), 1.75);
+                t3.TextColorId = 5;
+                return;
+            }
             Label(drawing.Page, tag + "   " + role, new PointD(origin.X + 3, top - 6), 2.3);
             Label(drawing.Page, model, new PointD(origin.X + 3, top - 12), 2);
             Label(drawing.Page, address + "    " + port, new PointD(origin.X + 3, top - (continuation ? 20.5 : 18)), 2);
@@ -37,10 +58,13 @@ namespace EplanEngineering.Runtime
             if (realPort == null)
                 throw new ArgumentException("Generate the reviewed network endpoint on its detail page before this trunk: " + tag + ":" + pin);
             var a = Point(card);
-            var outline = new G.Rectangle();
-            outline.Create(drawing.Page);
-            outline.SetArea(a, new PointD(a.X + Positive(card, "width"), a.Y + Positive(card, "height")));
-            outline.Pen = new G.Pen(5, 0, 1.0, .18, outline.Pen.LineEndType);
+            if (Name(card, "cardStyle") != "industrial")
+            {
+                var outline = new G.Rectangle();
+                outline.Create(drawing.Page);
+                outline.SetArea(a, new PointD(a.X + Positive(card, "width"), a.Y + Positive(card, "height")));
+                outline.Pen = new G.Pen(5, 0, 1.0, .18, outline.Pen.LineEndType);
+            }
             DrawEndpointCard(drawing, tag, device, card, Required(link, "targetIp"), pin, true);
             var at = new PointD(Number(link, "targetX"), Number(link, "targetY"));
             interruption = PlaceNetworkTrunk(drawing, link, at, at.X > Number(link, "sourceX") ?

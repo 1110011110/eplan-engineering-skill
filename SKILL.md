@@ -23,6 +23,7 @@ description: "规划和验收 EPLAN 电气工程。适用于工业自动化 A4 �
 画第一页前打开 `examples/r05-reference/page-*.png`，对照同类页的信息密度、字号、分区和留白。先拉通供电树、跨页端点、电位隔离、端子与电缆四张账。
 
 - **缺参不断路、缺号不减配。** 从真实供电经保护、控制或执行元件追到对应回线，PE 全程连续。三线 PNP/NPN 都画电源、0 V 和信号，核对各自的输入公共端。已知回路画齐实际 IEC 符号，待定字段记入对象说明和缺口清单；缺安全针表时保留各通道功能与待核端点，核准后逐针实连。
+- **默认客户部件库与 Data Portal 原厂宏优先，查无宏再手绘。** 原理图实物宏（如工业交换机、PLC 模块）和 `/800` 安装板默认按本机部件库优先（`usePlannedPanelMacros: false`、`macroFromArticle: true`），通过 `LoadFromMasterdata()` 与 `$(MD_MACROS)` 直接调用原厂精确 `RT=1`/`RT=6` 宏；仅在客户部件库与 Data Portal 确无对应型号或变体宏时，才回退到 `create-2d-macro --style detailed` 程序化生成细节外形宏。
 - **跨越边界就落实接点。** 现场散线追到柜底端子、原生 `CABDL` 和芯号，多芯航插及伺服成品线用 `StrandConnector`。同一网络两端用点对点中断点，三端及以上仅设一个星形源，每支都能回跳实际源端。
 - **先精做一页。** 清理种子标题栏，运行 `probe-geometry` 测引脚；一张复杂代表页同时通过原生回读与高清图面核查后，再按实际功能展开全部规划页。
 
@@ -129,8 +130,8 @@ R05 标杆使用 17 页虚构工站规格。九张高清页图覆盖设备走线
 运行 `install-skill.ps1 -Clients all -RunSetup` 后，以匹配的 EPLAN Electric P8 安装、许可证和本机 Python 为起点。流程可在没有旧工程、企业母版、预装部件库或 Data Portal 宏的电脑执行。
 
 1. 在独立工作目录用 `create-seed --from-eplan-base` 新建隔离工程，或用可用的 `.zw9` 基础模板建种子。加 `--frame templates/frames/STANDARD_IEC_A4_LANDSCAPE.fn1 --apply-frame` 与 `--forms templates/forms/STANDARD_PANEL_4COL.f18`，按需传 `--author` 和 `--company`。图框随工程保存，保留 0–9 / A–F 坐标格与动态标题栏。
-2. 用 `sync-articles` 将公版目录中匹配器件的毫米尺寸、类型号、订货号与详细 `RT=6` `.ema` 写入隔离工程的 `project.Articles`。`generate-pages` 也会自动补齐已有公版记录中的缺项。回读 `/800` 四列嵌入式清单，逐行核对第 4 列“类型号”。
-3. 缺 Data Portal 交换机宏时，用 `create-2d-macro --representation schematic --category switch` 按毫米尺寸与端口布局离线生成 `RT=1` 原理图工业 2D 交换机面板宏，将报告直接给出的 `switchPortAnchors` 填入 `AutoNetwork` 页规格。
+2. 默认优先通过 `LoadFromMasterdata()` 读取客户本机部件库与 Data Portal 已安装的原厂 `RT=1`/`RT=6` 宏（`usePlannedPanelMacros: false`）；仅当无预装库或库中缺少对应变体宏时，才由 `sync-articles` / `generate-pages` 将公版目录中匹配器件的毫米尺寸、类型号、订货号与详细 `RT=6` `.ema` 写入隔离工程的 `project.Articles` 自动回退补齐。回读 `/800` 四列嵌入式清单，逐行核对第 4 列“类型号”。
+3. 交换机网络页默认先经 `macroFromArticle: true` 调用客户部件库中的原厂 `RT=1` 交换机宏；仅当本机缺 Data Portal 交换机宏时，才回退到 `create-2d-macro --representation schematic --category switch` 离线生成 `RT=1` 工业 2D 交换机面板宏，将报告给出的 `switchPortAnchors` 填入 `AutoNetwork` 页规格。
 4. 按审定的工程规格运行 `generate-pages`，从代表页扩展到全部规划页，完成原生回读、`/800` 清单核对与发布门禁。[原生工程工作流](references/04-native-workflow-and-qa.md)
 
 ## 运行脚本与项目配置

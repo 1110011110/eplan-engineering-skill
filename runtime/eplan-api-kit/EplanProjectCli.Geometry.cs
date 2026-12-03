@@ -193,58 +193,90 @@ namespace EplanEngineering.Runtime
             public void DrawSchematicDetails(List<EplanApiToolkit.DxfEntity> entities)
             {
                 double w = Width, h = Height;
-                AddMacroOutline(entities, .08 * w, .86 * h, .84 * w, .11 * h);
-                AddMacroLabel(entities, Label, .08 * w, .97 * h, .84 * w, .11 * h);
+                Action<double, double, double, double, short, double> rect = (rx, ry, rw, rh, col, lw) =>
+                {
+                    var pts = new[] { new PointD(rx, ry), new PointD(rx + rw, ry), new PointD(rx + rw, ry + rh), new PointD(rx, ry + rh) };
+                    for (int k = 0; k < 4; k++)
+                        entities.Add(new EplanApiToolkit.DxfEntity { Type = "LINE", Points = new[] { pts[k], pts[(k + 1) % 4] }, LineWidth = lw, ColorId = col });
+                };
+                Action<double, double, double, double, short, double> seg = (x1, y1, x2, y2, col, lw) =>
+                    entities.Add(new EplanApiToolkit.DxfEntity { Type = "LINE", Points = new[] { new PointD(x1, y1), new PointD(x2, y2) }, LineWidth = lw, ColorId = col });
+                Action<double, double, double, short, double> circ = (cx, cy, r, col, lw) =>
+                    entities.Add(new EplanApiToolkit.DxfEntity { Type = "CIRCLE", Points = new[] { new PointD(cx, cy) }, Radius = r, LineWidth = lw, ColorId = col });
+                Action<string, double, double, double, short> txt = (s, tx, ty, th, col) =>
+                {
+                    if (!String.IsNullOrWhiteSpace(s))
+                        entities.Add(new EplanApiToolkit.DxfEntity { Type = "TEXT", Text = s, TextHeight = th, Points = new[] { new PointD(tx, ty) }, LineWidth = .18, ColorId = col });
+                };
+
+                // Crisp industrial switch chassis inset bezel + top/bottom DIN mounting slots
+                rect(.035 * w, .02 * h, .93 * w, .96 * h, 7, .18);
+                rect(.43 * w, .955 * h, .14 * w, .022 * h, 7, .18);
+                rect(.43 * w, .023 * h, .14 * w, .022 * h, 7, .18);
+
+                // Top industrial nameplate header band (crisp blue brand/model styling)
+                rect(.08 * w, .82 * h, .84 * w, .115 * h, 5, .18);
+                seg(.08 * w, .878 * h, .92 * w, .878 * h, 7, .18);
+                double labelH = Math.Min(2.4, Math.Min(.042 * h, (.80 * w) / Math.Max(8, Label.Length + 2)));
+                txt(Label, .11 * w, .892 * h, labelH, 5);
+                txt("INDUSTRIAL ETHERNET SWITCH", .11 * w, .838 * h, Math.Min(1.55, labelH * .72), 7);
+
+                // Status LED strip (L1 / L2 / F) — exact 3 indicator circles
                 for (int i = 0; i < 3; i++)
-                    entities.Add(new EplanApiToolkit.DxfEntity
-                    {
-                        Type = "CIRCLE", Points = new[] { new PointD(w * (.14 + .08 * i), h * .79) },
-                        Radius = Math.Min(1, Math.Min(w * .023, h * .027)), LineWidth = .18, ColorId = 7
-                    });
+                    circ(w * (.15 + .10 * i), h * .775, Math.Min(1.05, Math.Min(w * .022, h * .022)), 5, .18);
+                txt("L   LINK   ACT", .44 * w, .765 * h, Math.Min(1.6, h * .018), 7);
+
                 if (Category == "switch")
                 {
-                    AddMacroLabel(entities, "L   LINK   ACT", .08 * w, .766 * h, .48 * w, .06 * h);
-                    // Separate recessed jack banks and individual spring contacts from the outer enclosure.
-                    AddMacroOutline(entities, .24 * w, .27 * h, .52 * w, .45 * h);
-                    for (int vent = 0; vent < 7; vent++)
-                        AddMacroOutline(entities, .35 * w, (.37 + .035 * vent) * h, .30 * w, .009 * h);
+                    // Center industrial chassis ribs and port-bank divider
+                    rect(.33 * w, .24 * h, .34 * w, .49 * h, 7, .18);
+                    seg(.50 * w, .24 * h, .50 * w, .73 * h, 7, .18);
+                    for (int vent = 0; vent < 9; vent++)
+                        rect(.36 * w, (.29 + .042 * vent) * h, .11 * w, .012 * h, 7, .18);
+                    for (int vent = 0; vent < 9; vent++)
+                        rect(.53 * w, (.29 + .042 * vent) * h, .11 * w, .012 * h, 7, .18);
                 }
 
                 int rows = (PortCount + 1) / 2;
                 double pitch = h * (IncludeX80 ? .49 : .63) / rows;
-                double socketWidth = Math.Min(14, w * .34), socketHeight = Math.Min(12, pitch * .76);
+                double socketWidth = Math.Min(13.5, w * .28), socketHeight = Math.Min(11.5, pitch * .74);
                 foreach (var anchor in SwitchPortAnchors)
                 {
-                    double x = anchor.side == "left" ? anchor.x : anchor.x - socketWidth;
+                    bool isLeft = anchor.side == "left";
+                    double x = isLeft ? anchor.x : anchor.x - socketWidth;
                     double y = anchor.y - socketHeight / 2;
-                    AddMacroOutline(entities, x, y, socketWidth, socketHeight);
-                    AddMacroOutline(entities, x + socketWidth * .28, y + socketHeight * .68,
-                        socketWidth * .44, socketHeight * .32);
+                    // Stepped metallic RJ45 outer shield + inner cavity + latch cutout + port LED square
+                    rect(x, y, socketWidth, socketHeight, 7, .18);
+                    rect(x + socketWidth * .10, y + socketHeight * .10, socketWidth * .80, socketHeight * .80, 7, .18);
+                    rect(x + socketWidth * .28, y + socketHeight * .68, socketWidth * .44, socketHeight * .26, 7, .18);
+                    double ledX = isLeft ? x + socketWidth * .72 : x + socketWidth * .12;
+                    rect(ledX, y + socketHeight * .74, socketWidth * .16, socketHeight * .16, 5, .18);
                     if (Category == "switch")
                     {
                         for (int contact = 0; contact < 8; contact++)
                         {
                             double cx = x + (.16 + .095 * contact) * socketWidth;
-                            entities.Add(new EplanApiToolkit.DxfEntity { Type = "LINE",
-                                Points = new[] { new PointD(cx, y + .15 * socketHeight), new PointD(cx, y + .35 * socketHeight) },
-                                LineWidth = .18, ColorId = 7 });
+                            seg(cx, y + .16 * socketHeight, cx, y + .38 * socketHeight, 7, .18);
                         }
                     }
-                    double textX = Category == "switch" ? (anchor.side == "left" ? x + socketWidth + .015 * w :
-                        x - .14 * w) : x;
-                    AddMacroLabel(entities, anchor.port, textX, y + socketHeight * .68, socketWidth, socketHeight * .68);
+                    double textX = Category == "switch" ? (isLeft ? x + socketWidth + 1.4 : x - 6.8) : x + 1.2;
+                    txt(anchor.port, textX, anchor.y - 1.0, Math.Min(2.0, socketHeight * .22), 5);
                 }
                 if (IncludeX80)
                 {
-                    double left = w * .29, cell = w * .14, height = h * .12;
+                    double left = w * .26, cell = w * .16, height = h * .115;
+                    rect(left - 1.5, 0, 3 * cell + 3.0, height + 2.5, 7, .18);
                     string[] terminals = { EarthTerminalLabel, "M", "L+" };
                     for (int i = 0; i < terminals.Length; i++)
                     {
                         double x = left + i * cell;
-                        AddMacroOutline(entities, x, 0, cell, height);
-                        AddMacroLabel(entities, terminals[i], x, height, cell, height);
+                        rect(x, 0, cell, height, 7, .18);
+                        double sr = Math.Min(1.2, cell * .16);
+                        rect(x + cell / 2 - sr, height * .30 - sr, 2 * sr, 2 * sr, 7, .18);
+                        seg(x + cell / 2 - sr, height * .30, x + cell / 2 + sr, height * .30, 7, .18);
+                        txt(terminals[i], x + cell * .22, height * .62, Math.Min(1.8, height * .26), 5);
                     }
-                    AddMacroLabel(entities, PowerConnectorLabel, left, h * .21, 3 * cell, h * .09);
+                    txt(PowerConnectorLabel, left + 1.0, h * .165, Math.Min(2.0, h * .022), 5);
                 }
             }
         }
@@ -484,106 +516,224 @@ namespace EplanEngineering.Runtime
             switch (geometry.Category)
             {
                 case "breaker":
+                    // Authentic industrial MCB/MCCB front silhouette: recessed terminal cages, slotted screws, phase dividers, raised toggle & trip indicator
+                    line(.02, .22, .98, .22);
+                    line(.02, .78, .98, .78);
+                    line(.02, .29, .98, .29);
+                    line(.02, .71, .98, .71);
                     double pitch = 1.0 / geometry.Poles;
                     for (int pole = 0; pole < geometry.Poles; pole++)
                     {
+                        double leftP = pole * pitch;
                         double center = (pole + .5) * pitch;
-                        if (pole != 0) line(pole * pitch, .04, pole * pitch, .83);
-                        hole(center, .12, pitch * .12);
-                        hole(center, .75, pitch * .12);
-                        box(center - pitch * .22, .32, pitch * .44, .22);
-                        box(center - pitch * .14, .43, pitch * .28, .08);
+                        if (pole != 0) line(leftP, .02, leftP, .98);
+                        // Top & bottom terminal cages with slotted screw heads
+                        box(leftP + pitch * .16, .04, pitch * .68, .16);
+                        box(leftP + pitch * .16, .80, pitch * .68, .16);
+                        double sr = Math.Min(.11, pitch * .18 * w / Math.Min(w, h));
+                        hole(center, .12, sr);
+                        hole(center, .88, sr);
+                        line(center - pitch * .12, .12, center + pitch * .12, .12);
+                        line(center - pitch * .12, .88, center + pitch * .12, .88);
+                        // Trip window + DIN clip outline + recessed toggle pocket
+                        box(leftP + pitch * .22, .62, pitch * .56, .06);
+                        box(leftP + pitch * .14, .34, pitch * .72, .24);
+                        box(leftP + pitch * .20, .43, pitch * .60, .10);
                     }
+                    // Ganged multi-pole handle tie bar across all poles
+                    if (geometry.Poles > 1)
+                        box(.08, .45, .84, .06);
                     break;
                 case "psu":
-                    box(.07, .08, .86, .18);
-                    for (int i = 0; i < 6; i++) hole(.16 + i * .136, .17, .035);
-                    for (int i = 0; i < 7; i++) line(.13, .35 + i * .067, .87, .35 + i * .067);
+                    // Industrial DIN PSU (NDR/EDR style): recessed upper/lower terminal cages, dense louver grilles, LED & V-ADJ trimpot
+                    box(.04, .04, .92, .18);
+                    box(.04, .78, .92, .18);
+                    line(.04, .22, .96, .22);
+                    line(.04, .78, .96, .78);
+                    for (int i = 0; i < 5; i++)
+                    {
+                        double sx = .14 + i * .18;
+                        if (i > 0) line(sx - .09, .04, sx - .09, .22);
+                        hole(sx, .13, .055);
+                    }
+                    for (int i = 0; i < 4; i++)
+                    {
+                        double sx = .18 + i * .21;
+                        if (i > 0) line(sx - .105, .78, sx - .105, .96);
+                        hole(sx, .87, .055);
+                    }
+                    // Upper & lower dense metallic louver grilles
+                    for (int i = 0; i < 9; i++) line(.10, .28 + i * .032, .90, .28 + i * .032);
+                    for (int i = 0; i < 5; i++) line(.10, .61 + i * .028, .62, .61 + i * .028);
+                    // Nameplate bezel, DC-OK LED, V-ADJ trimpot
+                    box(.66, .59, .26, .15);
+                    hole(.74, .67, .035);
+                    hole(.85, .67, .050);
+                    line(.82, .67, .88, .67);
                     break;
                 case "plc":
-                    box(.08, .64, .84, .16);
-                    box(.08, .10, .84, .17);
-                    for (int i = 0; i < 4; i++) hole(.16 + i * .15, .56, .024);
-                    AddMacroPortGrid(box, geometry.PortCount, .50, .31, .40, .18);
+                    // Industrial PLC/IO front silhouette: top/bottom screw-terminal flaps, status LED column, recessed PROFINET RJ45 bay
+                    box(.04, .76, .92, .20);
+                    box(.04, .04, .92, .20);
+                    int pins = Math.Max(6, Math.Min(12, geometry.PortCount * 3));
+                    for (int i = 0; i < pins; i++)
+                    {
+                        double px = .08 + (i + .5) * (.84 / pins);
+                        hole(px, .86, .016);
+                        hole(px, .14, .016);
+                    }
+                    box(.06, .28, .88, .44);
+                    // Left vertical LED status array (RUN/STOP/ERROR/MAINT)
+                    box(.10, .34, .18, .32);
+                    for (int i = 0; i < 4; i++)
+                    {
+                        box(.13, .37 + i * .072, .05, .038);
+                        line(.20, .39 + i * .072, .26, .39 + i * .072);
+                    }
+                    // Center display/model plate + right dual RJ45 / port bays
+                    box(.32, .52, .56, .14);
+                    AddMacroPortGrid(box, Math.Max(2, Math.Min(4, geometry.PortCount)), .34, .31, .52, .18);
                     break;
                 case "switch":
-                    AddMacroPortGrid(box, geometry.PortCount, .08, .15, .84, .58);
+                    // Industrial DIN Ethernet switch front silhouette: nameplate, status LEDs, dual RJ45 columns, bottom X80 plug
+                    box(.06, .82, .88, .13);
+                    for (int i = 0; i < 4; i++) hole(.16 + i * .16, .76, .025);
+                    box(.08, .22, .84, .50);
+                    AddMacroPortGrid(box, geometry.PortCount, .11, .25, .78, .44);
+                    box(.22, .04, .56, .13);
+                    for (int i = 0; i < 3; i++) hole(.32 + i * .18, .105, .035);
                     break;
                 case "servo":
                 case "vfd":
-                    for (int i = 0; i < 7; i++) line(.12, .35 + i * .065, .54, .35 + i * .065);
-                    box(.07, .08, .86, .17);
+                    // Tall industrial servo/VFD drive: heatsink louver stack, 5-digit LED & keypad, CN1..CN4 connectors, bottom power terminals
+                    box(.05, .86, .90, .11);
+                    for (int i = 0; i < 5; i++) line(.09, .88 + i * .018, .91, .88 + i * .018);
+                    // LED display bezel + 4 keypad buttons
+                    box(.08, .66, .84, .16);
+                    box(.14, .72, .72, .07);
+                    for (int i = 0; i < 4; i++) box(.15 + i * .18, .675, .12, .03);
+                    // Middle: left cooling louvers + right vertical CN connector stack
+                    for (int i = 0; i < 10; i++) line(.08, .26 + i * .036, .48, .26 + i * .036);
                     if (geometry.Category == "servo")
                     {
-                        hole(.74, .52, .11);
-                        hole(.74, .52, .075);
-                        hole(.74, .52, .018);
+                        box(.54, .47, .36, .15);
+                        box(.59, .50, .26, .09);
+                        box(.54, .32, .36, .12);
+                        box(.54, .22, .36, .08);
+                        hole(.72, .26, .028);
                     }
                     else
                     {
-                        box(.62, .58, .25, .15);
-                        hole(.68, .48, .026);
-                        hole(.81, .48, .026);
+                        box(.54, .44, .36, .18);
+                        hole(.72, .53, .085);
+                        hole(.72, .53, .042);
+                        box(.54, .24, .36, .16);
+                        for (int i = 0; i < 4; i++) hole(.60 + i * .08, .32, .018);
+                    }
+                    // Bottom power terminal cage with screw array
+                    box(.05, .03, .90, .16);
+                    for (int i = 0; i < 6; i++)
+                    {
+                        double tx = .12 + i * .152;
+                        if (i > 0) line(tx - .076, .03, tx - .076, .19);
+                        hole(tx, .11, .035);
                     }
                     break;
                 case "relay":
-                    box(.07, .07, .86, .22);
-                    box(.19, .29, .62, .48);
-                    box(.38, .55, .24, .13);
-                    for (int i = 0; i < 3; i++) hole(.26 + i * .24, .17, .045);
+                    // Plug-in DIN relay / safety relay: upper & lower stepped screw decks, transparent cube housing, test lever & LED
+                    box(.04, .03, .92, .19);
+                    box(.04, .78, .92, .19);
+                    int rPins = Math.Max(3, Math.Min(6, (int)Math.Round(w / 6.0)));
+                    for (int i = 0; i < rPins; i++)
+                    {
+                        double rx = .12 + (i + .5) * (.76 / rPins);
+                        hole(rx, .125, .045);
+                        hole(rx, .875, .045);
+                    }
+                    box(.10, .25, .80, .50);
+                    box(.18, .33, .64, .34);
+                    // Side retaining clip ears + center test button/LED
+                    line(.04, .42, .10, .42); line(.04, .58, .10, .58);
+                    line(.90, .42, .96, .42); line(.90, .58, .96, .58);
+                    box(.34, .54, .32, .09);
+                    hole(.50, .43, .045);
                     break;
                 case "terminal":
-                    box(.16, .08, .68, .71);
-                    hole(.5, .21, .13);
-                    hole(.5, .66, .13);
-                    line(.22, .43, .78, .43);
+                    box(.14, .05, .72, .90);
+                    box(.20, .09, .60, .18);
+                    box(.20, .73, .60, .18);
+                    hole(.5, .18, .11);
+                    hole(.5, .82, .11);
+                    box(.22, .42, .56, .16);
+                    line(.20, .34, .80, .34);
+                    line(.20, .66, .80, .66);
                     break;
                 case "terminal-strip":
+                    // Modular DIN terminal strip with end clamps, individual slice walls, upper/lower funnel entries, and center jumper bar
+                    line(.01, .35, .99, .35);
+                    line(.01, .65, .99, .65);
                     for (int i = 0; i < geometry.PortCount; i++)
                     {
                         double span = 1.0 / geometry.PortCount;
+                        double leftT = i * span;
                         double center = (i + .5) * span;
-                        if (i > 0) line(i * span, .03, i * span, .97);
-                        foreach (double y in new[] { .24, .76 })
-                            hole(center, y, .25 * span * w / Math.Min(w, h));
-                        box(center - .34 * span, .43, .68 * span, .14);
+                        if (i > 0) line(leftT, .02, leftT, .98);
+                        foreach (double y in new[] { .18, .82 })
+                            hole(center, y, .24 * span * w / Math.Min(w, h));
+                        box(leftT + .18 * span, .41, .64 * span, .18);
                     }
                     break;
                 case "earth-bar":
-                    line(.02, .12, .98, .12);
-                    line(.02, .88, .98, .88);
+                    // Copper PE busbar with end mounting brackets, beveled edges & uniform screw array
+                    box(.01, .08, .04, .84);
+                    box(.95, .08, .04, .84);
+                    line(.05, .16, .95, .16);
+                    line(.05, .84, .95, .84);
                     for (int i = 0; i < geometry.PortCount; i++)
-                        hole((i + .5) / geometry.PortCount, .5, .22);
+                    {
+                        double cx = .07 + (i + .5) * (.86 / geometry.PortCount);
+                        hole(cx, .50, .22);
+                    }
                     break;
                 case "distribution":
+                    // 4-pole Linergy distribution block with individual transparent bay outlines and stepped bus screws
+                    box(.03, .03, .94, .94);
                     for (int pole = 0; pole < 4; pole++)
                     {
-                        box(.05 + pole * .23, .05, .20, .90);
-                        for (int i = 0; i < 7; i++) hole(.15 + pole * .23, .12 + i * .126, .044);
+                        double px = .06 + pole * .225;
+                        box(px, .06, .195, .88);
+                        line(px + .097, .08, px + .097, .92);
+                        for (int i = 0; i < 7; i++) hole(px + .097, .12 + i * .126, .042);
                     }
                     break;
                 case "hmi":
-                    box(.045, .065, .91, .87);
-                    box(.08, .115, .84, .75);
-                    hole(.92, .039, .012);
+                    box(.035, .05, .93, .90);
+                    box(.075, .105, .85, .76);
+                    box(.095, .13, .81, .71);
+                    hole(.92, .05, .012);
                     break;
                 case "socket":
-                    hole(.5, .53, .38);
-                    hole(.33, .53, .055);
-                    hole(.67, .53, .055);
-                    box(.43, .31, .14, .06);
+                    box(.06, .06, .88, .88);
+                    hole(.5, .52, .36);
+                    hole(.5, .52, .30);
+                    hole(.33, .52, .055);
+                    hole(.67, .52, .055);
+                    box(.44, .21, .12, .07);
+                    box(.44, .76, .12, .07);
                     break;
                 case "gateway":
-                    box(.08, .10, .84, .18);
-                    box(.12, .60, .76, .25);
-                    AddMacroPortGrid(box, 1, .13, .32, .74, .21);
-                    for (int i = 0; i < 3; i++) hole(.25 + i * .25, .92, .035);
+                    box(.05, .05, .90, .18);
+                    box(.05, .77, .90, .18);
+                    box(.10, .54, .80, .20);
+                    AddMacroPortGrid(box, 2, .12, .27, .76, .22);
+                    for (int i = 0; i < 4; i++) hole(.20 + i * .20, .86, .032);
+                    for (int i = 0; i < 4; i++) hole(.20 + i * .20, .14, .032);
                     break;
                 default:
-                    box(.08, .10, .84, .18);
-                    box(.12, .36, .76, .40);
-                    hole(.16, .19, .04);
-                    hole(.84, .19, .04);
+                    box(.06, .08, .88, .18);
+                    box(.10, .34, .80, .44);
+                    hole(.16, .17, .04);
+                    hole(.84, .17, .04);
                     break;
             }
         }

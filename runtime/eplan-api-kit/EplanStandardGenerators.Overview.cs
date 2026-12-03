@@ -32,6 +32,12 @@ namespace EplanEngineering.Runtime
                 throw new ArgumentException("Use overview page /1 for mechanical DXF and /2 for equipment and route diagrams.");
             var topology = Object(spec, "overviewTopology");
             Required(topology, "layoutEvidence");
+            var floorplan = Object(topology, "floorplan");
+            if (floorplan.Count != 0)
+            {
+                RenderOverviewFloorplan(drawing, area, floorplan);
+                return;
+            }
             var devices = Table(topology, "devices").ToArray();
             var paths = Table(topology, "paths").ToArray();
             if (devices.Length == 0 || paths.Length == 0)
@@ -113,6 +119,81 @@ namespace EplanEngineering.Runtime
                 Label(drawing.Page, "Power route", new PointD(legendCenter + 10, legendY), 1.8);
             drawing.LayoutEvidence = new { mode = auto ? "auto" : "explicit", family = drawing.Spec.Section,
                 kind = "equipment-route-overview", devices = devices.Length, paths = paths.Length };
+        }
+
+        private static void RenderOverviewFloorplan(Drawing drawing, PowerArea area, IDictionary<string, object> floorplan)
+        {
+            var page = drawing.Page;
+            int shapeCount = 0;
+            foreach (var shape in Table(floorplan, "graphics"))
+            {
+                PlaceSpecGraphic(page, shape);
+                shapeCount++;
+            }
+            int nodeCount = 0;
+            foreach (var node in Table(floorplan, "nodes"))
+            {
+                double cx = Number(node, "x"), cy = Number(node, "y");
+                short col = (short)Integer(node, "colorId", 14);
+                var outer = new G.Arc();
+                outer.Create(page);
+                outer.SetCircle(new PointD(cx, cy), Number(node, "radiusMm", 1.8));
+                outer.Pen = new G.Pen(col, 0, 1, .28, outer.Pen.LineEndType);
+                var inner = new G.Arc();
+                inner.Create(page);
+                inner.SetCircle(new PointD(cx, cy), .4);
+                inner.Pen = new G.Pen(col, 0, 1, .24, inner.Pen.LineEndType);
+                nodeCount++;
+            }
+            var table = Object(floorplan, "equipmentTable");
+            if (table.Count != 0)
+            {
+                double tx = Number(table, "x"), ty = Number(table, "y");
+                double col1 = Positive(table, "col1WidthMm"), col2 = Positive(table, "col2WidthMm");
+                double rowH = Number(table, "rowHeightMm", 6.2);
+                var rows = Table(table, "rows").ToArray();
+                double totalH = (rows.Length + 1) * rowH;
+                var border = new G.Rectangle();
+                border.Create(page);
+                border.SetArea(new PointD(tx, ty - totalH), new PointD(tx + col1 + col2, ty));
+                border.Pen = new G.Pen(0, 0, 1, .24, border.Pen.LineEndType);
+                var divider = new G.Line();
+                divider.Create(page, new PointD(tx + col1, ty - totalH), new PointD(tx + col1, ty));
+                divider.Pen = new G.Pen(0, 0, 1, .20, divider.Pen.LineEndType);
+                var hdr1 = EplanSchematicDsl.AddZoneLabel(page, First(table, "col1Header").Length != 0 ? First(table, "col1Header") : "符号",
+                    new PointD(tx + col1 / 2, ty - rowH / 2), 1.65);
+                hdr1.Justification = G.TextBase.JustificationType.MiddleCenter;
+                hdr1.TextColorId = 0;
+                var hdr2 = EplanSchematicDsl.AddZoneLabel(page, First(table, "col2Header").Length != 0 ? First(table, "col2Header") : "名称",
+                    new PointD(tx + col1 + col2 / 2, ty - rowH / 2), 1.65);
+                hdr2.Justification = G.TextBase.JustificationType.MiddleCenter;
+                hdr2.TextColorId = 0;
+                for (int i = 0; i < rows.Length; i++)
+                {
+                    double yLine = ty - (i + 1) * rowH;
+                    var rule = new G.Line();
+                    rule.Create(page, new PointD(tx, yLine), new PointD(tx + col1 + col2, yLine));
+                    rule.Pen = new G.Pen(0, 0, 1, i == 0 ? .22 : .14, rule.Pen.LineEndType);
+                    double cy = yLine - rowH / 2;
+                    var c1 = EplanSchematicDsl.AddZoneLabel(page, Required(rows[i], "symbol"), new PointD(tx + col1 / 2, cy), 1.45);
+                    c1.Justification = G.TextBase.JustificationType.MiddleCenter;
+                    c1.TextColorId = 5;
+                    var c2 = EplanSchematicDsl.AddZoneLabel(page, Required(rows[i], "name"), new PointD(tx + col1 + 2.5, cy), 1.45);
+                    c2.Justification = G.TextBase.JustificationType.MiddleLeft;
+                    c2.TextColorId = 5;
+                }
+            }
+            foreach (var annotation in Table(floorplan, "annotations"))
+            {
+                var anchor = Point(annotation);
+                var label = EplanSchematicDsl.AddZoneLabel(page, Required(annotation, "text"), anchor,
+                    Positive(annotation, "heightMm"));
+                label.TextColorId = (short)Integer(annotation, "colorId", 5);
+                string align = Name(annotation, "align");
+                label.Justification = align.Length != 0 ? ParseTextJustification(align) : G.TextBase.JustificationType.BottomLeft;
+            }
+            drawing.LayoutEvidence = new { mode = "explicit", family = drawing.Spec.Section,
+                kind = "equipment-route-floorplan", shapes = shapeCount, nodes = nodeCount };
         }
 
         private static PointD OverviewEdge(PointD[] bounds, IDictionary<string, object> route, string end)
