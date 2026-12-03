@@ -1,5 +1,9 @@
 # Changelog
 
+## [Unreleased]
+
+- Add a cross-model drawing guide for complete circuits, power and cable tracing, panel assembly, and page-by-page review. Link it from the skill entry point, drawing standards, and native QA workflow.
+
 ## [2.1.2]
 
 - Reject terminal-only IEC counts, stick-figure circuits, disconnected device boxes, mixed graphic panel placeholders and bare panel placements. Include unresolved cabinet devices and main terminal strips in the panel reconciliation.

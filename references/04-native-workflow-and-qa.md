@@ -25,6 +25,8 @@ python scripts/inspect_intake.py --workbook "<项目输入.xlsx>" --strict
 
 ## 多页电路与报表的发布证据
 
+逐页对照高清 PNG 和独立回读，把发现的问题定位到页、器件及端点，按手册末尾的八问复验。[工程师出图心智与完整回路](00-engineering-mindset.md)
+
 - `audit` 及两档交付报告列出 `topologyFailures`、`safetyCircuitFailures`、`malformedDeviceTags`。遇到单线火柴棍页或空框，从设备主功能逐针追溯其实际同属端点，补齐已确认的供电、控制和回线。跨页馈线使用同名原生中断点，禁止以 `SUPACC`、`SUPPLC` 替代真实源端。三张及以上原理图应可回读跨页点组。
 - 在安全页核实不同通道的原生端点与实际对端。常见两路 OSSD 或 STO 各自需要实连，双通道干接点回路需核对两组出线和返回。以原厂针表和审批图纸复核通道的功能，保留原厂检查与独立回读。
 - 厂家使用专用针名时，可在已有的 `safetyPages` 填入针表依据 `safetyEvidence`，按通道填写 `wireRoutes` 或自动布局的 `circuitTopology.routes`。门禁核对两个独立通道中声明的器件、针脚及其真实对端。

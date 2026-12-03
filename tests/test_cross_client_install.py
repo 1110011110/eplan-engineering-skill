@@ -19,22 +19,33 @@ from scripts import init_local_config, preflight_env
 ROOT = Path(__file__).resolve().parents[1]
 SKILL_NAME = "eplan-engineering"
 CONFIG = Path("config/eplan-skill.config.json")
+MINDSET_GUIDE = "references/00-engineering-mindset.md"
 POWERSHELL = shutil.which("pwsh") or shutil.which("powershell")
 
 
 class SkillContractTests(unittest.TestCase):
     def test_protected_sections_match_baseline_verbatim(self):
         contents = (ROOT / "SKILL.md").read_bytes()
-        sections = {b"## " + section.splitlines()[0]: b"## " + section
+        sections = {section.splitlines()[0].decode("utf-8"): b"## " + section
                     for section in contents.split(b"\n## ")[1:]}
-        # Freeze the complete protected sections from the reviewed baseline.
+        # c13c482 contains the protocol and original routing table in one section.
         hashes = {
-            "## 默认制图规则告知协议": "d1a71370b53ef2a337c0f369fece20cd2b25818ccef96c79df9d2b73c40ec49d",
-            "## GitHub Star": "3f46a17ec49314468e0d4b4dabda7b257f9595127e0c2aeb07ec89fea45a623d",
+            "默认制图规则告知协议": "1f8e3764fa00ba1675acedcff42cda206e6e827684340b21392f11498e5432a9",
+            "GitHub Star": "3f46a17ec49314468e0d4b4dabda7b257f9595127e0c2aeb07ec89fea45a623d",
         }
         for heading, expected in hashes.items():
             with self.subTest(heading=heading):
-                self.assertEqual(sha256(sections[heading.encode("utf-8")]).hexdigest(), expected)
+                self.assertEqual(sha256(sections[heading]).hexdigest(), expected)
+
+        self.assertEqual(list(sections)[:3], ["默认制图规则告知协议", "工程师出图心智与完整回路原则", "任务入口"])
+        rows = [line for line in sections["任务入口"].splitlines(keepends=True) if line.startswith(b"|")]
+        self.assertGreaterEqual(len(rows), 3)
+        first_link = rows[2].decode("utf-8").split("|")[2].strip()
+        self.assertEqual(first_link, f"[工程师出图心智与完整回路]({MINDSET_GUIDE})")
+        self.assertTrue((ROOT / MINDSET_GUIDE).is_file())
+        original_table = b"".join(rows[:2] + rows[3:])
+        self.assertEqual(sha256(original_table).hexdigest(),
+                         "77a0c35a87d6a290166d32f4e8a6562db91739d33a856f1c13dda1e67c8f143d")
 
     def test_cross_model_redraw_and_release_requirements(self):
         text = (ROOT / "SKILL.md").read_text(encoding="utf-8")
@@ -276,6 +287,7 @@ class InstallerTests(unittest.TestCase):
                 self.assertRegex(backup.parent.name, r"^codex-\d{8}T\d{13}Z-[a-f0-9]{32}$")
                 self.assertTrue((backup / "SKILL.md").is_file())
             self.assertEqual((second_backup / "SKILL.md").read_bytes(), (ROOT / "SKILL.md").read_bytes())
+            self.assertEqual((target / MINDSET_GUIDE).read_bytes(), (ROOT / MINDSET_GUIDE).read_bytes())
             self.assertEqual(set(backup_root.iterdir()), {first_backup.parent, second_backup.parent, other_client})
 
     def test_run_setup_generates_config_and_prepares_runtime_when_detected(self):
