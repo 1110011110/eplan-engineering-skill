@@ -1,0 +1,1587 @@
+{
+  "schemaVersion": 1,
+  "fieldGuide": {
+    "recommendedVariants": "仅列出仓内有用途或放置实证的变体，首项给出常用实例。",
+    "defaultPins": "按 DSL 原生接点顺序列出默认名称。空数组表示没有可复用的默认名称，接口、端子和芯号须以项目资料命名。",
+    "pinCount": "已获证的原生接点总数。null 表示仓内未证实该变体的总数。连接符的开放方向个数另见 openSideCount。",
+    "pinDirections": "键为变体号。directionOrder=nativeIndex 时按原生接点顺序排列。directionOrder=openSides 时列出已知开放侧，序列与原生索引无对应关系。省略变体键表示方向待测。",
+    "pinOffsetsMm": "以符号原点为基准的完整二维针脚偏移需要目标库的探针报告。null 表示未收录。标签位置、间距和页面坐标用于各自用途。",
+    "probeCommand": "在目标安装运行对应库/符号/变体的命令模板。把 seed.elk 替换为已授权种子，查看结果 result.symbolVariant.pinOffsets 的 index、offset 和 direction。"
+  },
+  "symbols": [
+    {
+      "library": "IEC_symbol",
+      "symbol": "FA1",
+      "dslHelper": "AddBreaker",
+      "recommendedVariants": [
+        {
+          "variant": 0,
+          "use": "AddBreaker 的 1 极默认变体，沿对应极分别接进线和出线。",
+          "probeCommand": "EplanApiLauncher.exe probe-geometry seed.elk geometry-FA1-v0.json --library IEC_symbol --symbol FA1 --variant 0"
+        }
+      ],
+      "defaultPins": [
+        "1",
+        "2"
+      ],
+      "pinCount": 2,
+      "pinDirections": {
+        "0": [
+          "Up",
+          "Down"
+        ]
+      },
+      "directionOrder": "nativeIndex",
+      "pinOffsetsMm": null,
+      "probeRequired": true,
+      "probeCommand": "EplanApiLauncher.exe probe-geometry seed.elk geometry-FA1-v0.json --library IEC_symbol --symbol FA1 --variant 0",
+      "role": "1 极断路器",
+      "pitfalls": [
+        "两根线分别落到 1、2。检查进出线两端各自的连接。"
+      ],
+      "evidence": [
+        {
+          "path": "runtime/eplan-api-kit/EplanSchematicDsl.cs",
+          "anchor": "AddBreaker"
+        },
+        {
+          "path": "templates/project-spec.example-auto-power.json",
+          "anchor": "positiveProtection"
+        },
+        {
+          "path": "runtime/eplan-api-kit/EplanStandardGenerators.Auto.cs",
+          "anchor": "input = ReadPowerPin(drawing, protectionIn, PinBase.Directions.Up)"
+        },
+        {
+          "path": "tests/test_native_auto_power.py",
+          "anchor": "test_geometry_free_power_on_copy_and_rejected_pin_keeps_page"
+        }
+      ]
+    },
+    {
+      "library": "IEC_symbol",
+      "symbol": "FA2",
+      "dslHelper": "AddBreaker",
+      "recommendedVariants": [
+        {
+          "variant": 0,
+          "use": "AddBreaker 的 2 极默认变体，沿对应极分别接进线和出线。",
+          "probeCommand": "EplanApiLauncher.exe probe-geometry seed.elk geometry-FA2-v0.json --library IEC_symbol --symbol FA2 --variant 0"
+        }
+      ],
+      "defaultPins": [
+        "1",
+        "2",
+        "3",
+        "4"
+      ],
+      "pinCount": 4,
+      "pinDirections": {},
+      "directionOrder": "nativeIndex",
+      "pinOffsetsMm": null,
+      "probeRequired": true,
+      "probeCommand": "EplanApiLauncher.exe probe-geometry seed.elk geometry-FA2-v0.json --library IEC_symbol --symbol FA2 --variant 0",
+      "role": "2 极断路器",
+      "pitfalls": [
+        "手册样例的两极中心距为 16 mm。按 8 mm 排列会使第二极悬空。先测目标变体，再排两列导线。"
+      ],
+      "evidence": [
+        {
+          "path": "runtime/eplan-api-kit/EplanSchematicDsl.cs",
+          "anchor": "AddBreaker"
+        },
+        {
+          "path": "references/05-eplan-api-playbook.md",
+          "anchor": "16mm 极距"
+        }
+      ]
+    },
+    {
+      "library": "IEC_symbol",
+      "symbol": "FA3",
+      "dslHelper": "AddBreaker",
+      "recommendedVariants": [
+        {
+          "variant": 0,
+          "use": "AddBreaker 的 3 极默认变体，沿对应极分别接进线和出线。",
+          "probeCommand": "EplanApiLauncher.exe probe-geometry seed.elk geometry-FA3-v0.json --library IEC_symbol --symbol FA3 --variant 0"
+        }
+      ],
+      "defaultPins": [
+        "1",
+        "2",
+        "3",
+        "4",
+        "5",
+        "6"
+      ],
+      "pinCount": 6,
+      "pinDirections": {},
+      "directionOrder": "nativeIndex",
+      "pinOffsetsMm": null,
+      "probeRequired": true,
+      "probeCommand": "EplanApiLauncher.exe probe-geometry seed.elk geometry-FA3-v0.json --library IEC_symbol --symbol FA3 --variant 0",
+      "role": "3 极断路器",
+      "pitfalls": [
+        "手册样例的三极中心距为 8 mm。与不同间距的端子排相连时，分开各相的横向转折并回读六脚。"
+      ],
+      "evidence": [
+        {
+          "path": "runtime/eplan-api-kit/EplanSchematicDsl.cs",
+          "anchor": "AddBreaker"
+        },
+        {
+          "path": "references/05-eplan-api-playbook.md",
+          "anchor": "16mm 极距"
+        }
+      ]
+    },
+    {
+      "library": "IEC_symbol",
+      "symbol": "K",
+      "dslHelper": "AddCoil",
+      "recommendedVariants": [
+        {
+          "variant": 0,
+          "use": "线圈主功能。同一设备的触点引用此位号。",
+          "probeCommand": "EplanApiLauncher.exe probe-geometry seed.elk geometry-K-v0.json --library IEC_symbol --symbol K --variant 0"
+        }
+      ],
+      "defaultPins": [
+        "A1",
+        "A2"
+      ],
+      "pinCount": 2,
+      "pinDirections": {},
+      "directionOrder": "nativeIndex",
+      "pinOffsetsMm": null,
+      "probeRequired": true,
+      "probeCommand": "EplanApiLauncher.exe probe-geometry seed.elk geometry-K-v0.json --library IEC_symbol --symbol K --variant 0",
+      "role": "继电器／接触器线圈",
+      "pitfalls": [
+        "电压和极性按实物核定，并回读 A1、A2 的实际两端。"
+      ],
+      "evidence": [
+        {
+          "path": "runtime/eplan-api-kit/EplanSchematicDsl.cs",
+          "anchor": "AddCoil"
+        },
+        {
+          "path": "tests/test_v21_dsl_and_macros.py",
+          "anchor": "test_native_symbols_and_pin_designations"
+        }
+      ]
+    },
+    {
+      "library": "IEC_symbol",
+      "symbol": "S",
+      "dslHelper": "AddContactNO",
+      "recommendedVariants": [
+        {
+          "variant": 0,
+          "use": "与线圈使用同一完整位号的常开辅助功能。",
+          "probeCommand": "EplanApiLauncher.exe probe-geometry seed.elk geometry-S-v0.json --library IEC_symbol --symbol S --variant 0"
+        }
+      ],
+      "defaultPins": [
+        "13",
+        "14"
+      ],
+      "pinCount": 2,
+      "pinDirections": {},
+      "directionOrder": "nativeIndex",
+      "pinOffsetsMm": null,
+      "probeRequired": true,
+      "probeCommand": "EplanApiLauncher.exe probe-geometry seed.elk geometry-S-v0.json --library IEC_symbol --symbol S --variant 0",
+      "role": "常开辅助触点",
+      "pitfalls": [
+        "同一设备上有多组触点时，逐组核实端子号，避免重复使用 13/14。"
+      ],
+      "evidence": [
+        {
+          "path": "runtime/eplan-api-kit/EplanSchematicDsl.cs",
+          "anchor": "AddContactNO"
+        },
+        {
+          "path": "tests/test_v21_dsl_and_macros.py",
+          "anchor": "test_native_symbols_and_pin_designations"
+        }
+      ]
+    },
+    {
+      "library": "IEC_symbol",
+      "symbol": "O",
+      "dslHelper": "AddContactNC",
+      "recommendedVariants": [
+        {
+          "variant": 0,
+          "use": "与线圈使用同一完整位号的常闭辅助功能。",
+          "probeCommand": "EplanApiLauncher.exe probe-geometry seed.elk geometry-O-v0.json --library IEC_symbol --symbol O --variant 0"
+        }
+      ],
+      "defaultPins": [
+        "21",
+        "22"
+      ],
+      "pinCount": 2,
+      "pinDirections": {},
+      "directionOrder": "nativeIndex",
+      "pinOffsetsMm": null,
+      "probeRequired": true,
+      "probeCommand": "EplanApiLauncher.exe probe-geometry seed.elk geometry-O-v0.json --library IEC_symbol --symbol O --variant 0",
+      "role": "常闭辅助触点",
+      "pitfalls": [
+        "21/22 为 DSL 默认。其它触点组的实际针号通过 pins 传入。"
+      ],
+      "evidence": [
+        {
+          "path": "runtime/eplan-api-kit/EplanSchematicDsl.cs",
+          "anchor": "AddContactNC"
+        },
+        {
+          "path": "tests/test_v21_dsl_and_macros.py",
+          "anchor": "test_native_symbols_and_pin_designations"
+        }
+      ]
+    },
+    {
+      "library": "IEC_symbol",
+      "symbol": "M3_1",
+      "dslHelper": "AddMotor3Phase",
+      "recommendedVariants": [
+        {
+          "variant": 0,
+          "use": "三根相线与保护地接入电机主功能。",
+          "probeCommand": "EplanApiLauncher.exe probe-geometry seed.elk geometry-M3_1-v0.json --library IEC_symbol --symbol M3_1 --variant 0"
+        }
+      ],
+      "defaultPins": [
+        "U",
+        "V",
+        "W",
+        "PE"
+      ],
+      "pinCount": 4,
+      "pinDirections": {},
+      "directionOrder": "nativeIndex",
+      "pinOffsetsMm": null,
+      "probeRequired": true,
+      "probeCommand": "EplanApiLauncher.exe probe-geometry seed.elk geometry-M3_1-v0.json --library IEC_symbol --symbol M3_1 --variant 0",
+      "role": "三相电动机",
+      "pitfalls": [
+        "PE 须接至保护导体。接线盒标记与引线顺序须按电机核准。"
+      ],
+      "evidence": [
+        {
+          "path": "runtime/eplan-api-kit/EplanSchematicDsl.cs",
+          "anchor": "AddMotor3Phase"
+        },
+        {
+          "path": "tests/test_v21_dsl_and_macros.py",
+          "anchor": "test_native_symbols_and_pin_designations"
+        }
+      ]
+    },
+    {
+      "library": "IEC_symbol",
+      "symbol": "Y1",
+      "dslHelper": "AddSolenoidValve",
+      "recommendedVariants": [
+        {
+          "variant": 0,
+          "use": "显示阀的操动线圈，连接驱动和回线。",
+          "probeCommand": "EplanApiLauncher.exe probe-geometry seed.elk geometry-Y1-v0.json --library IEC_symbol --symbol Y1 --variant 0"
+        }
+      ],
+      "defaultPins": [
+        "1",
+        "2"
+      ],
+      "pinCount": 2,
+      "pinDirections": {},
+      "directionOrder": "nativeIndex",
+      "pinOffsetsMm": null,
+      "probeRequired": true,
+      "probeCommand": "EplanApiLauncher.exe probe-geometry seed.elk geometry-Y1-v0.json --library IEC_symbol --symbol Y1 --variant 0",
+      "role": "电磁阀线圈",
+      "pitfalls": [
+        "线圈配插头或抑制元件时，按批准的接线图核定极性。"
+      ],
+      "evidence": [
+        {
+          "path": "runtime/eplan-api-kit/EplanSchematicDsl.cs",
+          "anchor": "AddSolenoidValve"
+        },
+        {
+          "path": "tests/test_v21_dsl_and_macros.py",
+          "anchor": "test_native_symbols_and_pin_designations"
+        }
+      ]
+    },
+    {
+      "library": "IEC_symbol",
+      "symbol": "SSD",
+      "dslHelper": "AddPushButton",
+      "recommendedVariants": [
+        {
+          "variant": 0,
+          "use": "normallyClosed=false，使用常开触点。",
+          "probeCommand": "EplanApiLauncher.exe probe-geometry seed.elk geometry-SSD-v0.json --library IEC_symbol --symbol SSD --variant 0"
+        }
+      ],
+      "defaultPins": [
+        "13",
+        "14"
+      ],
+      "pinCount": 2,
+      "pinDirections": {},
+      "directionOrder": "nativeIndex",
+      "pinOffsetsMm": null,
+      "probeRequired": true,
+      "probeCommand": "EplanApiLauncher.exe probe-geometry seed.elk geometry-SSD-v0.json --library IEC_symbol --symbol SSD --variant 0",
+      "role": "常开按钮",
+      "pitfalls": [
+        "按钮常态及接点块编号按实物核定。"
+      ],
+      "evidence": [
+        {
+          "path": "runtime/eplan-api-kit/EplanSchematicDsl.cs",
+          "anchor": "AddPushButton"
+        },
+        {
+          "path": "tests/test_v21_dsl_and_macros.py",
+          "anchor": "test_native_symbols_and_pin_designations"
+        }
+      ]
+    },
+    {
+      "library": "IEC_symbol",
+      "symbol": "SOD",
+      "dslHelper": "AddPushButton",
+      "recommendedVariants": [
+        {
+          "variant": 0,
+          "use": "normallyClosed=true，使用常闭触点。",
+          "probeCommand": "EplanApiLauncher.exe probe-geometry seed.elk geometry-SOD-v0.json --library IEC_symbol --symbol SOD --variant 0"
+        }
+      ],
+      "defaultPins": [
+        "21",
+        "22"
+      ],
+      "pinCount": 2,
+      "pinDirections": {},
+      "directionOrder": "nativeIndex",
+      "pinOffsetsMm": null,
+      "probeRequired": true,
+      "probeCommand": "EplanApiLauncher.exe probe-geometry seed.elk geometry-SOD-v0.json --library IEC_symbol --symbol SOD --variant 0",
+      "role": "常闭按钮",
+      "pitfalls": [
+        "易与 SSD 常开变体混用。检查按钮释放时的触点状态。"
+      ],
+      "evidence": [
+        {
+          "path": "runtime/eplan-api-kit/EplanSchematicDsl.cs",
+          "anchor": "AddPushButton"
+        },
+        {
+          "path": "tests/test_v21_dsl_and_macros.py",
+          "anchor": "test_native_symbols_and_pin_designations"
+        }
+      ]
+    },
+    {
+      "library": "IEC_symbol",
+      "symbol": "SONOT2",
+      "dslHelper": "AddEmergencyStop",
+      "recommendedVariants": [
+        {
+          "variant": 0,
+          "use": "单组急停常闭触点，可指定主功能或辅助功能。",
+          "probeCommand": "EplanApiLauncher.exe probe-geometry seed.elk geometry-SONOT2-v0.json --library IEC_symbol --symbol SONOT2 --variant 0"
+        }
+      ],
+      "defaultPins": [
+        "11",
+        "12"
+      ],
+      "pinCount": 2,
+      "pinDirections": {},
+      "directionOrder": "nativeIndex",
+      "pinOffsetsMm": null,
+      "probeRequired": true,
+      "probeCommand": "EplanApiLauncher.exe probe-geometry seed.elk geometry-SONOT2-v0.json --library IEC_symbol --symbol SONOT2 --variant 0",
+      "role": "急停常闭触点",
+      "pitfalls": [
+        "双通道各自核对触点组与安全继电器端点，再验证每通道的连接。"
+      ],
+      "evidence": [
+        {
+          "path": "runtime/eplan-api-kit/EplanSchematicDsl.cs",
+          "anchor": "AddEmergencyStop"
+        },
+        {
+          "path": "tests/test_v21_dsl_and_macros.py",
+          "anchor": "test_native_symbols_and_pin_designations"
+        }
+      ]
+    },
+    {
+      "library": "IEC_symbol",
+      "symbol": "H",
+      "dslHelper": "AddPilotLamp",
+      "recommendedVariants": [
+        {
+          "variant": 0,
+          "use": "指示灯功能，可设置 main 以关联组合器件。",
+          "probeCommand": "EplanApiLauncher.exe probe-geometry seed.elk geometry-H-v0.json --library IEC_symbol --symbol H --variant 0"
+        }
+      ],
+      "defaultPins": [
+        "X1",
+        "X2"
+      ],
+      "pinCount": 2,
+      "pinDirections": {},
+      "directionOrder": "nativeIndex",
+      "pinOffsetsMm": null,
+      "probeRequired": true,
+      "probeCommand": "EplanApiLauncher.exe probe-geometry seed.elk geometry-H-v0.json --library IEC_symbol --symbol H --variant 0",
+      "role": "指示灯",
+      "pitfalls": [
+        "确认灯体电压、极性及回线。组合按钮中的灯与触点分别建功能。"
+      ],
+      "evidence": [
+        {
+          "path": "runtime/eplan-api-kit/EplanSchematicDsl.cs",
+          "anchor": "AddPilotLamp"
+        },
+        {
+          "path": "tests/test_v21_dsl_and_macros.py",
+          "anchor": "test_native_symbols_and_pin_designations"
+        }
+      ]
+    },
+    {
+      "library": "IEC_symbol",
+      "symbol": "SSLR",
+      "dslHelper": "AddSensor3Wire",
+      "recommendedVariants": [
+        {
+          "variant": 6,
+          "use": "DSL 默认 v6。normallyClosed=false，PNP/NPN 输出写入功能文本。",
+          "probeCommand": "EplanApiLauncher.exe probe-geometry seed.elk geometry-SSLR-v6.json --library IEC_symbol --symbol SSLR --variant 6"
+        }
+      ],
+      "defaultPins": [
+        "1",
+        "4",
+        "3"
+      ],
+      "pinCount": 3,
+      "pinDirections": {},
+      "directionOrder": "nativeIndex",
+      "pinOffsetsMm": null,
+      "probeRequired": true,
+      "probeCommand": "EplanApiLauncher.exe probe-geometry seed.elk geometry-SSLR-v6.json --library IEC_symbol --symbol SSLR --variant 6",
+      "role": "三线常开传感器",
+      "pitfalls": [
+        "按 1、4、3 的函数顺序核对电源、输出与回线，并核对模块输入公共端。方向和接头端子以实际传感器为准。"
+      ],
+      "evidence": [
+        {
+          "path": "runtime/eplan-api-kit/EplanSchematicDsl.cs",
+          "anchor": "AddSensor3Wire"
+        },
+        {
+          "path": "tests/test_v21_dsl_and_macros.py",
+          "anchor": "test_native_symbols_and_pin_designations"
+        }
+      ]
+    },
+    {
+      "library": "IEC_symbol",
+      "symbol": "SOLR",
+      "dslHelper": "AddSensor3Wire",
+      "recommendedVariants": [
+        {
+          "variant": 6,
+          "use": "DSL 默认 v6。normallyClosed=true，PNP/NPN 输出写入功能文本。",
+          "probeCommand": "EplanApiLauncher.exe probe-geometry seed.elk geometry-SOLR-v6.json --library IEC_symbol --symbol SOLR --variant 6"
+        }
+      ],
+      "defaultPins": [
+        "1",
+        "4",
+        "3"
+      ],
+      "pinCount": 3,
+      "pinDirections": {},
+      "directionOrder": "nativeIndex",
+      "pinOffsetsMm": null,
+      "probeRequired": true,
+      "probeCommand": "EplanApiLauncher.exe probe-geometry seed.elk geometry-SOLR-v6.json --library IEC_symbol --symbol SOLR --variant 6",
+      "role": "三线常闭传感器",
+      "pitfalls": [
+        "按 1、4、3 的函数顺序核对电源、输出与回线，并核对模块输入公共端。方向和接头端子以实际传感器为准。"
+      ],
+      "evidence": [
+        {
+          "path": "runtime/eplan-api-kit/EplanSchematicDsl.cs",
+          "anchor": "AddSensor3Wire"
+        },
+        {
+          "path": "tests/test_v21_dsl_and_macros.py",
+          "anchor": "test_native_symbols_and_pin_designations"
+        }
+      ]
+    },
+    {
+      "library": "IEC_symbol",
+      "symbol": "M3",
+      "dslHelper": null,
+      "recommendedVariants": [
+        {
+          "variant": 0,
+          "use": "原生探针测试使用的电机符号。按读回的针序识别所需功能。",
+          "probeCommand": "EplanApiLauncher.exe probe-geometry seed.elk geometry-M3-v0.json --library IEC_symbol --symbol M3 --variant 0"
+        }
+      ],
+      "defaultPins": [],
+      "pinCount": null,
+      "pinDirections": {},
+      "directionOrder": "nativeIndex",
+      "pinOffsetsMm": null,
+      "probeRequired": true,
+      "probeCommand": "EplanApiLauncher.exe probe-geometry seed.elk geometry-M3-v0.json --library IEC_symbol --symbol M3 --variant 0",
+      "role": "电机几何探针样例",
+      "pitfalls": [
+        "M3_1 的 U/V/W/PE 属于另一条 DSL 约定。核对 M3 本身的针脚与电机铭牌。"
+      ],
+      "evidence": [
+        {
+          "path": "tests/test_native_geometry_audit.py",
+          "anchor": "test_probe_reads_native_frame_and_variant"
+        }
+      ]
+    },
+    {
+      "library": "IEC_symbol",
+      "symbol": "X2_NB",
+      "dslHelper": "AddTerminal",
+      "recommendedVariants": [
+        {
+          "variant": 0,
+          "use": "FeedThrough 默认符号。端子名称由端子排完整位号和端子号组成。",
+          "probeCommand": "EplanApiLauncher.exe probe-geometry seed.elk geometry-X2_NB-v0.json --library IEC_symbol --symbol X2_NB --variant 0"
+        }
+      ],
+      "defaultPins": [],
+      "pinCount": null,
+      "pinDirections": {},
+      "directionOrder": "nativeIndex",
+      "pinOffsetsMm": null,
+      "probeRequired": true,
+      "probeCommand": "EplanApiLauncher.exe probe-geometry seed.elk geometry-X2_NB-v0.json --library IEC_symbol --symbol X2_NB --variant 0",
+      "role": "直通端子",
+      "pitfalls": [
+        "仓内审计仅在实读四脚时识别侧桥。此时纵向通路索引 0、1 须接通，索引 2、3 为侧桥。端子号由调用方指定。Neutral 需提供已核的 N 端子功能定义。"
+      ],
+      "evidence": [
+        {
+          "path": "runtime/eplan-api-kit/EplanSchematicDsl.cs",
+          "anchor": "AddTerminal("
+        },
+        {
+          "path": "runtime/eplan-api-kit/EplanProjectCli.AuditGeometry.cs",
+          "anchor": "IsTerminalSideBridge"
+        },
+        {
+          "path": "tests/fixtures/native_geometry_rules_smoke.cs",
+          "anchor": "The X2_NB longitudinal legs"
+        }
+      ]
+    },
+    {
+      "library": "IEC_symbol",
+      "symbol": "X2_PE",
+      "dslHelper": "AddTerminal",
+      "recommendedVariants": [
+        {
+          "variant": 0,
+          "use": "TerminalKind.ProtectiveEarth 选此符号，用于保护接地。",
+          "probeCommand": "EplanApiLauncher.exe probe-geometry seed.elk geometry-X2_PE-v0.json --library IEC_symbol --symbol X2_PE --variant 0"
+        }
+      ],
+      "defaultPins": [],
+      "pinCount": null,
+      "pinDirections": {},
+      "directionOrder": "nativeIndex",
+      "pinOffsetsMm": null,
+      "probeRequired": true,
+      "probeCommand": "EplanApiLauncher.exe probe-geometry seed.elk geometry-X2_PE-v0.json --library IEC_symbol --symbol X2_PE --variant 0",
+      "role": "保护接地端子",
+      "pitfalls": [
+        "X2_PE 专用于保护地。核对 PE 贯通。X2_NB 的侧桥豁免仅针对该直通端子。"
+      ],
+      "evidence": [
+        {
+          "path": "runtime/eplan-api-kit/EplanSchematicDsl.cs",
+          "anchor": "TerminalKind.ProtectiveEarth"
+        },
+        {
+          "path": "tests/fixtures/native_geometry_rules_smoke.cs",
+          "anchor": "IsTerminalSideBridge"
+        }
+      ]
+    },
+    {
+      "library": "SPECIAL",
+      "symbol": "TDEF",
+      "dslHelper": "AddTerminalStrip",
+      "recommendedVariants": [
+        {
+          "variant": 0,
+          "use": "建立具备完整位号的 TerminalStrip 定义。",
+          "probeCommand": "EplanApiLauncher.exe probe-geometry seed.elk geometry-TDEF-v0.json --library SPECIAL --symbol TDEF --variant 0"
+        }
+      ],
+      "defaultPins": [],
+      "pinCount": null,
+      "pinDirections": {},
+      "directionOrder": "nativeIndex",
+      "pinOffsetsMm": null,
+      "probeRequired": true,
+      "probeCommand": "EplanApiLauncher.exe probe-geometry seed.elk geometry-TDEF-v0.json --library SPECIAL --symbol TDEF --variant 0",
+      "role": "端子排定义",
+      "pitfalls": [
+        "用 AddTerminal 另建物理端子，按端子排位号与端子号关联。"
+      ],
+      "evidence": [
+        {
+          "path": "runtime/eplan-api-kit/EplanSchematicDsl.cs",
+          "anchor": "AddTerminalStrip"
+        }
+      ]
+    },
+    {
+      "library": "SPECIAL",
+      "symbol": "DC",
+      "dslHelper": "AddDeviceBox",
+      "recommendedVariants": [
+        {
+          "variant": 0,
+          "use": "以两个对角点建立 BoxedDevice，承载设备位号、主功能和部件。",
+          "probeCommand": "EplanApiLauncher.exe probe-geometry seed.elk geometry-DC-v0.json --library SPECIAL --symbol DC --variant 0"
+        }
+      ],
+      "defaultPins": [],
+      "pinCount": null,
+      "pinDirections": {},
+      "directionOrder": "nativeIndex",
+      "pinOffsetsMm": null,
+      "probeRequired": true,
+      "probeCommand": "EplanApiLauncher.exe probe-geometry seed.elk geometry-DC-v0.json --library SPECIAL --symbol DC --variant 0",
+      "role": "设备盒",
+      "pitfalls": [
+        "设备接口通过经核准的端点单独放置。盒体宽高只约束外形。"
+      ],
+      "evidence": [
+        {
+          "path": "runtime/eplan-api-kit/EplanSchematicDsl.cs",
+          "anchor": "AddDeviceBox"
+        },
+        {
+          "path": "runtime/eplan-api-kit/EplanStandardGenerators.cs",
+          "anchor": "private static BoxedDevice DeviceBox"
+        }
+      ]
+    },
+    {
+      "library": "SPECIAL",
+      "symbol": "DCP",
+      "dslHelper": "PlaceDevice",
+      "recommendedVariants": [
+        {
+          "variant": 0,
+          "use": "24 V 示例的负载侧上向接点。",
+          "probeCommand": "EplanApiLauncher.exe probe-geometry seed.elk geometry-DCP-v0.json --library SPECIAL --symbol DCP --variant 0"
+        },
+        {
+          "variant": 1,
+          "use": "R05 配电块 L1:1 等接点使用 v1，朝向按目标库探针读回。",
+          "probeCommand": "EplanApiLauncher.exe probe-geometry seed.elk geometry-DCP-v1.json --library SPECIAL --symbol DCP --variant 1"
+        },
+        {
+          "variant": 2,
+          "use": "24 V 示例的电源侧下向接点。",
+          "probeCommand": "EplanApiLauncher.exe probe-geometry seed.elk geometry-DCP-v2.json --library SPECIAL --symbol DCP --variant 2"
+        }
+      ],
+      "defaultPins": [],
+      "pinCount": 1,
+      "pinDirections": {
+        "0": [
+          "Up"
+        ],
+        "2": [
+          "Down"
+        ]
+      },
+      "directionOrder": "nativeIndex",
+      "pinOffsetsMm": null,
+      "probeRequired": true,
+      "probeCommand": "EplanApiLauncher.exe probe-geometry seed.elk geometry-DCP-v0.json --library SPECIAL --symbol DCP --variant 0",
+      "role": "设备接点",
+      "pitfalls": [
+        "按实际器件指定针号。一个 DCP 只能表达一个接口，使用真实功能的设备位号关联并检查实连。"
+      ],
+      "evidence": [
+        {
+          "path": "examples/r05-builder-example.cs",
+          "anchor": "\"SPECIAL\", \"DCP\""
+        },
+        {
+          "path": "templates/project-spec.example-auto-power.json",
+          "anchor": "source-return"
+        },
+        {
+          "path": "runtime/eplan-api-kit/EplanStandardGenerators.Auto.cs",
+          "anchor": "var terminal = ReadPowerPin(drawing, reference, PinBase.Directions.Up)"
+        },
+        {
+          "path": "templates/project-spec.r05-reference.json",
+          "anchor": "L1:1"
+        },
+        {
+          "path": "tests/test_native_geometry_audit.py",
+          "anchor": "test_probe_reads_native_frame_and_variant"
+        }
+      ]
+    },
+    {
+      "library": "SPECIAL",
+      "symbol": "PLCCP",
+      "dslHelper": null,
+      "recommendedVariants": [
+        {
+          "variant": 0,
+          "use": "模块顶边出线，适用于输出或布置在顶边的公共端。",
+          "probeCommand": "EplanApiLauncher.exe probe-geometry seed.elk geometry-PLCCP-v0.json --library SPECIAL --symbol PLCCP --variant 0"
+        },
+        {
+          "variant": 2,
+          "use": "模块底边出线，适用于输入。",
+          "probeCommand": "EplanApiLauncher.exe probe-geometry seed.elk geometry-PLCCP-v2.json --library SPECIAL --symbol PLCCP --variant 2"
+        }
+      ],
+      "defaultPins": [],
+      "pinCount": 1,
+      "pinDirections": {
+        "0": [
+          "Up"
+        ],
+        "2": [
+          "Down"
+        ]
+      },
+      "directionOrder": "nativeIndex",
+      "pinOffsetsMm": null,
+      "probeRequired": true,
+      "probeCommand": "EplanApiLauncher.exe probe-geometry seed.elk geometry-PLCCP-v0.json --library SPECIAL --symbol PLCCP --variant 0",
+      "role": "PLC 模块接点",
+      "pitfalls": [
+        "插头名、端子、功能定义与 PLC 地址分别核准。模块端的方向取决于采用的变体。"
+      ],
+      "evidence": [
+        {
+          "path": "runtime/eplan-api-kit/EplanStandardGenerators.cs",
+          "anchor": "Integer(point, \"variant\", group.Key ? 0 : 2)"
+        },
+        {
+          "path": "runtime/eplan-api-kit/EplanStandardGenerators.AutoPlc.cs",
+          "anchor": "ReadPlcModulePin"
+        }
+      ]
+    },
+    {
+      "library": "SPECIAL",
+      "symbol": "NWB1CPPO",
+      "dslHelper": null,
+      "recommendedVariants": [
+        {
+          "variant": 0,
+          "use": "向上出线。",
+          "probeCommand": "EplanApiLauncher.exe probe-geometry seed.elk geometry-NWB1CPPO-v0.json --library SPECIAL --symbol NWB1CPPO --variant 0"
+        },
+        {
+          "variant": 1,
+          "use": "向左出线，用于右侧设备卡的左边线。",
+          "probeCommand": "EplanApiLauncher.exe probe-geometry seed.elk geometry-NWB1CPPO-v1.json --library SPECIAL --symbol NWB1CPPO --variant 1"
+        },
+        {
+          "variant": 2,
+          "use": "向下出线。",
+          "probeCommand": "EplanApiLauncher.exe probe-geometry seed.elk geometry-NWB1CPPO-v2.json --library SPECIAL --symbol NWB1CPPO --variant 2"
+        },
+        {
+          "variant": 3,
+          "use": "向右出线，用于左侧设备卡的右边线。",
+          "probeCommand": "EplanApiLauncher.exe probe-geometry seed.elk geometry-NWB1CPPO-v3.json --library SPECIAL --symbol NWB1CPPO --variant 3"
+        }
+      ],
+      "defaultPins": [],
+      "pinCount": 1,
+      "pinDirections": {
+        "0": [
+          "Up"
+        ],
+        "1": [
+          "Left"
+        ],
+        "2": [
+          "Down"
+        ],
+        "3": [
+          "Right"
+        ]
+      },
+      "directionOrder": "nativeIndex",
+      "pinOffsetsMm": null,
+      "probeRequired": true,
+      "probeCommand": "EplanApiLauncher.exe probe-geometry seed.elk geometry-NWB1CPPO-v0.json --library SPECIAL --symbol NWB1CPPO --variant 0",
+      "role": "原生网络设备端口",
+      "pitfalls": [
+        "按实际物理端口指定针号，移动放置对象使针位对齐卡片边线。配对页格引用使用属性 20301。"
+      ],
+      "evidence": [
+        {
+          "path": "runtime/eplan-api-kit/EplanStandardGenerators.cs",
+          "anchor": "private static Function Port"
+        },
+        {
+          "path": "runtime/eplan-api-kit/EplanStandardGenerators.AutoNetwork.cs",
+          "anchor": "CreateAutoNetworkPort"
+        },
+        {
+          "path": "references/05-eplan-api-playbook.md",
+          "anchor": "支持 `v0` 上"
+        }
+      ]
+    },
+    {
+      "library": "SPECIAL",
+      "symbol": "BP",
+      "dslHelper": "AddInterruptionRight",
+      "recommendedVariants": [
+        {
+          "variant": 0,
+          "use": "箭头向右，电气引线从左侧接入。",
+          "probeCommand": "EplanApiLauncher.exe probe-geometry seed.elk geometry-BP-v0.json --library SPECIAL --symbol BP --variant 0"
+        }
+      ],
+      "defaultPins": [],
+      "pinCount": 1,
+      "pinDirections": {
+        "0": [
+          "Left"
+        ]
+      },
+      "directionOrder": "nativeIndex",
+      "pinOffsetsMm": null,
+      "probeRequired": true,
+      "probeCommand": "EplanApiLauncher.exe probe-geometry seed.elk geometry-BP-v0.json --library SPECIAL --symbol BP --variant 0",
+      "role": "向右箭头中断点",
+      "pitfalls": [
+        "两个端点用点对点。三个及以上共享端点时，核实相同信号名与唯一星形源。"
+      ],
+      "evidence": [
+        {
+          "path": "runtime/eplan-api-kit/EplanSchematicDsl.cs",
+          "anchor": "AddInterruptionRight"
+        },
+        {
+          "path": "runtime/eplan-api-kit/EplanStandardGenerators.cs",
+          "anchor": "A star source needs at least three verified endpoints."
+        }
+      ]
+    },
+    {
+      "library": "SPECIAL",
+      "symbol": "BPIN",
+      "dslHelper": "AddInterruptionUp",
+      "recommendedVariants": [
+        {
+          "variant": 1,
+          "use": "箭头向上，从下侧进线。",
+          "dslHelper": "AddInterruptionUp",
+          "probeCommand": "EplanApiLauncher.exe probe-geometry seed.elk geometry-BPIN-v1.json --library SPECIAL --symbol BPIN --variant 1"
+        },
+        {
+          "variant": 2,
+          "use": "箭头向左，从右侧进线。",
+          "dslHelper": "AddInterruptionLeft",
+          "probeCommand": "EplanApiLauncher.exe probe-geometry seed.elk geometry-BPIN-v2.json --library SPECIAL --symbol BPIN --variant 2"
+        },
+        {
+          "variant": 3,
+          "use": "箭头向下，从上侧进线。",
+          "dslHelper": "AddInterruptionDown",
+          "probeCommand": "EplanApiLauncher.exe probe-geometry seed.elk geometry-BPIN-v3.json --library SPECIAL --symbol BPIN --variant 3"
+        }
+      ],
+      "defaultPins": [],
+      "pinCount": 1,
+      "pinDirections": {
+        "1": [
+          "Down"
+        ],
+        "2": [
+          "Right"
+        ],
+        "3": [
+          "Up"
+        ]
+      },
+      "directionOrder": "nativeIndex",
+      "pinOffsetsMm": null,
+      "probeRequired": true,
+      "probeCommand": "EplanApiLauncher.exe probe-geometry seed.elk geometry-BPIN-v1.json --library SPECIAL --symbol BPIN --variant 1",
+      "role": "上、下、左箭头中断点",
+      "pitfalls": [
+        "箭头方向与进线侧相反。命名及星形源设置须与对端一致地表达所选拓扑。"
+      ],
+      "evidence": [
+        {
+          "path": "runtime/eplan-api-kit/EplanSchematicDsl.cs",
+          "anchor": "Directions refer to the arrow."
+        },
+        {
+          "path": "runtime/eplan-api-kit/EplanStandardGenerators.AutoNetwork.cs",
+          "anchor": "private static SymbolReference PlaceNetworkTrunk"
+        },
+        {
+          "path": "runtime/eplan-api-kit/EplanStandardGenerators.Auto.cs",
+          "anchor": "The lead enters the downward arrow from above."
+        }
+      ]
+    },
+    {
+      "library": "SPECIAL",
+      "symbol": "CO",
+      "dslHelper": "AddCorner",
+      "recommendedVariants": [
+        {
+          "variant": 0,
+          "use": "右、下两侧开放。",
+          "probeCommand": "EplanApiLauncher.exe probe-geometry seed.elk geometry-CO-v0.json --library SPECIAL --symbol CO --variant 0"
+        },
+        {
+          "variant": 1,
+          "use": "右、上两侧开放。",
+          "probeCommand": "EplanApiLauncher.exe probe-geometry seed.elk geometry-CO-v1.json --library SPECIAL --symbol CO --variant 1"
+        },
+        {
+          "variant": 2,
+          "use": "左、上两侧开放。",
+          "probeCommand": "EplanApiLauncher.exe probe-geometry seed.elk geometry-CO-v2.json --library SPECIAL --symbol CO --variant 2"
+        },
+        {
+          "variant": 3,
+          "use": "左、下两侧开放。",
+          "probeCommand": "EplanApiLauncher.exe probe-geometry seed.elk geometry-CO-v3.json --library SPECIAL --symbol CO --variant 3"
+        }
+      ],
+      "defaultPins": [],
+      "pinCount": null,
+      "pinDirections": {
+        "0": [
+          "Right",
+          "Down"
+        ],
+        "1": [
+          "Right",
+          "Up"
+        ],
+        "2": [
+          "Left",
+          "Up"
+        ],
+        "3": [
+          "Left",
+          "Down"
+        ]
+      },
+      "directionOrder": "openSides",
+      "pinOffsetsMm": null,
+      "probeRequired": true,
+      "probeCommand": "EplanApiLauncher.exe probe-geometry seed.elk geometry-CO-v0.json --library SPECIAL --symbol CO --variant 0",
+      "role": "直角连接符",
+      "pitfalls": [
+        "opensRight 和 opensUp 选择两个开放侧。将相邻线段与这两个方向对齐。"
+      ],
+      "evidence": [
+        {
+          "path": "runtime/eplan-api-kit/EplanSchematicDsl.cs",
+          "anchor": "AddCorner"
+        },
+        {
+          "path": "runtime/eplan-api-kit/EplanStandardGenerators.cs",
+          "anchor": "NativePath"
+        }
+      ],
+      "openSideCount": 2
+    },
+    {
+      "library": "SPECIAL",
+      "symbol": "TLRU",
+      "dslHelper": "AddTee",
+      "recommendedVariants": [
+        {
+          "variant": 0,
+          "use": "左右贯通，支路向下。",
+          "probeCommand": "EplanApiLauncher.exe probe-geometry seed.elk geometry-TLRU-v0.json --library SPECIAL --symbol TLRU --variant 0"
+        },
+        {
+          "variant": 2,
+          "use": "左右贯通，支路向上。",
+          "probeCommand": "EplanApiLauncher.exe probe-geometry seed.elk geometry-TLRU-v2.json --library SPECIAL --symbol TLRU --variant 2"
+        }
+      ],
+      "defaultPins": [],
+      "pinCount": null,
+      "pinDirections": {
+        "0": [
+          "Left",
+          "Right",
+          "Down"
+        ],
+        "2": [
+          "Left",
+          "Right",
+          "Up"
+        ]
+      },
+      "directionOrder": "openSides",
+      "pinOffsetsMm": null,
+      "probeRequired": true,
+      "probeCommand": "EplanApiLauncher.exe probe-geometry seed.elk geometry-TLRU-v0.json --library SPECIAL --symbol TLRU --variant 0",
+      "role": "水平干线上的 T 形分支",
+      "pitfalls": [
+        "梳状母线中段保留两个水平入口。末端应按去向用拐角收口。"
+      ],
+      "evidence": [
+        {
+          "path": "runtime/eplan-api-kit/EplanSchematicDsl.cs",
+          "anchor": "case TeeStem.Down"
+        },
+        {
+          "path": "runtime/eplan-api-kit/EplanSchematicDsl.cs",
+          "anchor": "case TeeStem.Up"
+        },
+        {
+          "path": "runtime/eplan-api-kit/EplanStandardGenerators.cs",
+          "anchor": "PlaceComb"
+        }
+      ],
+      "openSideCount": 3
+    },
+    {
+      "library": "SPECIAL",
+      "symbol": "TOUR",
+      "dslHelper": "AddTee",
+      "recommendedVariants": [
+        {
+          "variant": 0,
+          "use": "上下贯通，支路向右。",
+          "probeCommand": "EplanApiLauncher.exe probe-geometry seed.elk geometry-TOUR-v0.json --library SPECIAL --symbol TOUR --variant 0"
+        },
+        {
+          "variant": 2,
+          "use": "上下贯通，支路向左。",
+          "probeCommand": "EplanApiLauncher.exe probe-geometry seed.elk geometry-TOUR-v2.json --library SPECIAL --symbol TOUR --variant 2"
+        }
+      ],
+      "defaultPins": [],
+      "pinCount": null,
+      "pinDirections": {
+        "0": [
+          "Up",
+          "Down",
+          "Right"
+        ],
+        "2": [
+          "Up",
+          "Down",
+          "Left"
+        ]
+      },
+      "directionOrder": "openSides",
+      "pinOffsetsMm": null,
+      "probeRequired": true,
+      "probeCommand": "EplanApiLauncher.exe probe-geometry seed.elk geometry-TOUR-v0.json --library SPECIAL --symbol TOUR --variant 0",
+      "role": "竖直干线上的 T 形分支",
+      "pitfalls": [
+        "从上方进线并向右分配的梳状母线首端可用 v0。检查上下贯通段和正确的分出侧。"
+      ],
+      "evidence": [
+        {
+          "path": "runtime/eplan-api-kit/EplanSchematicDsl.cs",
+          "anchor": "case TeeStem.Right"
+        },
+        {
+          "path": "runtime/eplan-api-kit/EplanSchematicDsl.cs",
+          "anchor": "case TeeStem.Left"
+        },
+        {
+          "path": "runtime/eplan-api-kit/EplanStandardGenerators.cs",
+          "anchor": "PlaceComb"
+        }
+      ],
+      "openSideCount": 3
+    },
+    {
+      "library": "SPECIAL",
+      "symbol": "CDPNG",
+      "dslHelper": "AddWireNumber",
+      "recommendedVariants": [
+        {
+          "variant": 0,
+          "use": "在线段上写入线号、线色或芯号，按需显示线号。",
+          "probeCommand": "EplanApiLauncher.exe probe-geometry seed.elk geometry-CDPNG-v0.json --library SPECIAL --symbol CDPNG --variant 0"
+        }
+      ],
+      "defaultPins": [],
+      "pinCount": null,
+      "pinDirections": {},
+      "directionOrder": "nativeIndex",
+      "pinOffsetsMm": null,
+      "probeRequired": true,
+      "probeCommand": "EplanApiLauncher.exe probe-geometry seed.elk geometry-CDPNG-v0.json --library SPECIAL --symbol CDPNG --variant 0",
+      "role": "连接定义点（线号／芯号）",
+      "pitfalls": [
+        "放在目标实连线上，生成连接后核对线号和电缆芯号的归属。标签偏移仅调整文字。"
+      ],
+      "evidence": [
+        {
+          "path": "runtime/eplan-api-kit/EplanSchematicDsl.cs",
+          "anchor": "AddWireNumber"
+        },
+        {
+          "path": "runtime/eplan-api-kit/EplanApiToolkit.cs",
+          "anchor": "trunkPoint.Properties.CONNECTION_DESIGNATION"
+        }
+      ]
+    },
+    {
+      "library": "SPECIAL",
+      "symbol": "CDP",
+      "dslHelper": null,
+      "recommendedVariants": [
+        {
+          "variant": 0,
+          "use": "网络电缆与线段交叉处缺少自动生成的定义点时补放。",
+          "probeCommand": "EplanApiLauncher.exe probe-geometry seed.elk geometry-CDP-v0.json --library SPECIAL --symbol CDP --variant 0"
+        }
+      ],
+      "defaultPins": [],
+      "pinCount": null,
+      "pinDirections": {},
+      "directionOrder": "nativeIndex",
+      "pinOffsetsMm": null,
+      "probeRequired": true,
+      "probeCommand": "EplanApiLauncher.exe probe-geometry seed.elk geometry-CDP-v0.json --library SPECIAL --symbol CDP --variant 0",
+      "role": "连接定义点",
+      "pitfalls": [
+        "以线段交点建立与电缆匹配的定义点。写入线芯属性后回读其所在线段。"
+      ],
+      "evidence": [
+        {
+          "path": "runtime/eplan-api-kit/EplanStandardGenerators.cs",
+          "anchor": "private static void NativeNetworkCable"
+        },
+        {
+          "path": "runtime/eplan-api-kit/EplanStandardGenerators.cs",
+          "anchor": "\"SPECIAL\", \"CDP\", 0"
+        }
+      ]
+    },
+    {
+      "library": "SPECIAL",
+      "symbol": "CABDL",
+      "dslHelper": "AddCableDefinition",
+      "recommendedVariants": [
+        {
+          "variant": 0,
+          "use": "以起止点跨过所需连接，建立主电缆或同电缆的辅助段。",
+          "probeCommand": "EplanApiLauncher.exe probe-geometry seed.elk geometry-CABDL-v0.json --library SPECIAL --symbol CABDL --variant 0"
+        }
+      ],
+      "defaultPins": [],
+      "pinCount": null,
+      "pinDirections": {},
+      "directionOrder": "nativeIndex",
+      "pinOffsetsMm": null,
+      "probeRequired": true,
+      "probeCommand": "EplanApiLauncher.exe probe-geometry seed.elk geometry-CABDL-v0.json --library SPECIAL --symbol CABDL --variant 0",
+      "role": "原生电缆定义线",
+      "pitfalls": [
+        "定义线的两端是放置几何。主电缆须有类型与正芯数，连接生成后逐芯核对归属。"
+      ],
+      "evidence": [
+        {
+          "path": "runtime/eplan-api-kit/EplanSchematicDsl.cs",
+          "anchor": "AddCableDefinition"
+        },
+        {
+          "path": "runtime/eplan-api-kit/EplanApiToolkit.cs",
+          "anchor": "CreateCableDefinitionWithCrossing"
+        }
+      ]
+    },
+    {
+      "library": "SPECIAL",
+      "symbol": "SC",
+      "dslHelper": "AddLocationBox",
+      "recommendedVariants": [
+        {
+          "variant": 0,
+          "use": "用逻辑区域包围同一结构位置的设备，设置功能分配与位置代号。",
+          "probeCommand": "EplanApiLauncher.exe probe-geometry seed.elk geometry-SC-v0.json --library SPECIAL --symbol SC --variant 0"
+        }
+      ],
+      "defaultPins": [],
+      "pinCount": null,
+      "pinDirections": {},
+      "directionOrder": "nativeIndex",
+      "pinOffsetsMm": null,
+      "probeRequired": true,
+      "probeCommand": "EplanApiLauncher.exe probe-geometry seed.elk geometry-SC-v0.json --library SPECIAL --symbol SC --variant 0",
+      "role": "结构标识框",
+      "pitfalls": [
+        "核对框内器件继承的完整位号与边界。接线需要独立原生端点。"
+      ],
+      "evidence": [
+        {
+          "path": "runtime/eplan-api-kit/EplanSchematicDsl.cs",
+          "anchor": "AddLocationBox"
+        }
+      ]
+    },
+    {
+      "library": "SPECIAL",
+      "symbol": "COST",
+      "dslHelper": "AddStrandCable",
+      "recommendedVariants": [
+        {
+          "variant": 0,
+          "use": "上排最左端，细线向上、粗束向右。",
+          "probeCommand": "EplanApiLauncher.exe probe-geometry seed.elk geometry-COST-v0.json --library SPECIAL --symbol COST --variant 0"
+        },
+        {
+          "variant": 4,
+          "use": "上排最右端，细线向上、粗束向左。",
+          "probeCommand": "EplanApiLauncher.exe probe-geometry seed.elk geometry-COST-v4.json --library SPECIAL --symbol COST --variant 4"
+        },
+        {
+          "variant": 6,
+          "use": "下排最左端，细线向下、粗束向右。",
+          "probeCommand": "EplanApiLauncher.exe probe-geometry seed.elk geometry-COST-v6.json --library SPECIAL --symbol COST --variant 6"
+        },
+        {
+          "variant": 2,
+          "use": "下排最右端，细线向下、粗束向左。",
+          "probeCommand": "EplanApiLauncher.exe probe-geometry seed.elk geometry-COST-v2.json --library SPECIAL --symbol COST --variant 2"
+        }
+      ],
+      "defaultPins": [],
+      "pinCount": null,
+      "pinDirections": {
+        "0": [
+          "Up",
+          "Right"
+        ],
+        "2": [
+          "Down",
+          "Left"
+        ],
+        "4": [
+          "Up",
+          "Left"
+        ],
+        "6": [
+          "Down",
+          "Right"
+        ]
+      },
+      "directionOrder": "openSides",
+      "pinOffsetsMm": null,
+      "probeRequired": true,
+      "probeCommand": "EplanApiLauncher.exe probe-geometry seed.elk geometry-COST-v0.json --library SPECIAL --symbol COST --variant 0",
+      "role": "束线两端的封口",
+      "pitfalls": [
+        "两端填写相同的单芯标识。封住靠近相邻电缆的一侧，生成连接后核对芯号和电缆归属。"
+      ],
+      "evidence": [
+        {
+          "path": "runtime/eplan-api-kit/EplanSchematicDsl.cs",
+          "anchor": "AddStrandCable"
+        },
+        {
+          "path": "runtime/eplan-api-kit/EplanApiToolkit.cs",
+          "anchor": "NativeStrandCable"
+        },
+        {
+          "path": "references/05-eplan-api-playbook.md",
+          "anchor": "`SPECIAL:COST`"
+        }
+      ],
+      "openSideCount": 2
+    },
+    {
+      "library": "SPECIAL",
+      "symbol": "TST",
+      "dslHelper": "AddStrandCable",
+      "recommendedVariants": [
+        {
+          "variant": 0,
+          "use": "上排中间各芯，细线向上、粗束左右贯通。",
+          "probeCommand": "EplanApiLauncher.exe probe-geometry seed.elk geometry-TST-v0.json --library SPECIAL --symbol TST --variant 0"
+        },
+        {
+          "variant": 2,
+          "use": "下排中间各芯，细线向下、粗束左右贯通。",
+          "probeCommand": "EplanApiLauncher.exe probe-geometry seed.elk geometry-TST-v2.json --library SPECIAL --symbol TST --variant 2"
+        }
+      ],
+      "defaultPins": [],
+      "pinCount": null,
+      "pinDirections": {
+        "0": [
+          "Up",
+          "Left",
+          "Right"
+        ],
+        "2": [
+          "Down",
+          "Left",
+          "Right"
+        ]
+      },
+      "directionOrder": "openSides",
+      "pinOffsetsMm": null,
+      "probeRequired": true,
+      "probeCommand": "EplanApiLauncher.exe probe-geometry seed.elk geometry-TST-v0.json --library SPECIAL --symbol TST --variant 0",
+      "role": "束线中间分支",
+      "pitfalls": [
+        "束线两端改用 COST 收口，防止同一水平线上不同预制线束串接。"
+      ],
+      "evidence": [
+        {
+          "path": "runtime/eplan-api-kit/EplanSchematicDsl.cs",
+          "anchor": "AddStrandCable"
+        },
+        {
+          "path": "runtime/eplan-api-kit/EplanApiToolkit.cs",
+          "anchor": "NativeStrandCable"
+        },
+        {
+          "path": "references/05-eplan-api-playbook.md",
+          "anchor": "`SPECIAL:TST`"
+        }
+      ],
+      "openSideCount": 3
+    },
+    {
+      "library": "SPECIAL",
+      "symbol": "TS",
+      "dslHelper": "AddStrandCable",
+      "recommendedVariants": [
+        {
+          "variant": 0,
+          "use": "上排干线入口，粗束左右贯通并向下进入主干。",
+          "probeCommand": "EplanApiLauncher.exe probe-geometry seed.elk geometry-TS-v0.json --library SPECIAL --symbol TS --variant 0"
+        },
+        {
+          "variant": 2,
+          "use": "下排干线出口，粗束左右贯通并向上接主干。",
+          "probeCommand": "EplanApiLauncher.exe probe-geometry seed.elk geometry-TS-v2.json --library SPECIAL --symbol TS --variant 2"
+        }
+      ],
+      "defaultPins": [],
+      "pinCount": null,
+      "pinDirections": {
+        "0": [
+          "Left",
+          "Right",
+          "Down"
+        ],
+        "2": [
+          "Left",
+          "Right",
+          "Up"
+        ]
+      },
+      "directionOrder": "openSides",
+      "pinOffsetsMm": null,
+      "probeRequired": true,
+      "probeCommand": "EplanApiLauncher.exe probe-geometry seed.elk geometry-TS-v0.json --library SPECIAL --symbol TS --variant 0",
+      "role": "束线干线的 T 形汇接",
+      "pitfalls": [
+        "上下干线变体须相向。在中段用 CABDL 定义电缆并逐芯验证连通。"
+      ],
+      "evidence": [
+        {
+          "path": "runtime/eplan-api-kit/EplanSchematicDsl.cs",
+          "anchor": "AddStrandCable"
+        },
+        {
+          "path": "runtime/eplan-api-kit/EplanApiToolkit.cs",
+          "anchor": "NativeStrandCable"
+        },
+        {
+          "path": "references/05-eplan-api-playbook.md",
+          "anchor": "`SPECIAL:TS`"
+        }
+      ],
+      "openSideCount": 3
+    },
+    {
+      "library": "SPECIAL",
+      "symbol": "PLCC",
+      "dslHelper": null,
+      "recommendedVariants": [
+        {
+          "variant": 0,
+          "use": "建立模块主功能与逻辑区域，对应接口由 PLCCP 单独放置。",
+          "probeCommand": "EplanApiLauncher.exe probe-geometry seed.elk geometry-PLCC-v0.json --library SPECIAL --symbol PLCC --variant 0"
+        }
+      ],
+      "defaultPins": [],
+      "pinCount": null,
+      "pinDirections": {},
+      "directionOrder": "nativeIndex",
+      "pinOffsetsMm": null,
+      "probeRequired": true,
+      "probeCommand": "EplanApiLauncher.exe probe-geometry seed.elk geometry-PLCC-v0.json --library SPECIAL --symbol PLCC --variant 0",
+      "role": "PLC 盒",
+      "pitfalls": [
+        "按模块完整位号关联每个已核实的端口和地址。盒体边线仅用于定位。"
+      ],
+      "evidence": [
+        {
+          "path": "runtime/eplan-api-kit/EplanStandardGenerators.cs",
+          "anchor": "The native PLCC variant does not create a PLC box."
+        }
+      ]
+    },
+    {
+      "library": "SPECIAL",
+      "symbol": "PAN",
+      "dslHelper": "AddPanelPlate",
+      "recommendedVariants": [
+        {
+          "variant": 0,
+          "use": "用两个对角点建立安装板功能，供部件放置与柜内清单归属。",
+          "probeCommand": "EplanApiLauncher.exe probe-geometry seed.elk geometry-PAN-v0.json --library SPECIAL --symbol PAN --variant 0"
+        }
+      ],
+      "defaultPins": [],
+      "pinCount": null,
+      "pinDirections": {},
+      "directionOrder": "nativeIndex",
+      "pinOffsetsMm": null,
+      "probeRequired": true,
+      "probeCommand": "EplanApiLauncher.exe probe-geometry seed.elk geometry-PAN-v0.json --library SPECIAL --symbol PAN --variant 0",
+      "role": "安装板",
+      "pitfalls": [
+        "按实际柜号匹配安装板及其部件，区分板体范围和实装器件外形。"
+      ],
+      "evidence": [
+        {
+          "path": "runtime/eplan-api-kit/EplanSchematicDsl.cs",
+          "anchor": "AddPanelPlate"
+        },
+        {
+          "path": "runtime/eplan-api-kit/EplanStandardGenerators.cs",
+          "anchor": "\"SPECIAL\", \"PAN\", 0"
+        }
+      ]
+    },
+    {
+      "library": "SPECIAL",
+      "symbol": "PANP",
+      "dslHelper": null,
+      "recommendedVariants": [
+        {
+          "variant": 0,
+          "use": "AutoPanel 对明确标记待核的部件放置使用 v0。正式外形按部件的 RT=6 宏核验。",
+          "probeCommand": "EplanApiLauncher.exe probe-geometry seed.elk geometry-PANP-v0.json --library SPECIAL --symbol PANP --variant 0"
+        }
+      ],
+      "defaultPins": [],
+      "pinCount": null,
+      "pinDirections": {},
+      "directionOrder": "nativeIndex",
+      "pinOffsetsMm": null,
+      "probeRequired": true,
+      "probeCommand": "EplanApiLauncher.exe probe-geometry seed.elk geometry-PANP-v0.json --library SPECIAL --symbol PANP --variant 0",
+      "role": "安装板部件放置",
+      "pitfalls": [
+        "单独的待核放置只反映预留范围。核对真实部件引用、宏外形、比例和安装板归属。"
+      ],
+      "evidence": [
+        {
+          "path": "runtime/eplan-api-kit/EplanStandardGenerators.AutoPanel.cs",
+          "anchor": "\"SPECIAL\", \"PANP\", 0"
+        },
+        {
+          "path": "references/05-eplan-api-playbook.md",
+          "anchor": "原生 `PAN`、`PANP`"
+        }
+      ]
+    }
+  ],
+  "unresolvedMentions": [
+    {
+      "symbols": [
+        "Q3",
+        "Q_3LI"
+      ],
+      "reason": "断路器审计按符号名识别，代码未给定可照录的库／变体和逐针默认名称。",
+      "evidence": [
+        {
+          "path": "runtime/eplan-api-kit/EplanProjectCli.cs",
+          "anchor": "\"Q3\", \"Q_3LI\""
+        }
+      ],
+      "library": null
+    },
+    {
+      "symbols": [
+        "DCPP3"
+      ],
+      "reason": "宏端点过滤器按符号名识别，未固定具体母库及变体。核对实际插入的宏及其接点。",
+      "evidence": [
+        {
+          "path": "runtime/eplan-api-kit/EplanStandardGenerators.AutoNetwork.cs",
+          "anchor": "\"DCPP3\""
+        }
+      ],
+      "library": null
+    },
+    {
+      "symbols": [
+        "XU"
+      ],
+      "reason": "实战手册记录维护插座从左向右为 1=L、3=N、2=PE，横向距离依次为首针基准、+8 mm、+16 mm。原文未标变体，须在目标库核对变体及完整二维针位。",
+      "evidence": [
+        {
+          "path": "references/05-eplan-api-playbook.md",
+          "anchor": "IEC_symbol:XU"
+        }
+      ],
+      "library": "IEC_symbol"
+    }
+  ]
+}

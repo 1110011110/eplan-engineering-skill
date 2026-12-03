@@ -1,4 +1,4 @@
-"""Query the local EPLAN device catalog and optional project-specific overrides."""
+"""Query EPLAN parts, public starter selections, or native symbol pin evidence."""
 
 from __future__ import annotations
 
@@ -18,6 +18,8 @@ else:
 
 
 DEFAULT_CATALOG = SKILL_ROOT / "catalog/verified-parts.json"
+STARTER_BOM = DEFAULT_CATALOG.with_name("starter-bom.json")
+SYMBOL_CHEATSHEET = DEFAULT_CATALOG.with_name("symbol-pin-cheatsheet.json")
 LOCAL_CATALOG = "project-parts.local.json"
 
 
@@ -39,13 +41,19 @@ def part_key(row):
     return brand_key(brand), order.strip().upper()
 
 
-def read_catalog(path):
+def read_collections(path, *names):
     value = json.loads(path.read_text(encoding="utf-8-sig"))
-    if not isinstance(value, dict) or value.get("schemaVersion") != 1 or not isinstance(value.get("parts"), list):
+    if not isinstance(value, dict) or value.get("schemaVersion") != 1:
         raise ValueError(f"Expected catalog schema version 1 in {path}")
-    if any(not isinstance(row, dict) for row in value["parts"]):
-        raise ValueError(f"Expected catalog part objects in {path}")
-    return value["parts"]
+    for name in names:
+        rows = value.get(name)
+        if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
+            raise ValueError(f"Expected {name} to contain an array of objects in {path}")
+    return value
+
+
+def read_catalog(path):
+    return read_collections(path, "parts")["parts"]
 
 
 def merge_record(base, overrides):
@@ -102,40 +110,98 @@ def find_part(rows, order_number, brand=""):
     return deepcopy(exact[0]) if len(exact) == 1 else None
 
 
+def matches(value, requested):
+    return requested is None or value.casefold() == requested.strip().casefold()
+
+
+def starter_bom(role):
+    guide = read_collections(STARTER_BOM, "items", "cableReferences")
+    public = load_catalog(DEFAULT_CATALOG)
+    items = []
+    for item in guide["items"]:
+        if not matches(item["role"], role):
+            continue
+        part = find_part(public, item["orderNumber"], item["brand"])
+        if (not part or (item["brand"], item["orderNumber"]) != (part["brand"], part["orderNumber"])
+                or item["catalogKey"] != f"{part['brand']}.{part['orderNumber']}"):
+            raise ValueError(f"Unverified starter catalog identity: {item['catalogKey']}")
+        dimensions = part.get("dimensionsMm") or {}
+        if any(dimensions.get(axis) is None for axis in ("width", "height", "depth")):
+            raise ValueError(f"Incomplete starter dimensions: {item['catalogKey']}")
+        del part["catalogScope"]
+        items.append({**item, "verifiedPart": part})
+    cables = [row for row in guide["cableReferences"] if matches(row["role"], role)]
+    return {**guide, "items": items, "cableReferences": cables}
+
+
+def symbol_cheatsheet(symbol, library):
+    guide = read_collections(SYMBOL_CHEATSHEET, "symbols", "unresolvedMentions")
+    symbols = [row for row in guide["symbols"]
+               if matches(row["symbol"], symbol) and matches(row["library"], library)]
+    mentions = []
+    for row in guide["unresolvedMentions"]:
+        names = [name for name in row["symbols"] if matches(name, symbol)]
+        if names and matches(row.get("library") or "", library):
+            mentions.append({**row, "symbols": names})
+    return {**guide, "symbols": symbols, "unresolvedMentions": mentions}
+
+
+def query_parts(args, project):
+    rows = load_catalog(args.catalog or DEFAULT_CATALOG, project)
+    orders = {value.strip().upper() for value in args.order_number}
+    category = args.category.strip().casefold() if args.category else ""
+    parts = [row for (brand, order), row in sorted(rows.items())
+             if (not orders or order in orders)
+             and (not args.brand or brand == brand_key(args.brand))
+             and (not category or category in {row.get("category", "").casefold(), macro_category(row)})]
+    if args.list:
+        fields = ("orderNumber", "brand", "category", "name", "exact", "catalogScope")
+        parts = [{key: row[key] for key in fields if key in row} for row in parts]
+    return {"schemaVersion": 1, "parts": parts}
+
+
 def main(argv=None):
     configure_stdio()
     parser = argparse.ArgumentParser(description=__doc__)
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--starter-bom", action="store_true", help="Show public candidates with verified part records")
+    modes.add_argument("--symbol-cheatsheet", action="store_true", help="Show native symbol variants and pin evidence")
+    parser.add_argument("--role", help="Filter starter parts and cable references by role")
+    parser.add_argument("--symbol", help="Filter the cheatsheet by exact symbol name")
+    parser.add_argument("--library", help="Filter the cheatsheet by library")
     parser.add_argument("--order-number", "--model", action="append", default=[])
     parser.add_argument("--brand")
     parser.add_argument("--category", help="Catalog category or macro profile category")
-    parser.add_argument("--list", action="store_true", help="Print a compact JSON list of matching identities")
-    parser.add_argument("--catalog", type=Path, default=DEFAULT_CATALOG)
+    # Keep the original --list abbreviations after introducing --library.
+    parser.add_argument("--list", "--li", "--l", action="store_true", help="Print a compact JSON list of matching identities")
+    parser.add_argument("--catalog", type=Path)
     parser.add_argument("--overrides", type=Path)
     parser.add_argument("--output", type=Path)
     args = parser.parse_args(argv)
+    if args.role is not None and not args.starter_bom:
+        parser.error("--role requires --starter-bom")
+    if (args.symbol is not None or args.library is not None) and not args.symbol_cheatsheet:
+        parser.error("--symbol and --library require --symbol-cheatsheet")
+    if (args.starter_bom or args.symbol_cheatsheet) and any((
+            args.order_number, args.brand, args.category, args.list, args.catalog, args.overrides)):
+        parser.error("Part lookup options apply only to the default catalog query")
     try:
         project = args.overrides or (Path(LOCAL_CATALOG) if Path(LOCAL_CATALOG).is_file() else None)
-        if args.output and any(args.output.resolve() == p.resolve() for p in (args.catalog, project) if p):
+        inputs = (args.catalog, project, DEFAULT_CATALOG, STARTER_BOM, SYMBOL_CHEATSHEET)
+        if args.output and any(args.output.resolve() == p.resolve() for p in inputs if p):
             raise ValueError("Output must be distinct from catalog inputs.")
-        rows = load_catalog(args.catalog, project)
-        orders = {value.strip().upper() for value in args.order_number}
-        category = args.category.strip().casefold() if args.category else ""
-        parts = [row for (brand, order), row in sorted(rows.items())
-                 if (not orders or order in orders)
-                 and (not args.brand or brand == brand_key(args.brand))
-                 and (not category or category in {
-                     row.get("category", "").casefold(),
-                     macro_category(row),
-                 })]
-        if args.list:
-            fields = ("orderNumber", "brand", "category", "name", "exact", "catalogScope")
-            parts = [{key: row[key] for key in fields if key in row} for row in parts]
-        result = json.dumps({"schemaVersion": 1, "parts": parts}, ensure_ascii=False, indent=2) + "\n"
+        if args.starter_bom:
+            data = starter_bom(args.role)
+        elif args.symbol_cheatsheet:
+            data = symbol_cheatsheet(args.symbol, args.library)
+        else:
+            data = query_parts(args, project)
+        result = json.dumps(data, ensure_ascii=False, indent=2) + "\n"
         if args.output:
             write_report(args.output, result)
         else:
             print(result, end="")
-    except (OSError, ValueError, TypeError) as exc:
+    except (OSError, ValueError, TypeError, KeyError) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 2
     return 0

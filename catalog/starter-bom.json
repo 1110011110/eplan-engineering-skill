@@ -1,0 +1,320 @@
+{
+  "schemaVersion": 1,
+  "notes": "同一 role 下各项是按条件选择的备选料号。catalogKey 由公版目录的 brand 与 orderNumber 用点连接。查询时从公版目录取得毫米尺寸、宏类别和已知针脚。线缆规格以原生 CABDL 记录，采购前另核具体料号。",
+  "items": [
+    {
+      "role": "main-breaker-3p",
+      "roleLabel": "总进线三极断路器",
+      "brand": "SE",
+      "catalogKey": "SE.C11B3TM100L",
+      "orderNumber": "C11B3TM100L",
+      "defaultStatus": "待核（公版初选）",
+      "selectionCondition": "三相总进线，三极受保护，负载计算指向 100 A 额定电流档。按设计电流、进线截面、预期短路电流和上下级选择性校核。",
+      "replaceNote": "full-release 前按批准的保护计算换入实采断路器和脱扣单元，更新整定值、进出线端子及柜内安装外形。"
+    },
+    {
+      "role": "branch-breaker-3p",
+      "roleLabel": "分路三极断路器",
+      "brand": "SE",
+      "catalogKey": "SE.A9F74310",
+      "orderNumber": "A9F74310",
+      "defaultStatus": "待核（公版初选）",
+      "selectionCondition": "三相支路经计算需要三极联动、C 曲线 10 A 保护，负载启动电流与分断能力已核对。",
+      "replaceNote": "full-release 前用实采订货号核对保护极数、额定电压、脱扣曲线、额定电流和分断能力，更新回路、部件和安装板。"
+    },
+    {
+      "role": "branch-breaker-3p",
+      "roleLabel": "分路三极断路器",
+      "brand": "SE",
+      "catalogKey": "SE.A9F74316",
+      "orderNumber": "A9F74316",
+      "defaultStatus": "待核（公版初选）",
+      "selectionCondition": "三相馈线经计算需要三极联动、C 曲线 16 A 保护，考虑启动电流、环境降额和分断能力。",
+      "replaceNote": "full-release 前用实采订货号核对保护极数、额定电压、脱扣曲线、额定电流和分断能力，更新回路、部件和安装板。"
+    },
+    {
+      "role": "branch-breaker-2p",
+      "roleLabel": "分路两极断路器",
+      "brand": "SE",
+      "catalogKey": "SE.A9F74206",
+      "orderNumber": "A9F74206",
+      "defaultStatus": "待核（公版初选）",
+      "selectionCondition": "交流支路需要两极联动，设计电流、导线载流量与 C 曲线 6 A 保护配合。",
+      "replaceNote": "full-release 前用实采订货号核对保护极数、额定电压、脱扣曲线、额定电流和分断能力，更新回路、部件和安装板。"
+    },
+    {
+      "role": "branch-breaker-2p",
+      "roleLabel": "分路两极断路器",
+      "brand": "SE",
+      "catalogKey": "SE.A9F74210",
+      "orderNumber": "A9F74210",
+      "defaultStatus": "待核（公版初选）",
+      "selectionCondition": "交流维护或辅助馈线需要两极联动，C 曲线 10 A 与回路、插座及导线额定值匹配。",
+      "replaceNote": "full-release 前用实采订货号核对保护极数、额定电压、脱扣曲线、额定电流和分断能力，更新回路、部件和安装板。"
+    },
+    {
+      "role": "branch-breaker-1p",
+      "roleLabel": "分路单极断路器",
+      "brand": "SE",
+      "catalogKey": "SE.A9F74106",
+      "orderNumber": "A9F74106",
+      "defaultStatus": "待核（公版初选）",
+      "selectionCondition": "允许单极保护的交流辅助支路，校核负载启动和导线载流量后适用 C 曲线 6 A。",
+      "replaceNote": "full-release 前用实采订货号核对保护极数、额定电压、脱扣曲线、额定电流和分断能力，更新回路、部件和安装板。"
+    },
+    {
+      "role": "branch-breaker-1p",
+      "roleLabel": "分路单极断路器",
+      "brand": "SE",
+      "catalogKey": "SE.A9F74110",
+      "orderNumber": "A9F74110",
+      "defaultStatus": "待核（公版初选）",
+      "selectionCondition": "允许单极保护的交流支路，校核支路导线的载流量、负载瞬态电流后选用 C 曲线 10 A。",
+      "replaceNote": "full-release 前用实采订货号核对保护极数、额定电压、脱扣曲线、额定电流和分断能力，更新回路、部件和安装板。"
+    },
+    {
+      "role": "power-supply-24v",
+      "roleLabel": "24 V DC 开关电源",
+      "brand": "MW",
+      "catalogKey": "MW.NDR-75-24",
+      "orderNumber": "NDR-75-24",
+      "defaultStatus": "待核（公版初选）",
+      "selectionCondition": "单个小型控制回路，控制器、传感器和继电器同时投入时，连续负载连同预留须落在 24 V DC 75 W 档经温度降额后的可用容量内。核对峰值持续时间。",
+      "replaceNote": "full-release 前用客户负载表及实采料号复核输入制式、温度降额、启动裕量和散热间距，更新 L、N、FG、+V、-V 及尺寸。"
+    },
+    {
+      "role": "power-supply-24v",
+      "roleLabel": "24 V DC 开关电源",
+      "brand": "MW",
+      "catalogKey": "MW.NDR-120-24",
+      "orderNumber": "NDR-120-24",
+      "defaultStatus": "待核（公版初选）",
+      "selectionCondition": "控制器、远程 I/O 和少量阀负载同时工作时，连续负载连同预留须落在 24 V DC 120 W 档经温度降额后的可用容量内。核对峰值持续时间。",
+      "replaceNote": "full-release 前用客户负载表及实采料号复核输入制式、温度降额、启动裕量和散热间距，更新 L、N、FG、+V、-V 及尺寸。"
+    },
+    {
+      "role": "power-supply-24v",
+      "roleLabel": "24 V DC 开关电源",
+      "brand": "MW",
+      "catalogKey": "MW.NDR-240-24",
+      "orderNumber": "NDR-240-24",
+      "defaultStatus": "待核（公版初选）",
+      "selectionCondition": "多组 I/O、阀和中间继电器同时工作时，连续负载连同预留须落在 24 V DC 240 W 档经温度降额后的可用容量内。核对峰值持续时间。",
+      "replaceNote": "full-release 前用客户负载表及实采料号复核输入制式、温度降额、启动裕量和散热间距，更新 L、N、FG、+V、-V 及尺寸。"
+    },
+    {
+      "role": "power-supply-24v",
+      "roleLabel": "24 V DC 开关电源",
+      "brand": "MW",
+      "catalogKey": "MW.NDR-480-24",
+      "orderNumber": "NDR-480-24",
+      "defaultStatus": "待核（公版初选）",
+      "selectionCondition": "多组 24 V 支路集中供电、计入启动峰值及同时系数后，连续负载连同预留须落在 24 V DC 480 W 档经温度降额后的可用容量内。核对峰值持续时间。",
+      "replaceNote": "full-release 前用客户负载表及实采料号复核输入制式、温度降额、启动裕量和散热间距，更新 L、N、FG、+V、-V 及尺寸。"
+    },
+    {
+      "role": "safety-relay",
+      "roleLabel": "双通道安全继电器",
+      "brand": "PILZ",
+      "catalogKey": "PILZ.787301",
+      "orderNumber": "787301",
+      "defaultStatus": "待核（公版初选）",
+      "selectionCondition": "双通道急停或防护回路的候选。先由项目安全设计确认所需安全功能、复位方式、通道检测和触点负载适用。",
+      "replaceNote": "full-release 前按批准的安全设计、实采 PNOZ 变体和对应手册核对双通道、复位及反馈的逐针接线，并记录安全验证。"
+    },
+    {
+      "role": "interface-relay",
+      "roleLabel": "中间接口继电器",
+      "brand": "SE",
+      "catalogKey": "SE.RXG12BD",
+      "orderNumber": "RXG12BD",
+      "defaultStatus": "待核（公版初选）",
+      "selectionCondition": "采用 24 V DC 线圈作输出接口隔离。按实际受控负载及浪涌校核触点。目录尺寸仅覆盖继电器本体。",
+      "replaceNote": "full-release 前换入实采继电器、配套底座和抑制附件，按底座核对针号与总安装尺寸。"
+    },
+    {
+      "role": "service-socket",
+      "roleLabel": "导轨维护插座",
+      "brand": "SE",
+      "catalogKey": "SE.EA9XN5210",
+      "orderNumber": "EA9XN5210",
+      "defaultStatus": "待核（公版初选）",
+      "selectionCondition": "柜内 DIN 导轨维护支路，插头制式、电压及工具负载与插座额定值匹配，支路保护单独核定。",
+      "replaceNote": "full-release 前核实实采插座、接地和项目所需的剩余电流保护，复核安装宽度及面板可达性。"
+    },
+    {
+      "role": "distribution-block-4p",
+      "roleLabel": "四极配电块",
+      "brand": "SE",
+      "catalogKey": "SE.LGY410028",
+      "orderNumber": "LGY410028",
+      "defaultStatus": "待核（公版初选）",
+      "selectionCondition": "四极配电汇流，100 A 档且每极七个接线位置满足分支数量，逐极核定总电流、进出线截面和短路耐受。",
+      "replaceNote": "full-release 前换入实采配电块，按实物端位逐极复核相序、N 分配、支路截面及安装间距。"
+    },
+    {
+      "role": "protective-earth-bar",
+      "roleLabel": "保护接地排",
+      "brand": "SE",
+      "catalogKey": "SE.LVS04202",
+      "orderNumber": "LVS04202",
+      "defaultStatus": "待核（公版初选）",
+      "selectionCondition": "柜内 PE 集中连接。200 mm 铜排、20 个分接位和 16–35 mm² 进线端须满足设计。目录给出裸铜排尺寸，另计端子和弯线空间。",
+      "replaceNote": "full-release 前换入实采接地排和安装附件，按保护导体及故障电流核对接线容量、柜体等电位连接与净空。"
+    },
+    {
+      "role": "plc-cpu",
+      "roleLabel": "PLC 主站",
+      "brand": "SIE",
+      "catalogKey": "SIE.6ES7515-2AM02-0AB0",
+      "orderNumber": "6ES7515-2AM02-0AB0",
+      "defaultStatus": "待核（公版初选）",
+      "selectionCondition": "采用 S7-1500 与 PROFINET 远程 I/O 时，按程序规模、周期和网络负载核对 CPU 1515-2 PN。",
+      "replaceNote": "full-release 前确认实采 CPU 硬件、固件、存储卡及电源，更新各接口编号、网络拓扑和柜内位置。"
+    },
+    {
+      "role": "plc-cpu",
+      "roleLabel": "PLC 主站",
+      "brand": "SIE",
+      "catalogKey": "SIE.6ES7288-1ST40-0AA1",
+      "orderNumber": "6ES7288-1ST40-0AA1",
+      "defaultStatus": "待核（公版初选）",
+      "selectionCondition": "采用 S7-200 SMART 且需要 DC/DC/DC 晶体管主机和本地扩展时，核对点数、公共端组、输出负载及扩展能力。",
+      "replaceNote": "full-release 前用实采 CPU 和扩展模块料号复核平台、供电组、实际端子与安装宽度。"
+    },
+    {
+      "role": "remote-io-coupler",
+      "roleLabel": "远程 I/O 耦合器",
+      "brand": "SIE",
+      "catalogKey": "SIE.6ES7155-6AA01-0BN0",
+      "orderNumber": "6ES7155-6AA01-0BN0",
+      "defaultStatus": "待核（公版初选）",
+      "selectionCondition": "采用 ET 200SP PROFINET 远程站时核定模块数量、供电分组及网络接口。此料号为含 IM、服务器模块和双 RJ45 适配器的套装。",
+      "replaceNote": "full-release 前按实采套装明细核对总线适配器、端口顺序和外形，已随套装供应的部件只计一次。"
+    },
+    {
+      "role": "digital-input-module",
+      "roleLabel": "数字量输入模块",
+      "brand": "SIE",
+      "catalogKey": "SIE.6ES7131-6BH01-0BA0",
+      "orderNumber": "6ES7131-6BH01-0BA0",
+      "defaultStatus": "待核（公版初选）",
+      "selectionCondition": "ET 200SP 远程站需要 16 路 24 V DC 数字输入时，核对传感器接口、供电和 BaseUnit 型式。",
+      "replaceNote": "full-release 前换入实采模块及 BaseUnit，按该组合的接线表复核通道号、公共端和占用宽度。"
+    },
+    {
+      "role": "digital-io-module",
+      "roleLabel": "数字量输入输出混合模块",
+      "brand": "SIE",
+      "catalogKey": "SIE.6ES7288-2DT16-0AA0",
+      "orderNumber": "6ES7288-2DT16-0AA0",
+      "defaultStatus": "待核（公版初选）",
+      "selectionCondition": "S7-200 SMART 本地扩展需要 8 路 DI 和 8 路 DQ 时选用 EM DT16。源侧与负载侧分别核对供电及公共端。ET 200SP 站的 DQ 另按该平台选型。",
+      "replaceNote": "full-release 前按实采 SMART 模块、各通道电压电流与同时负载复核端子图。分别保留 DI 和 DQ 的公共端分组。"
+    },
+    {
+      "role": "ethernet-switch",
+      "roleLabel": "工业以太网交换机",
+      "brand": "SIE",
+      "catalogKey": "SIE.6GK5008-0BA10-1AB2",
+      "orderNumber": "6GK5008-0BA10-1AB2",
+      "defaultStatus": "待核（公版初选）",
+      "selectionCondition": "采用非管理型工业铜缆以太网，终端、上联及预留合计至多 8 个 RJ45 口。核对供电及链路带宽。",
+      "replaceNote": "full-release 前按实采交换机和安装形式更新端口分配、宏变体、电源连接及跳线长度。"
+    },
+    {
+      "role": "protocol-gateway",
+      "roleLabel": "工业协议网关",
+      "brand": "MOXA",
+      "catalogKey": "MOXA.MB3170",
+      "orderNumber": "MB3170",
+      "defaultStatus": "待核（公版初选）",
+      "selectionCondition": "现场 Modbus 串行设备需接入 Modbus TCP 网络时，核对主从关系、串口制式、速率和设备数量。",
+      "replaceNote": "full-release 前换入实采网关并核对端口模式、两端信号名、终端匹配、IP 与安装附件。"
+    },
+    {
+      "role": "hmi",
+      "roleLabel": "人机界面",
+      "brand": "SIE",
+      "catalogKey": "SIE.6AV2128-3KB06-0AX0",
+      "orderNumber": "6AV2128-3KB06-0AX0",
+      "defaultStatus": "待核（公版初选）",
+      "selectionCondition": "采用 WinCC Unified 门装操作屏，显示区域、通信和柜门空间满足 MTP1000 需求。初排可参考 264 × 189 mm 开孔。",
+      "replaceNote": "full-release 前按实采料号和原厂开孔图核对门板厚度、压紧件、开孔及插头净深，再放行机械加工。"
+    },
+    {
+      "role": "vfd",
+      "roleLabel": "变频器",
+      "brand": "SE",
+      "catalogKey": "SE.ATV320U07N4C",
+      "orderNumber": "ATV320U07N4C",
+      "defaultStatus": "待核（公版初选）",
+      "selectionCondition": "三相电机变频控制，0.75 kW 档且供电、输出电流、转矩和过载周期与该驱动匹配，另核制动需求。",
+      "replaceNote": "full-release 前用实采驱动和电机铭牌核定保护、EMC 接地及散热，安装 EMC 板时按 188 mm 高度复核。"
+    },
+    {
+      "role": "servo-drive",
+      "roleLabel": "伺服驱动器",
+      "brand": "SIE",
+      "catalogKey": "SIE.6SL3210-5FE10-4UF0",
+      "orderNumber": "6SL3210-5FE10-4UF0",
+      "defaultStatus": "待核（公版初选）",
+      "selectionCondition": "400 V、0.4 kW 档的 PROFINET 伺服轴。确认电机系列、峰值转矩、惯量和反馈接口满足设计。",
+      "replaceNote": "full-release 前按实际轴选型清单替换驱动、电机及成品电缆，回查编码器、制动和安全回路针表。"
+    },
+    {
+      "role": "feed-through-terminal",
+      "roleLabel": "直通端子",
+      "brand": "PXC",
+      "catalogKey": "PXC.3031212",
+      "orderNumber": "3031212",
+      "defaultStatus": "待核（公版初选）",
+      "selectionCondition": "柜内外散线需要 ST 2,5 直通端子时，核对导体类型、截面、支路电流和端接方式。",
+      "replaceNote": "full-release 前按实采端子、端板和桥件复核端子排总长、允许接线及导轨影响的安装深度。"
+    },
+    {
+      "role": "pe-terminal",
+      "roleLabel": "保护接地端子",
+      "brand": "PXC",
+      "catalogKey": "PXC.3031238",
+      "orderNumber": "3031238",
+      "defaultStatus": "待核（公版初选）",
+      "selectionCondition": "保护导体经 ST 2,5-PE 接入导轨时，核对导轨接地方案、截面和保护通路要求。",
+      "replaceNote": "full-release 前按实采 PE 端子、导轨与柜体接地结构复核保护连续性、位置号及安装尺寸。"
+    }
+  ],
+  "cableReferences": [
+    {
+      "role": "cable-power-flexible",
+      "specification": "TRVV 5×6 mm²",
+      "source": "rules/default-drawing-rules.json#/cableDefaults/dragChainPowerCandidate",
+      "defaultStatus": "待核（公版初选）",
+      "selectionCondition": "动力五芯需求且载流、压降、敷设降额计算指向 6 mm²。运动段另外核对拖链适用性、弯曲半径及寿命。",
+      "replaceNote": "full-release 前按实际电缆厂家、护套与运动等级换入采购料号，复测路径长度、端接和备用芯。"
+    },
+    {
+      "role": "cable-power-fixed",
+      "specification": "RVV 5×2.5 mm²",
+      "source": "rules/default-drawing-rules.json#/cableDefaults/fixedPowerCandidate",
+      "defaultStatus": "待核（公版初选）",
+      "selectionCondition": "固定敷设且五芯动力馈线经载流量、压降与保护配合计算可用 2.5 mm²。单相应用按实际使用芯数记录备用。",
+      "replaceNote": "full-release 前按实采电缆的芯色、截面、环境额定和长度填写电缆清册，核对两端端子。"
+    },
+    {
+      "role": "cable-control-shielded",
+      "specification": "RVVP 3×0.5 mm²",
+      "source": "rules/default-drawing-rules.json#/cableDefaults/shieldedControlCandidate",
+      "defaultStatus": "待核（公版初选）",
+      "selectionCondition": "传感器、阀或模拟量延长线需要三芯屏蔽，截面和回路压降允许 0.5 mm²。需要双绞时单独核对采购结构。",
+      "replaceNote": "full-release 前依据实采屏蔽与绞合结构确认 EMC 终接，换入电缆料号、长度与芯号。"
+    },
+    {
+      "role": "cable-network-shielded",
+      "specification": "双屏蔽超柔 CAT6",
+      "source": "rules/default-drawing-rules.json#/cableDefaults/flexibleNetwork/cableType",
+      "defaultStatus": "待核（公版初选）",
+      "selectionCondition": "工业以太网连接需要柔性双屏蔽线，按链路长度、带宽、弯曲条件，以及插头可接线规、单芯外径和护套外径核对。",
+      "replaceNote": "full-release 前按实采线材及匹配的屏蔽插头确定完整料号，记录端口标签、实测路径和链路验收。"
+    }
+  ]
+}
