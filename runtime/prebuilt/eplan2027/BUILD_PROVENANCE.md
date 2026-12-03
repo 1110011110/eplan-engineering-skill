@@ -1,5 +1,13 @@
 # EPLAN 2027 prebuilt runtime
 
+## v2.1.3 build
+
+Two clean builds against EPLAN 2027.0.3.27481 produced the same SHA256 for each of the nine distributed files. The two files updated since v2.1.2 are `EplanApiLauncher.exe` and `EplanApiRuntime.dll`. The runtime includes the native drawing-detail, interruption-route and network-schedule generators. The API kit also compiled against EPLAN 2025.0.3.23821 with the Framework C# 5 compiler. Two additional clean Roslyn builds against the 2025 references produced byte-identical launcher, runtime and launcher configuration files. [Distributed hashes](checksums.sha256)
+
+## Build inputs and earlier verification
+
+The v2.1.3 API kit accepts an explicit editor when creating a seed. It writes the native project last-modifier property and verifies the supplied editor after closing and reopening the copy. This preserves the intended author in the reference PDF when the release workflow copies a complete project.
+
 The SHA256 manifest covers the repository-built artifacts in this directory. The API launcher, CLI, merge launcher and workers are x64 .NET Framework assemblies. The Data Portal add-in is an x64 .NET 8 Windows assembly. The launcher configuration files come from the matching source directories.
 
 The release build uses the EPLAN Platform 2027.0.3 API references and .NET SDK 10.0.400 Roslyn. Its Framework builds run without debug symbols and use deterministic compilation and path mapping. The add-in uses the SDK's deterministic build with debug symbols disabled. EPLAN and other vendor reference assemblies are resolved from the locally installed product. The manifest lists the only files this package distributes.

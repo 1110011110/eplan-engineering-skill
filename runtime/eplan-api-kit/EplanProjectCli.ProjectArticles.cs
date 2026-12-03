@@ -148,37 +148,56 @@ namespace EplanEngineering.Runtime
                 .GroupBy(pair => ArticleIdentity(pair.Item1, pair.Item2), ArticleIdentityComparer);
             var existing = ProjectArticleIndex(project);
             var result = new ProjectArticleSync();
-            foreach (var group in used)
+            var projectOptions = specification == null ? null : MarkerValue(specification, "project") as IDictionary<string, object>;
+            bool usePlannedMacros = projectOptions != null && Object.Equals(MarkerValue(projectOptions, "usePlannedPanelMacros"), true);
+            var planned = used.Select(group =>
             {
-                string number = group.First().Item1;
-                string variant = group.First().Item2;
-                var rows = hints[group.Key].ToArray();
-                var verified = MatchCatalogArticle(catalog, number, variant);
-                var candidates = PlanArticleMetadata(number, variant, rows, verified, macroDirectory);
+                string number = group.First().Item1, variant = group.First().Item2;
+                var candidates = PlanArticleMetadata(number, variant, hints[group.Key].ToArray(),
+                    MatchCatalogArticle(catalog, number, variant), macroDirectory);
+                return new { group.Key, number, variant, candidates, created = !existing.ContainsKey(group.Key) };
+            }).ToArray();
+
+            // Loading one master can add sibling variants. Create all requested project-local handles first.
+            // EPLAN 2027 can expose deleted internal handles through Project.Articles until the import transaction commits.
+            foreach (var item in planned.Where(p => p.created && p.candidates.HasValues))
+            {
+                var article = new Article();
+                article.Create(project, item.number, item.variant);
+                existing.Add(item.Key, article);
+            }
+            var loadedMasters = new HashSet<string>(ArticleIdentityComparer);
+            foreach (var item in planned.Where(p => p.created && p.candidates.HasValues))
+                if (!(usePlannedMacros && item.candidates.groupSymbolMacro != null) &&
+                    !loadedMasters.Contains(item.number) && existing[item.Key].LoadFromMasterdata())
+                    loadedMasters.Add(item.number);
+
+            foreach (var item in planned)
+            {
                 Article article;
-                bool created = !existing.TryGetValue(group.Key, out article);
-                if (created && !candidates.HasValues)
+                if (!existing.TryGetValue(item.Key, out article))
                 {
-                    result.unresolved.Add(number + " / " + variant);
+                    result.unresolved.Add(item.number + " / " + item.variant);
                     continue;
                 }
-                if (created)
-                {
-                    article = new Article();
-                    article.Create(project, number, variant);
-                    // Prefer the full local record when available. Loading can also add other variants.
-                    if (article.LoadFromMasterdata()) existing = ProjectArticleIndex(project);
-                    existing[group.Key] = article;
-                }
                 var original = ReadArticleMetadata(article);
-                var delta = MissingArticleMetadata(original, candidates);
+                var delta = MissingArticleMetadata(original, item.candidates);
+                if (usePlannedMacros && item.candidates.groupSymbolMacro != null)
+                {
+                    if (Math.Abs(original.width - item.candidates.width) > .001) delta.width = item.candidates.width;
+                    if (Math.Abs(original.height - item.candidates.height) > .001) delta.height = item.candidates.height;
+                    if (Math.Abs(original.depth - item.candidates.depth) > .001) delta.depth = item.candidates.depth;
+                }
+                if (usePlannedMacros && item.candidates.groupSymbolMacro != null &&
+                    !ArticleIdentityComparer.Equals(original.groupSymbolMacro, item.candidates.groupSymbolMacro))
+                    delta.groupSymbolMacro = item.candidates.groupSymbolMacro;
                 WriteArticleMetadata(article, delta);
-                if (created || delta.HasValues)
-                    result.changes.Add(new ArticleChange { partNumber = number, variant = variant,
-                        created = created, values = created ? ReadArticleMetadata(article) : delta });
+                if (item.created || delta.HasValues)
+                    result.changes.Add(new ArticleChange { partNumber = item.number, variant = item.variant,
+                        created = item.created, values = item.created ? ReadArticleMetadata(article) : delta });
                 if ((String.IsNullOrWhiteSpace(original.typeNumber) && delta.typeNumber == null) ||
                     (String.IsNullOrWhiteSpace(original.orderNumber) && delta.orderNumber == null))
-                    result.unresolved.Add(number + " / " + variant);
+                    result.unresolved.Add(item.number + " / " + item.variant);
             }
 
             foreach (var row in devices)

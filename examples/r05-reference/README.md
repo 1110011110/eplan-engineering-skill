@@ -1,71 +1,56 @@
-# R05 脱敏参考包
+# LINE01 工业 R05 参考工程
 
-LINE01 是虚构的模组压装工作站。规格使用公开原厂型号和文档示例 IP，页号、设备位号、拓扑与机械几何均为示范数据。
+LINE01 示范模组压装工作站是虚构工程。柜内使用 `=LINE01+c01`，现场设备分布在示例位置，地址统一取自文档网段 `192.0.2.0/24`。九张 PNG 取自同一份 EPLAN 原生工程 PDF。图框标题栏、器件标识、跨页箭头和安装板清单均由 EPLAN 输出。
 
-- [17 页工程规格](../../templates/project-spec.r05-reference.json)
-- [8 张源页与 16 个功能块的迁移清单](../../templates/source-manifest.example.json)
-- [复杂阀岛 C# 构建器](../r05-builder-example.cs) · [两张 DXF 的生成脚本](generate_reference_assets.py)
-- [离线器件目录](../../catalog/verified-parts.json)
+[17 页工程规格](../../templates/project-spec.r05-reference.json) · [8 张源页的 16 个功能块](../../templates/source-manifest.example.json) · [公开选型目录](../../catalog/verified-parts.json) · [复杂阀岛构建器](../r05-builder-example.cs)
 
-## 页型与版面
+## 按接线顺序读图
 
-| 页号 | 版面验收要点 |
+| 页 | 高清图与核查对象 |
 | --- | --- |
-| /1、/2 | 机械外形、设备锚点、动力和控制走线分别占区。设备卡片旁保留辨识和跨页定位空间。 |
-| /10、/11、/12、/30 | 总进线五线并排。/11 的配电块和保护接地排为各支路提供独立接线位置。远程箱馈电按箱分组，辅助 220 V 的 L、N、PE 各占固定列。 |
-| /20 | 0 V 左梳、+24 V 右梳，两梳互不相交。六个业务支路加一对备用端子。活跃支路的配对端子同高排列，负载名称沿阅读方向。两级干线与三级转接号使用同一组号和支路号。 |
-| /50、/60 | 动力和编码器各成束，抱闸并入动力束。两个 STO 通道留出独立走线空间。变频页按进线保护、变频器、三相电机纵向阅读。 |
-| /100、/105 | /100 的 `ipTable` 保存完整 IP 对照，原生网络卡片显示用于该页的地址；表格数据本身由规格读取。/105 使用精确 XB008 窗宏，四条星形连接从实测的 P1–P4 端口引出。 |
-| /150、/200 | 模块居中，DI 在下、DO 在上。现场端子与模块端点以列对齐。阀岛四列走向一致，每路以同名主、副 `CABDL` 管理两芯。 |
-| /600、/700 | 急停输入按通道分列，供电和安全输出各占一区。HMI 供电位号与门上安装件交叉定位。 |
-| /800、/805 | 安装板按进线、驱动、控制、接口分层，分区名称在板外沿导轨中心右对齐。线槽隔离层间，模块右侧留连续 I/O 扩展区。安装件用原生项号与四列清单对应。清单使用行号、器件位号、订货号、功能说明四列，门板标明实际开孔。 |
+| /2 | [设备走线总览](page-002.png)　上排从进线到控制器和交换机，下排定位维护、执行与远程节点。依据走线路径和卡片页号翻到实接回路。/1 提供同一虚构工站的机械布局。 |
+| /10 | [三相总进线](page-010.png)　五线接口之后三相通过总断路器，N 与 PE 保持独立。/11 的四极分配块和接地排为 /12、/20、/30、/50 等页提供接线位置。 |
+| /20 | [控制电源与 24 V 双梳](page-020.png)　交流 L、N 经两极保护，PE 直达电源。左侧 0 V、右侧受保护的 +24 V 分别送六个有效支路，另留一对备用端子。竖排去向与蓝线 1.5 mm² 可对照原生导线数据。 |
+| /50 | [伺服动力、抱闸和编码器](page-050.png)　单相驱动和抱闸电源各自有进线保护，抱闸回路使用实际 IEC 触点。动力与抱闸、编码器分别成束；STO01 与 STO02 可回到 /600。/60 为输送变频器与三相电机。 |
+| /105 | [八口工业网络](page-105.png)　SCALANCE XB008 居中，每侧四个节点。逐路对照物理 RJ45 端口、对端型号与地址、详页及原生八芯 3 m 成品电缆。/100 提供地址表、PLC 供电和独立设备接口。 |
+| /150 | [集中 PLC I/O](page-150.png)　S7-200 SMART 与配套 EM DT16。查模块电源和公共端，再从 DI/DO 编号追到柜端子、按钮或具备供电、回线及信号线的三线传感器。 |
+| /200 | [四路电磁阀与双芯电缆](page-200.png)　每路都有继电器线圈、常开触点、两个柜内出线端子和现场阀线圈。主、副电缆定义标出两芯；负端回到 0 V 母线。 |
+| /600 | [双通道急停与两路 STO](page-600.png)　分别核对双常闭急停、原厂安全继电器输入与复位条件、13–14 和 33–34 安全输出。23–24 是第三组安全常开触点，在本例仅用于 PLC 状态反馈。 |
+| /800 | [安装板及原生四列清单](page-800.png)　逐项核对柜内保护器件、驱动、电源、计算与通讯模块、继电器、端子和接地排。项号标在外形旁，层间使用 40×60 线槽，控制层右侧保留 I/O 扩展区。/805 给出 HMI 与三个操作件开孔。 |
 
-每页先确定可用图框和原生栅格，再安排主阅读区、器件属性区和跨页引用区。普通线号沿线侧约 0.5 mm，网线标签约 2.1 mm，并在 PDF 中核对重叠、边界、字号和留白。对照[默认制图标准](../../references/01-drawing-standards.md)。
+## 从空白基础工程复现
 
-## 离线准备
-
-将规格复制到隔离案例目录。生成器按规格文件目录解析 DXF 和本机宏。将 `reference-assets` 放在规格旁边，并从案例目录运行原生命令。
-
-```powershell
-python path/to/skill/examples/r05-reference/generate_reference_assets.py reference-assets
-EplanApiLauncher.exe run-builder path/to/skill/examples/r05-builder-example.cs working.elk builder-report.json
-```
-
-第一个命令生成 /1 机械布局和 /805 柜门开孔的 ASCII DXF。第二个命令在独立授权副本内生成 /205 三阀服务回路，可在独立回读中核对每根电缆的两根芯线。每根电缆由一对实体接线端子与阀岛的两个原生端点闭合。
+在已安装 EPLAN 2027 的授权工作站，从技能根运行下列 PowerShell 命令。将 `$case` 指向新的隔离目录。安装目录的 `runtime/local-bin/EplanApiLauncher.exe` 也可作为入口。程序将生成项目专用部件记录、详细外形、工程图框与嵌入式表单。
 
 ```powershell
-python scripts/query_catalog.py --list --category breaker --brand Schneider
-python scripts/query_catalog.py --order-number NDR-240-24 --brand "Mean Well"
+$case = Join-Path $env:TEMP ("LINE01-" + [guid]::NewGuid().ToString('N'))
+$exe = (Resolve-Path 'runtime/prebuilt/eplan2027/EplanApiLauncher.exe').Path
+& $exe create-seed auto "$case/project" --from-eplan-base --empty-pages --project-name LINE01 --frame templates/frames/STANDARD_IEC_A4_LANDSCAPE.fn1 --apply-frame --forms templates/forms/STANDARD_PANEL_4COL.f18
+$project = "$case/project/LINE01.elk"
+python -B examples/r05-reference/prepare_reference.py $case --seed $project --launcher $exe
+$plan = "$case/project-spec.r05-reference.json"
+& $exe generate-pages $project $plan "$case/generation.json" --catalog catalog/verified-parts.json --macro-dir "$case/reference-assets"
+& $exe verify-all $project "$case/verify" --plan $plan --delivery-mode design-review --expected-frame STANDARD_IEC_A4_LANDSCAPE
+python -B scripts/check_source_coverage.py --source-manifest templates/source-manifest.example.json --inspect "$case/verify/inspect.json"
+python -B examples/r05-reference/export_reference_previews.py "$case/verify" $plan "$case/previews" --dpi 180 --public-pdf "$case/LINE01-public.pdf"
 ```
 
-## Wave 2 EPLAN 2027 实机复核
+准备脚本生成两份原创 DXF、各柜内部件的 RT=6 外形和 XB008 的 RT=1 窗宏。端子排按单端子节距及实际位数生成多个组合变体；交换机每个绘制端口均与原生回读锚点核对。导图脚本根据原生 PDF 书签定位页号，并用已保存的 PANP 边界、尺寸和项号逐项核对安装板。高清导图需要 PyMuPDF 和 Pillow。[原生 QA 与发布门禁](../../references/04-native-workflow-and-qa.md)
 
-无企业母版的电脑可直接导入[随附 IEC A4 横向图框](../../templates/frames/STANDARD_IEC_A4_LANDSCAPE.fn1)。图框沿用 R04 图面，保留全部矢量线、0–9 / A–F 坐标格、字体和动态标题栏。420 × 297 是 EPLAN 逻辑坐标，PDF 按 A4 横向打印。
+对外分享整本示例时使用 `LINE01-public.pdf`。EPLAN 会把本机工程目录写入原始 PDF 的 Info 和 XMP 两处 `ProjectId`。导图命令检查公开作者，并为分享副本改写这两处路径。原厂导出文件保留在 `verify` 目录，供本机复验。
 
-```powershell
-EplanApiLauncher.exe create-seed approved-master.elk working --frame templates/frames/STANDARD_IEC_A4_LANDSCAPE.fn1 --apply-frame --forms F18_005_CN4.f18
-```
+## 本版实机验收
 
-将规格和 `reference-assets` 放在同一层。/105 使用 XB008 RT=1 F 变体和实测端口，回读四条网络连接和至 /11 接地排的黄绿 PE 导线。/800 按原厂外形尺寸准备 RT=6 宏，按组合条宽选择端子排变体，再回读原生放置和四列清单。用于装配时仍须根据实际部件复核伺服接插件净空与端子组件。[尺寸来源](#尺寸来源)
+EPLAN 2027.0.3.27481 从零页种子生成全部 17 页，关闭重开后读回 166 条原理图连接、15 根原生主电缆。/105 八张卡片均能在 PDF 中跳到所标详页，八根网线都接到预期的实物端口。/800 的 30 个详细安装件全部位于板内，与原生四列清单逐项相符，/805 的 HMI 与其清单相符。标杆关闭了旧版蓝框接口豁免。
 
-EPLAN 2027.0.3.27481 独立重开回读了 17 页、40 个带部件号的主器件和 130 条原生连接。原厂检查 Error 为 0，源图功能块覆盖 16/16，/800 有 27 个 PANP、27 项原生清单条目，柜内原理图设备覆盖 24/24。原生审计、PDF 视觉检查和 design-review 发布门禁均返回 0。/105 的图面下端净空为 49.485 mm。
+原厂检查记录 0 Error、59 Warning、31 Hint。源图功能覆盖 16/16，整本 PDF 视觉检查通过。九张 180 DPI PNG 经逐页目检，与设计审查发布包内的 PDF 重新渲染结果逐字节一致。
 
-规格使用 `project.titleBlock` 提供示例项目描述和示例编辑者，共享样图时可以保留原生动态标题栏。新生成时，逐页生成命令对未同时回读的跨页中断点及桥接端子仍返回 2。完整工程关闭重开后执行 `verify-all`，用已保存的原生连接、图面和覆盖率核验结果。[原生验收流程](../../references/04-native-workflow-and-qa.md)
+## 原厂选型与复核
 
-v2.1.2 重新核验了同一份 17 页工程。12 根原生主电缆、130 条连接和 27 个安装件均已读回。柜内覆盖率的新分母包含三组端子排，结果为 27/27。`/800` 的 27 个安装件逐个读回了已保存的详细二维图形，原外部宏不在本轮回读范围。原厂检查为 0 Error、68 Warning、42 Hint。
+库存型号、尺寸见[验证目录](../../catalog/verified-parts.json)。二维轮廓按公开尺寸和功能特征独立绘制。实际装配需复核接插件与散热空间。编码器线束订货号须与所选电机配套。
 
-### 脱敏预览
-
-下列 144 DPI 预览来自 EPLAN 2027 实机导出的 PDF。每张图保留真实原生图框。
-
-| 页号 | 图面 |
-| --- | --- |
-| /10 | [总进线](page-010.png) |
-| /20 | [24 V 双梳状配电](page-020.png) |
-| /50 | [伺服双束线与 STO](page-050.png) |
-| /105 | [XB008 四端口星形网络](page-105.png) |
-| /150 | [集中 PLC I/O](page-150.png) |
-| /800 | [27 个安装件与四列清单](page-800.png) |
+- /50 的 SV660FS5R5I-FS 采用单相输入与 2P C16 保护。垂直轴投运前需核算短路保护和抱闸保持能力，依实物设计报警切断接触器、线圈浪涌抑制并试验。[汇川选型手册 A02，第 4 章](https://portal-file.inovance.com/owfile/ProdDoc/SC/PS00004276_PDF_EN/A02/SV660F%E7%B3%BB%E5%88%97%E4%BC%BA%E6%9C%8D%E9%80%89%E5%9E%8B%E6%89%8B%E5%86%8C-EN-A02.PDF#page=84) · [汇川硬件手册 B01，第 5 章](https://portal-file.inovance.com/owfile/ProdDoc/SC/PS00004388_PDF_CN/B01/SV660F%E7%B3%BB%E5%88%97%E4%BC%BA%E6%9C%8D%E7%A1%AC%E4%BB%B6%E6%89%8B%E5%86%8C-CN-B01.PDF)
+- /600 的 S12–S34 用于手动复位，S11–S52 按原厂输入配置接桥。CN6:2 引出的 24VSTO 为两组干接点供电。STO01、STO02 各自返回同一驱动器的独立输入。整机需验证复位互锁和停止时间。[Pilz PNOZ X2.8P 操作手册，第 13–14 页](https://www.pilz.com/download/open/PNOZ_X2_8P_Operat_Manual_1004082-EN-17.pdf#page=13)
 
 ### 尺寸来源
 

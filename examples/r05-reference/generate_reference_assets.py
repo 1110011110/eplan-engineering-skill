@@ -43,11 +43,24 @@ def main():
         *rectangle(2300, 230, 2550, 500),
         *rectangle(2300, 1210, 2550, 1460),
         circle(1080, 860, 210),
+        circle(1080, 860, 145),
+        circle(1080, 860, 45),
     ]
+    # Conveyor rollers, press-frame columns, fixing holes and the field junction enclosure.
+    for x in range(190, 2590, 95):
+        layout.extend(rectangle(x, 730, x + 15, 990))
+    for x in (610, 1420):
+        layout.extend(rectangle(x, 300, x + 100, 1420))
+        for y in (360, 1360):
+            layout.append(circle(x + 50, y, 20))
+    for x in (2340, 2510):
+        for y in (270, 460, 1250, 1420):
+            layout.append(circle(x, y, 9))
     door = [
         *rectangle(160, 311.5, 424, 500.5),
         circle(238, 205, 11.25),
         circle(348, 205, 11.25),
+        circle(455, 205, 11.25),
     ]
     write_dxf(output / "mechanical-layout.dxf", layout)
     write_dxf(output / "door-cutouts.dxf", door)

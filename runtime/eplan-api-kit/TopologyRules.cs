@@ -27,6 +27,26 @@ namespace EplanEngineering.Runtime
 
         internal static bool MalformedTag(string tag) { return tag != null && tag.Contains("+-"); }
 
+        // The keys are native object identifiers plus pin indexes, never display tags.
+        internal static bool ConnectedInterruptionGroup(HashSet<string>[] terminals, ILookup<string, string> wires)
+        {
+            if (terminals.Length < 2 || terminals.Any(pins => pins.Count == 0)) return false;
+            var owners = terminals.SelectMany((pins, index) => pins.Select(pin => new { pin, index }))
+                .ToLookup(pair => pair.pin, pair => pair.index, StringComparer.Ordinal);
+            var visited = new HashSet<int> { 0 };
+            var pending = new Queue<int>();
+            pending.Enqueue(0);
+            while (pending.Count != 0)
+            {
+                var pins = terminals[pending.Dequeue()];
+                foreach (string pin in pins)
+                    foreach (string peer in wires[pin])
+                        foreach (int next in owners[peer])
+                            if (visited.Add(next)) pending.Enqueue(next);
+            }
+            return visited.Count == terminals.Length;
+        }
+
         internal static bool IsSafetyPage(int number, string title, bool planned)
         {
             return planned || (number >= 600 && number <= 699) || Regex.IsMatch(title ?? "",

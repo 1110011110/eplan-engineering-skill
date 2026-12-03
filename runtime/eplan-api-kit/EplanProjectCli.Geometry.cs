@@ -154,7 +154,7 @@ namespace EplanEngineering.Runtime
             public int Variant;
             public string Label;
             public MacroPort[] Ports;
-            public string Style, Category;
+            public string Style, Category, PowerConnectorLabel, EarthTerminalLabel;
             public int Poles, PortCount;
             public bool Schematic, IncludeX80;
             public PortAnchor[] SwitchPortAnchors = new PortAnchor[0];
@@ -201,6 +201,14 @@ namespace EplanEngineering.Runtime
                         Type = "CIRCLE", Points = new[] { new PointD(w * (.14 + .08 * i), h * .79) },
                         Radius = Math.Min(1, Math.Min(w * .023, h * .027)), LineWidth = .18, ColorId = 7
                     });
+                if (Category == "switch")
+                {
+                    AddMacroLabel(entities, "L   LINK   ACT", .08 * w, .766 * h, .48 * w, .06 * h);
+                    // Separate recessed jack banks and individual spring contacts from the outer enclosure.
+                    AddMacroOutline(entities, .24 * w, .27 * h, .52 * w, .45 * h);
+                    for (int vent = 0; vent < 7; vent++)
+                        AddMacroOutline(entities, .35 * w, (.37 + .035 * vent) * h, .30 * w, .009 * h);
+                }
 
                 int rows = (PortCount + 1) / 2;
                 double pitch = h * (IncludeX80 ? .49 : .63) / rows;
@@ -212,19 +220,31 @@ namespace EplanEngineering.Runtime
                     AddMacroOutline(entities, x, y, socketWidth, socketHeight);
                     AddMacroOutline(entities, x + socketWidth * .28, y + socketHeight * .68,
                         socketWidth * .44, socketHeight * .32);
-                    AddMacroLabel(entities, anchor.port, x, y + socketHeight * .68, socketWidth, socketHeight * .68);
+                    if (Category == "switch")
+                    {
+                        for (int contact = 0; contact < 8; contact++)
+                        {
+                            double cx = x + (.16 + .095 * contact) * socketWidth;
+                            entities.Add(new EplanApiToolkit.DxfEntity { Type = "LINE",
+                                Points = new[] { new PointD(cx, y + .15 * socketHeight), new PointD(cx, y + .35 * socketHeight) },
+                                LineWidth = .18, ColorId = 7 });
+                        }
+                    }
+                    double textX = Category == "switch" ? (anchor.side == "left" ? x + socketWidth + .015 * w :
+                        x - .14 * w) : x;
+                    AddMacroLabel(entities, anchor.port, textX, y + socketHeight * .68, socketWidth, socketHeight * .68);
                 }
                 if (IncludeX80)
                 {
                     double left = w * .29, cell = w * .14, height = h * .12;
-                    string[] terminals = { "PE", "M", "L+" };
+                    string[] terminals = { EarthTerminalLabel, "M", "L+" };
                     for (int i = 0; i < terminals.Length; i++)
                     {
                         double x = left + i * cell;
                         AddMacroOutline(entities, x, 0, cell, height);
                         AddMacroLabel(entities, terminals[i], x, height, cell, height);
                     }
-                    AddMacroLabel(entities, "X80", left, h * .21, 3 * cell, h * .09);
+                    AddMacroLabel(entities, PowerConnectorLabel, left, h * .21, 3 * cell, h * .09);
                 }
             }
         }
@@ -333,7 +353,8 @@ namespace EplanEngineering.Runtime
                 throw new InvalidDataException("includeX80 must be a boolean.");
             if (style != "box" && style != "detailed")
                 throw new ArgumentException("Macro style must be box or detailed.");
-            if (category != null && !new[] { "breaker", "psu", "plc", "switch", "servo", "vfd", "relay", "terminal" }.Contains(category))
+            if (category != null && !new[] { "breaker", "psu", "plc", "switch", "servo", "vfd", "relay",
+                "terminal", "terminal-strip", "earth-bar", "distribution", "socket", "hmi", "gateway" }.Contains(category))
                 throw new ArgumentException("Unknown detailed macro category.");
             var dimensions = MarkerValue(source, "dimensionsMm") as IDictionary<string, object>;
             object width = MarkerValue(source, "widthMm") ?? (dimensions == null ? null : MarkerValue(dimensions, "width"));
@@ -345,6 +366,8 @@ namespace EplanEngineering.Runtime
                 Ports = new MacroPort[0],
                 Style = style, Category = category, Schematic = schematic,
                 IncludeX80 = includeX80 != null && (bool)includeX80,
+                PowerConnectorLabel = MarkerValue(source, "powerConnectorLabel") as string ?? "X80",
+                EarthTerminalLabel = MarkerValue(source, "earthTerminalLabel") as string ?? "PE",
                 Poles = MacroCount(source, "poles", 3, 1, 3),
                 PortCount = MacroCount(source, "portCount", category == "switch" ? 8 : 1, 1, 24)
             };
@@ -355,6 +378,8 @@ namespace EplanEngineering.Runtime
             if (geometry.Width <= 0 || geometry.Height <= 0 || String.IsNullOrWhiteSpace(geometry.Label))
                 throw new InvalidDataException("Macro width, height and a description are required.");
             ValidateMacroLabel(geometry.Label);
+            ValidateMacroLabel(geometry.PowerConnectorLabel);
+            ValidateMacroLabel(geometry.EarthTerminalLabel);
             if (schematic)
                 geometry.PlanSchematicPorts();
             var ports = MarkerValue(source, "ports");
@@ -512,6 +537,47 @@ namespace EplanEngineering.Runtime
                     hole(.5, .21, .13);
                     hole(.5, .66, .13);
                     line(.22, .43, .78, .43);
+                    break;
+                case "terminal-strip":
+                    for (int i = 0; i < geometry.PortCount; i++)
+                    {
+                        double span = 1.0 / geometry.PortCount;
+                        double center = (i + .5) * span;
+                        if (i > 0) line(i * span, .03, i * span, .97);
+                        foreach (double y in new[] { .24, .76 })
+                            hole(center, y, .25 * span * w / Math.Min(w, h));
+                        box(center - .34 * span, .43, .68 * span, .14);
+                    }
+                    break;
+                case "earth-bar":
+                    line(.02, .12, .98, .12);
+                    line(.02, .88, .98, .88);
+                    for (int i = 0; i < geometry.PortCount; i++)
+                        hole((i + .5) / geometry.PortCount, .5, .22);
+                    break;
+                case "distribution":
+                    for (int pole = 0; pole < 4; pole++)
+                    {
+                        box(.05 + pole * .23, .05, .20, .90);
+                        for (int i = 0; i < 7; i++) hole(.15 + pole * .23, .12 + i * .126, .044);
+                    }
+                    break;
+                case "hmi":
+                    box(.045, .065, .91, .87);
+                    box(.08, .115, .84, .75);
+                    hole(.92, .039, .012);
+                    break;
+                case "socket":
+                    hole(.5, .53, .38);
+                    hole(.33, .53, .055);
+                    hole(.67, .53, .055);
+                    box(.43, .31, .14, .06);
+                    break;
+                case "gateway":
+                    box(.08, .10, .84, .18);
+                    box(.12, .60, .76, .25);
+                    AddMacroPortGrid(box, 1, .13, .32, .74, .21);
+                    for (int i = 0; i < 3; i++) hole(.25 + i * .25, .92, .035);
                     break;
                 default:
                     box(.08, .10, .84, .18);

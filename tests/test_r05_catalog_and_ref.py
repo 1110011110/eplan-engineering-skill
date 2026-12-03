@@ -1,7 +1,11 @@
 from contextlib import redirect_stdout
 from io import StringIO
+import importlib.util
 import json
 from pathlib import Path
+import runpy
+import struct
+from tempfile import TemporaryDirectory
 import unittest
 from urllib.parse import urlsplit
 
@@ -143,10 +147,18 @@ class R05CatalogAndReferenceTests(unittest.TestCase):
             self.assertNotIn(cable["trunkX"], strand_x)
         overview, topology = self.spec["networkPages"]
         self.assertGreaterEqual(len(overview["ipTable"]), 4)
-        self.assertGreaterEqual(len({link["sourcePort"] for link in topology["links"]}), 4)
+        self.assertEqual({link["sourcePort"] for link in topology["links"]}, {f"P{i}" for i in range(1, 9)})
+        self.assertEqual(len(topology["links"]), 8)
+        self.assertCountEqual([link["sourceVariant"] for link in topology["links"]], [1] * 4 + [3] * 4)
+        self.assertEqual(len({link["targetDeviceId"] for link in topology["links"]}), 8)
+        for link in topology["links"]:
+            self.assertTrue(link["targetIp"].startswith("192.0.2."))
+            self.assertTrue(link["targetCard"]["detailPage"].startswith("/"))
+            self.assertEqual((link["wireCount"], link["lengthMeters"]), (8, 3))
         self.assertGreaterEqual(len(self.spec["plcModulePages"][0]["points"]), 8)
         self.assertEqual(len(self.spec["fieldPages"][0]["valveCables"]), 4)
-        self.assertEqual(len(self.spec["doorPages"][0]["cutouts"]), 3)
+        self.assertEqual({cutout["deviceId"] for cutout in self.spec["doorPages"][0]["cutouts"]},
+                         {"hmi", "stop", "reset", "safety-reset"})
 
         panel, = self.spec["panelPages"]
         self.assertGreaterEqual(len(panel["placements"]), 18)
@@ -157,6 +169,9 @@ class R05CatalogAndReferenceTests(unittest.TestCase):
         rail_ids = [ident for rail in panel["rails"] for ident in rail["deviceIds"]]
         self.assertCountEqual(rail_ids, board_ids)
         self.assertGreaterEqual(len(panel["wireDucts"]), 3)
+        self.assertTrue(all(duct["label"] == "40×60" for duct in panel["wireDucts"]))
+        self.assertFalse(self.spec["project"]["allowLegacyReferenceInterfaces"])
+        self.assertEqual(panel["embeddedForm"], "STANDARD_PANEL_4COL")
         self.assertTrue(any(rail.get("reserves") for rail in panel["rails"]))
 
         schematic_ids = {
@@ -180,6 +195,70 @@ class R05CatalogAndReferenceTests(unittest.TestCase):
             self.assertAlmostEqual(placement["heightMm"], dimensions["height"])
             self.assertAlmostEqual(placement["widthMm"], dimensions["width"] * placement.get("positions", 1))
             self.assertTrue(placement["macroFromArticle"])
+
+    def test_drive_and_safety_interfaces(self):
+        drive, = self.spec["servoPages"]
+        safety, = self.spec["safetyPages"]
+        iec = {(p.get("deviceId"), p["symbol"], tuple(p.get("pins", ())))
+               for p in drive["placements"] if p.get("library") == "IEC_symbol"}
+        self.assertTrue({("brake", "S", ("11", "14")), ("brake", "K", ("A1", "A2")),
+                         ("servo-breaker", "FA2", ("1", "2", "3", "4")),
+                         ("brake-breaker", "FA2", ("1", "2", "3", "4"))}.issubset(iec))
+        self.assertCountEqual([len(bundle["strands"]) for bundle in drive["harnesses"]], [6, 4])
+        relay_pins = {pin for row in safety["placements"] if row.get("deviceId") == "safety"
+                      for pin in row.get("pins", [])}
+        self.assertTrue({"A1", "A2", "S11", "S12", "S21", "S22", "S34", "S52",
+                         "13", "14", "23", "24", "33", "34"}.issubset(relay_pins))
+        for name in ("STO01", "STO02"):
+            for page in (drive, safety):
+                point, = [p for p in page["placements"] if p.get("tag") == name]
+                self.assertEqual(point["symbol"], "BPIN")
+        contacts = {row.get("deviceId"): row for row in safety["placements"]
+                    if row.get("deviceId") in {"stop", "stop-nc", "safety-reset"}}
+        self.assertEqual({row["library"] for row in contacts.values()}, {"IEC_symbol"})
+        self.assertEqual({contacts[id]["symbol"] for id in ("stop", "stop-nc")}, {"SONOT2", "O"})
+        self.assertEqual(contacts["safety-reset"]["symbol"], "SSD")
+
+    def test_named_preview_set_and_panel_containment(self):
+        directory = ROOT / "examples/r05-reference"
+        tooling = runpy.run_path(str(directory / "export_reference_previews.py"))
+        expected = {f"page-{number:03}.png" for number in tooling["PREVIEWS"]}
+        self.assertEqual(expected, {file.name for file in directory.glob("page-*.png")})
+        for file in sorted(directory.glob("page-*.png")):
+            privacy_audit.validate_reference_preview(file)
+            width, height = struct.unpack(">II", file.read_bytes()[16:24])
+            self.assertGreaterEqual(width, 1670)
+            self.assertGreaterEqual(height, 1180)
+        spec = {"devices": [{"id": "earth", "tag": "11XE1"}],
+                "panelPages": [{"page": "=LINE01+c01/800", "placements": [
+                    {"deviceId": "earth", "widthMm": 200, "heightMm": 12}]}]}
+        article = {"device": {"name": "=LINE01+c01-11XE1"}, "legend": "9",
+                   "bounds": [{"x": 600, "y": 750}, {"x": 800, "y": 762}]}
+        native = {"pages": [{"page": "=LINE01+c01/800",
+                            "panels": [{"bounds": [{"x": 0, "y": 0}, {"x": 800, "y": 900}]}],
+                            "articlePlacements": [article]}]}
+        self.assertEqual(tooling["panel_check"](native, spec), 1)
+        for corner in article["bounds"]:
+            corner["x"] += 1
+        with self.assertRaisesRegex(ValueError, "outside the plate"):
+            tooling["panel_check"](native, spec)
+
+    @unittest.skipUnless(importlib.util.find_spec("pymupdf") and importlib.util.find_spec("PIL"),
+                         "Reference previews require PyMuPDF and Pillow")
+    def test_preview_export_rejects_unexpected_pdf_author(self):
+        import pymupdf
+
+        tooling = runpy.run_path(str(ROOT / "examples/r05-reference/export_reference_previews.py"))
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "drawing.pdf"
+            with pymupdf.open() as doc:
+                doc.new_page()
+                doc.set_metadata({"author": "fixture editor"})
+                doc.save(path)
+            output = Path(tmp) / "previews"
+            with self.assertRaisesRegex(ValueError, "PDF author"):
+                tooling["render"](path, output, 180, expected_author="R05 DEMO")
+            self.assertFalse(list(output.glob("*.png")))
 
     def test_source_manifest_schema_coverage_and_privacy(self):
         manifest = read_example("source-manifest.example.json")
@@ -207,7 +286,7 @@ class R05CatalogAndReferenceTests(unittest.TestCase):
                 mapped.append(target)
         self.assertCountEqual(mapped, self.pages.keys())
         self.assertEqual(len(visited_pages), len(pages))
-        report = privacy_audit.audit(ROOT, ("San" + "huanBuild", "R02" + "Power.cs"))
+        report = privacy_audit.audit(ROOT)
         self.assertTrue(report["passed"], report["findings"])
 
 

@@ -102,7 +102,7 @@ description: "规划和验收 EPLAN 电气工程。适用于工业自动化 A4 �
 10. 多页工程从真实上游引出电源和信号，使用点对点或星形中断点。严禁在下游虚构 `EXT`、`SUPACC`、`SUPPLC` 电源代替跨页连接。安全回路按批准的安全器件针表逐通道复核实连。
 11. 冷启动时填写项目本身的标题栏，重开核对项目描述、图号及人员字段。验收 PDF 时检查标题栏单元格与导轨项号。安装板逐件核对实际放置的详细外形和设备位号，柜内待核器件与主端子排须列入覆盖缺项。
 
-R05 级多页标杆包由 `templates/project-spec.r05-reference.json`、`examples/r05-builder-example.cs` 与 `examples/r05-reference/README.md` 组成，分别查看规格、构建器和复现顺序。对照标杆检查图面密度、跨页跳转、功能覆盖和安装板细节。
+R05 标杆使用 17 页虚构工站规格。九张高清页图覆盖设备走线、总进线、控制电源、伺服、网络、集中 I/O、阀岛、安全与安装板。先查同类页的供电、回线、保护和端子，再用原生回读核实设备位号与功能。案例目录提供可独立生成的外形配方、冷启动命令与图集。[标杆图集与复现顺序](examples/r05-reference/README.md) · [17 页原生规格](templates/project-spec.r05-reference.json) · [阀岛构建器](examples/r05-builder-example.cs)
 
 ## 交付门禁
 

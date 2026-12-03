@@ -490,7 +490,13 @@
         "CN6:1": "COM-",
         "CN6:2": "internal 24 V",
         "CN6:3": "STO1",
-        "CN6:4": "STO2"
+        "CN6:4": "STO2",
+        "L1": "Single-phase 220 V input, line",
+        "L2": "Single-phase 220 V input, neutral",
+        "CN1:5": "DO3+ / BK+",
+        "CN1:4": "DO3- / BK-",
+        "CN3": "PROFINET P1 upstream",
+        "CN4": "PROFINET P2 downstream"
       },
       "macroProfile": {
         "category": "servo"
@@ -901,6 +907,34 @@
       "source": {
         "url": "https://download.se.com/files?p_Doc_Ref=Acti9_Catalogue_2017&p_File_Ext=.pdf",
         "section": "iC60N curve C ordering table and 1–3 pole envelope",
+        "pinoutUrl": "https://download.se.com/files?p_Doc_Ref=iC60N_instruction&p_File_Name=iC60N.pdf&p_enDocType=Instruction%20sheet",
+        "pinout": "Pole connection drawings"
+      },
+      "pins": {
+        "1": "Pole 1, odd terminal",
+        "2": "Pole 1, even terminal",
+        "3": "Pole 2, odd terminal",
+        "4": "Pole 2, even terminal"
+      },
+      "macroProfile": {
+        "category": "breaker"
+      }
+    },
+    {
+      "orderNumber": "A9F74216",
+      "brand": "SE",
+      "category": "breaker",
+      "name": "Acti9 iC60N 2P C16",
+      "exact": true,
+      "dimensionsMm": {
+        "width": 36,
+        "height": 85,
+        "depth": 78.5
+      },
+      "verified2d": null,
+      "source": {
+        "url": "https://www.se.com/ww/en/product/A9F74216/",
+        "section": "Two protected poles, C curve, 16 A and enclosure dimensions",
         "pinoutUrl": "https://download.se.com/files?p_Doc_Ref=iC60N_instruction&p_File_Name=iC60N.pdf&p_enDocType=Instruction%20sheet",
         "pinout": "Pole connection drawings"
       },

@@ -3,7 +3,7 @@
   "sourceDocument": {
     "id": "LINE01-LEGACY",
     "fileName": "sample-legacy-layout.pdf",
-    "revision": "A",
+    "revision": "B",
     "pageCount": 8,
     "description": "虚构的旧图清单结构示例。页号为源文档中从 1 起算的顺序。"
   },
@@ -40,7 +40,7 @@
     {
       "id": "equipment-routing",
       "sourcePage": "S01",
-      "title": "设备走线",
+      "title": "八组设备与动力、控制及通讯走线",
       "targetPages": [
         "=LINE01+c01/2"
       ],
@@ -66,9 +66,12 @@
     {
       "id": "control-power",
       "sourcePage": "S03",
-      "title": "24 V 控制配电",
+      "title": "交流双极保护、开关电源与 24 V 双梳配电",
       "targetPages": [
         "=LINE01+c01/20"
+      ],
+      "requiredDeviceTags": [
+        "=LINE01+c01-20QF2"
       ]
     },
     {
@@ -82,7 +85,7 @@
     {
       "id": "press-servo",
       "sourcePage": "S04",
-      "title": "伺服动力、编码器与 STO",
+      "title": "单相伺服、独立抱闸电源、双束线与 STO",
       "targetPages": [
         "=LINE01+c01/50"
       ],
@@ -117,15 +120,18 @@
     {
       "id": "switch-network",
       "sourcePage": "S05",
-      "title": "交换机拓扑",
+      "title": "XB008 八口双侧网络与现场电缆",
       "targetPages": [
         "=LINE01+c01/105"
+      ],
+      "requiredDeviceTags": [
+        "=LINE01+c01-105SW1"
       ]
     },
     {
       "id": "plc-io",
       "sourcePage": "S06",
-      "title": "集中 PLC I/O",
+      "title": "SMART 集中 I/O、按钮与三线传感器",
       "targetPages": [
         "=LINE01+c01/150"
       ],
@@ -137,7 +143,7 @@
     {
       "id": "valve-bank",
       "sourcePage": "S06",
-      "title": "阀岛阵列",
+      "title": "四组继电器与两芯电磁阀电缆",
       "targetPages": [
         "=LINE01+c01/200"
       ],
@@ -152,12 +158,12 @@
     {
       "id": "estop",
       "sourcePage": "S07",
-      "title": "双通道急停",
+      "title": "双通道急停、复位与双路 STO",
       "targetPages": [
         "=LINE01+c01/600"
       ],
       "pendingProperties": [
-        "按实际选型确认监控复位、反馈与安全验收。"
+        "核对现场启动互锁、执行机构停机时间及整机安全验收。"
       ]
     },
     {
@@ -171,18 +177,24 @@
     {
       "id": "mounting-plate",
       "sourcePage": "S08",
-      "title": "安装板",
+      "title": "分层安装板、线槽、扩展预留与四列清单",
       "targetPages": [
         "=LINE01+c01/800"
       ],
       "pendingProperties": [
         "实际装配时核对伺服接插件净空和组合端子排变体。"
+      ],
+      "requiredDeviceTags": [
+        "=LINE01+c01-20QF2",
+        "=LINE01+c01-50QF1",
+        "=LINE01+c01-50QF2",
+        "=LINE01+c01-11XE1"
       ]
     },
     {
       "id": "door-cutouts",
       "sourcePage": "S08",
-      "title": "柜门开孔",
+      "title": "HMI 与三处操作件柜门开孔",
       "targetPages": [
         "=LINE01+c01/805"
       ],

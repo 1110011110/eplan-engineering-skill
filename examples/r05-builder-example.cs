@@ -21,12 +21,10 @@ public static class R05BuilderExample
             double x = 72 + (lane - 1) * 64;
             string valve = prefix + "-205YV" + lane;
             EplanSchematicDsl.AddTerminal(page, feedStrip, lane.ToString(), new PointD(x, 168));
-            EplanSchematicDsl.AddDeviceBox(page, valve, new PointD(x - 10, 100), new PointD(x + 16, 120),
+            var solenoid = EplanSchematicDsl.AddSolenoidValve(page, valve, new PointD(x, 110),
                 "Service valve " + lane, "SMC.SY3120-5LZ-M5");
-            EplanSchematicDsl.PlaceDevice(page, valve, "SPECIAL", "DCP", 0, new PointD(x, 120),
-                pins: new[] { "+" }, main: false);
-            EplanSchematicDsl.PlaceDevice(page, valve, "SPECIAL", "DCP", 2, new PointD(x, 100),
-                pins: new[] { "-" }, main: false);
+            solenoid.Properties.FUNC_CONNECTIONDESIGNATION[1] = "+";
+            solenoid.Properties.FUNC_CONNECTIONDESIGNATION[2] = "-";
             EplanSchematicDsl.AddTerminal(page, returnStrip, lane.ToString(), new PointD(x, 60));
             EplanApiToolkit.ValveCable(project, page, prefix + "-205W" + lane, x, 144, 80,
                 "2 x 0.5 mm² control cable", 3, 2, cores);

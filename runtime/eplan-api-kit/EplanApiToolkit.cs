@@ -28,6 +28,14 @@ namespace EplanEngineering.Runtime
             PointD offset, double height, G.TextBase.JustificationType justification)
         {
             symbol.SwitchLocalPropertyPlacements(true);
+            return AppendProperty(symbol, property, offset, height, justification);
+        }
+
+        // SwitchLocalPropertyPlacements(true) recopies the symbol defaults on this host.
+        // Call this after selecting the local arrangement once for a group of labels.
+        internal static G.PropertyPlacement AppendProperty(SymbolReference symbol, AnyPropertyId property,
+            PointD offset, double height, G.TextBase.JustificationType justification)
+        {
             var placement = new G.PropertyPlacement();
             placement.Create(symbol, property);
             placement.IsDocked = false;

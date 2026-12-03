@@ -74,6 +74,15 @@ class ReleaseGateTests(unittest.TestCase):
         self.assertEqual(flags[flags.index("--reference-pages") + 1], "1")
         self.assertTrue((self.args.output_dir / "release.zip").exists())
 
+    def test_release_copy_receives_explicit_author_and_editor(self):
+        self.args.plan.write_text(json.dumps({"schemaVersion": 1, "project": {
+            "titleBlock": {"author": "Project engineering", "editor": "Drawing office"}}}), encoding="utf-8")
+        with patch("scripts.release_gate.subprocess.run", side_effect=self.native):
+            self.assertTrue(gate(self.args)["passed"])
+        creation = next(command for command in self.calls if "create-seed" in command)
+        self.assertEqual(creation[creation.index("--author") + 1], "Project engineering")
+        self.assertEqual(creation[creation.index("--editor") + 1], "Drawing office")
+
     def test_a_failed_native_gate_does_not_publish_any_archive(self):
         with patch("scripts.release_gate.subprocess.run", return_value=CompletedProcess([], 2, "", "Native failure")):
             report = gate(self.args)

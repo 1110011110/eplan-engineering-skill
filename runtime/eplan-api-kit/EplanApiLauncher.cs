@@ -21,10 +21,10 @@ internal static class EplanApiLauncher
             Console.WriteLine("          probe-geometry SEED.elk OUT.json [--page FULL-PAGE] [--library LIBRARY --symbol SYMBOL [--variant N]]");
             Console.WriteLine("          audit PROJECT.elk OUT.json [--delivery-mode design-review|full-release] [--plan SPEC.json] [--expected-frame NAME]");
             Console.WriteLine("          verify-all PROJECT.elk OUT-DIR [--tasks inspect,audit,probe-panel,export-pdf] [--scheme NAME] [--delivery-mode design-review|full-release] [--plan SPEC.json] [--expected-frame NAME]");
-            Console.WriteLine("          create-seed SOURCE.elk|SOURCE.zw1|SOURCE.zw9 OUT-DIR [--keep-pages PAGE,...]");
+            Console.WriteLine("          create-seed SOURCE.elk|SOURCE.zw1|SOURCE.zw9 OUT-DIR [--keep-pages PAGE,... | --empty-pages]");
             Console.WriteLine("          create-seed [auto] OUT-DIR --from-eplan-base");
             Console.WriteLine("            Seed options: [--forms NAME-OR-PATH.fNN,...] [--frame FILE.fn1] [--apply-frame]");
-            Console.WriteLine("                          [--project-name NAME] [--author NAME] [--company NAME] [--project-description TEXT]");
+            Console.WriteLine("                          [--project-name NAME] [--author NAME] [--editor NAME] [--company NAME] [--project-description TEXT]");
             Console.WriteLine("          generate-pages WORKING.elk SPEC.json OUT.json [--pages PAGE,...] [--cabinet ID,...] [--no-backup] [--macro-cache CACHE.json] [--catalog PARTS.json] [--macro-dir DIR]");
             Console.WriteLine("          sync-articles WORKING.elk OUT.json [--spec SPEC.json] [--catalog PARTS.json] [--macro-dir DIR]");
             Console.WriteLine("          build-reports WORKING.elk OUT-DIR [--forms FILE.fNN,...] [--plan SPEC.json] [--export-pdf] [--scheme NAME] [--backup-zw1] [--base-zw9] [--verify-restore] [--verify-base] [--allow-incomplete]");

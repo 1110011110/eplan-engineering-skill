@@ -1,8 +1,11 @@
 # Changelog
 
-## [Unreleased]
+## [2.1.3]
 
 - Add a cross-model drawing guide for complete circuits, power and cable tracing, panel assembly, and page-by-page review. Link it from the skill entry point, drawing standards, and native QA workflow.
+- Rebuild the 17-page fictional LINE01 benchmark around a protected AC/DC supply, a single-phase press servo with independent brake power, eight wired Ethernet nodes, native field I/O and dual-channel safety. Publish nine bookmark-matched high-resolution page previews.
+- Generate original enclosure and network outlines from public part identifiers and dimensional recipes. Use a zero-page basic-project seed, explicitly planned article macros, and a native four-column panel form. Reconcile saved footprints with the mounting plate and its legend before rendering the reference set.
+- Preserve the planned editor when creating the release copy so the native PDF carries the public drawing identity. The reference exporter can also write a shareable PDF with a portable project identifier in Info and XMP. Pin the reviewed form by checksum and keep workstation-specific privacy terms outside the distributed tests.
 
 ## [2.1.2]
 

@@ -37,6 +37,7 @@ namespace EplanEngineering.Runtime
             if (devices.Length == 0 || paths.Length == 0)
                 throw new ArgumentException("The equipment overview requires actual devices and reviewed power or control paths.");
             var anchors = new Dictionary<string, PointD>(StringComparer.Ordinal);
+            var bounds = new Dictionary<string, PointD[]>(StringComparer.Ordinal);
             double pitch = (area.Right - area.Left) / (devices.Length + 1);
             for (int index = 0; index < devices.Length; index++)
             {
@@ -52,7 +53,15 @@ namespace EplanEngineering.Runtime
                 if (auto && width + area.Grid >= pitch)
                     throw new ArgumentException("Equipment outlines collide in the measured overview frame. Split the overview.");
                 DrawRectangle(drawing.Page, left, right);
-                Label(drawing.Page, text, new PointD(left.X + area.Grid / 2, origin.Y), 1.8);
+                if (Has(device, "caption"))
+                {
+                    Label(drawing.Page, drawing.Tag(text), new PointD(left.X + 3, right.Y - 7), 2);
+                    Label(drawing.Page, Required(device, "caption"), new PointD(left.X + 3, right.Y - 15), 2.7);
+                    Label(drawing.Page, Required(device, "detail"), new PointD(left.X + 3, right.Y - 23), 2);
+                    Label(drawing.Page, Required(device, "drawingRef"), new PointD(left.X + 3, right.Y - 31), 2);
+                }
+                else Label(drawing.Page, text, new PointD(left.X + area.Grid / 2, origin.Y), 1.8);
+                bounds.Add(id, new[] { left, right });
                 anchors.Add(id + ":power", new PointD(origin.X, left.Y));
                 anchors.Add(id + ":control", new PointD(origin.X, right.Y));
             }
@@ -65,6 +74,8 @@ namespace EplanEngineering.Runtime
                     throw new ArgumentException("Classify each overview route as power or control.");
                 var from = anchors[Required(path, "from") + ":" + kind];
                 var to = anchors[Required(path, "to") + ":" + kind];
+                if (!auto && Has(path, "fromSide")) from = OverviewEdge(bounds[Required(path, "from")], path, "from");
+                if (!auto && Has(path, "toSide")) to = OverviewEdge(bounds[Required(path, "to")], path, "to");
                 bool power = kind == "power";
                 int ordinal;
                 lanes.TryGetValue(kind, out ordinal);
@@ -87,14 +98,36 @@ namespace EplanEngineering.Runtime
                 EplanApiToolkit.RenderDxfGeometry(drawing.Page, route, new PointD(0, 0), 1);
                 lanes[kind] = ordinal + 1;
             }
+            var labels = Table(topology, "annotations").ToArray();
+            foreach (var label in labels)
+            {
+                var position = Point(label);
+                area.RequireInside(position);
+                Label(drawing.Page, Required(label, "text"), position, Positive(label, "heightMm"));
+            }
             double legendCenter = (area.Left + area.Right) / 2;
             double legendY = anchors.Values.Min(point => point.Y) - Math.Max(18, 5 * area.Grid);
-            if (lanes.ContainsKey("control"))
+            if (labels.Length == 0 && lanes.ContainsKey("control"))
                 Label(drawing.Page, "Control and network route", new PointD(legendCenter - 31, legendY), 1.8);
-            if (lanes.ContainsKey("power"))
+            if (labels.Length == 0 && lanes.ContainsKey("power"))
                 Label(drawing.Page, "Power route", new PointD(legendCenter + 10, legendY), 1.8);
             drawing.LayoutEvidence = new { mode = auto ? "auto" : "explicit", family = drawing.Spec.Section,
                 kind = "equipment-route-overview", devices = devices.Length, paths = paths.Length };
+        }
+
+        private static PointD OverviewEdge(PointD[] bounds, IDictionary<string, object> route, string end)
+        {
+            var a = bounds[0]; var b = bounds[1];
+            double x = (a.X + b.X) / 2, y = (a.Y + b.Y) / 2, offset = Number(route, end + "Offset", 0);
+            string side = Required(route, end + "Side");
+            if (side == "left" || side == "right")
+            {
+                if (y + offset <= a.Y || y + offset >= b.Y) throw new ArgumentException("Overview side port outside card.");
+                return new PointD(side == "left" ? a.X : b.X, y + offset);
+            }
+            if ((side != "top" && side != "bottom") || x + offset <= a.X || x + offset >= b.X)
+                throw new ArgumentException("Invalid overview card port.");
+            return new PointD(x + offset, side == "top" ? b.Y : a.Y);
         }
 
         private static void PlaceDoorCutouts(Drawing drawing)

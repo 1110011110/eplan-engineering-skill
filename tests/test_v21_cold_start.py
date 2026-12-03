@@ -1,5 +1,6 @@
 """Offline checks for seed creation, panel forms, and project-local part hydration."""
 
+import hashlib
 import os
 from pathlib import Path
 import re
@@ -62,7 +63,10 @@ class ColdStartAssets(unittest.TestCase):
         for kind, pattern in {**privacy_audit.SENSITIVE, "internal-job-path": privacy_audit.JOB_PATHS}.items():
             with self.subTest(kind=kind):
                 self.assertIsNone(pattern.search(text))
-        for value in ("LFTD", "\u4e09\u73af", "44606", "\u516c\u53f8", "F18_005_CN4"):
+        # Pin the reviewed public asset without distributing private example identifiers.
+        self.assertEqual(hashlib.sha256(FORM.read_bytes()).hexdigest(),
+                         "c0fe038bc1d9b2c1f081fc6c613c09d2a896e46b82905c0fc37a297448bef213")
+        for value in ("公司", "F18_005_CN4"):
             self.assertNotIn(value, text)
 
     def test_seed_and_article_cli_wiring(self):
@@ -71,7 +75,7 @@ class ColdStartAssets(unittest.TestCase):
         seed = source("EplanProjectCli.Commands.cs")
         articles = source("EplanProjectCli.ProjectArticles.cs")
         release = source("EplanProjectCli.Release.cs")
-        for flag in ("--from-eplan-base", "--forms", "--author", "--company", "--project-description",
+        for flag in ("--from-eplan-base", "--forms", "--author", "--editor", "--company", "--project-description",
                      "--spec", "--catalog", "--macro-dir"):
             with self.subTest(flag=flag):
                 self.assertIn(flag, cli)
@@ -92,7 +96,12 @@ class ColdStartAssets(unittest.TestCase):
         self.assertIn("VerifyTitleFields(check, titleChanges);", seed)
         self.assertLess(seed.index("articleSync = EnsureProjectArticles"), seed.index("EplanStandardGenerators.Generate"))
         self.assertIn("public static void HydrateProjectArticles(Project project", articles)
-        self.assertIn("article.Create(project, number, variant)", articles)
+        sync = articles[articles.index("private static ProjectArticleSync EnsureProjectArticles"):]
+        creation = sync.index("article.Create(project, item.number, item.variant)")
+        import_master = sync.index(".LoadFromMasterdata()", creation)
+        write = sync.index("WriteArticleMetadata(article, delta)", import_master)
+        self.assertLess(creation, import_master)
+        self.assertNotIn("ProjectArticleIndex(project)", sync[creation:write])
         self.assertIn("GetArticleReferences(null)", articles)
         self.assertIn("ProjectManager.OpenMode.ReadOnly", articles)
         self.assertIn('inCabinet["mountingFace"] = "柜内"', source("EplanProjectCli.Deliverables.cs"))

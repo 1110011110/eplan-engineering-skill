@@ -43,8 +43,8 @@ namespace EplanEngineering.Runtime
                 case "export-pdf": permitted = new[] { "--scheme", "--pages" }; break;
                 case "audit": permitted = new[] { "--delivery-mode", "--plan", "--expected-frame" }; break;
                 case "verify-all": permitted = new[] { "--tasks", "--scheme", "--delivery-mode", "--plan", "--expected-frame" }; break;
-                case "create-seed": permitted = new[] { "--keep-pages", "--forms", "--frame", "--apply-frame",
-                    "--from-eplan-base", "--project-name", "--author", "--company", "--project-description" }; break;
+                case "create-seed": permitted = new[] { "--keep-pages", "--empty-pages", "--forms", "--frame", "--apply-frame",
+                    "--from-eplan-base", "--project-name", "--author", "--editor", "--company", "--project-description" }; break;
                 case "generate-pages": permitted = new[] { "--pages", "--cabinet", "--no-backup", "--macro-cache",
                     "--catalog", "--macro-dir" }; break;
                 case "sync-articles": permitted = new[] { "--spec", "--catalog", "--macro-dir" }; break;

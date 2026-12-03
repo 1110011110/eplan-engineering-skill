@@ -30,7 +30,7 @@ namespace EplanEngineering.Runtime
                     throw new ArgumentException("Unknown or duplicate option: " + option);
                 if (option == "--no-backup" || option == "--export-pdf" || option == "--backup-zw1" ||
                     option == "--base-zw9" || option == "--verify-restore" || option == "--verify-base" ||
-                    option == "--allow-incomplete" || option == "--apply-frame" || option == "--create-page" || option == "--from-eplan-base")
+                    option == "--allow-incomplete" || option == "--empty-pages" || option == "--apply-frame" || option == "--create-page" || option == "--from-eplan-base")
                     options.Add(option, "true");
                 else if (++i == arguments.Length || String.IsNullOrWhiteSpace(arguments[i]) ||
                     arguments[i].StartsWith("--", StringComparison.Ordinal))
@@ -252,9 +252,13 @@ namespace EplanEngineering.Runtime
         {
             CheckSeedDestination(input, outputDirectory);
             var requested = ListOption(options, "--keep-pages");
+            bool emptyPages = options.ContainsKey("--empty-pages");
+            if (emptyPages && requested.Length != 0)
+                throw new ArgumentException("--empty-pages and --keep-pages are mutually exclusive.");
             var formInputs = ListOption(options, "--forms");
             var forms = SeedFormNames(formInputs);
             string author = Option(options, "--author");
+            string editor = Option(options, "--editor");
             string company = Option(options, "--company");
             string description = Option(options, "--project-description");
             string requestedFrame = Option(options, "--frame");
@@ -285,8 +289,9 @@ namespace EplanEngineering.Runtime
             int removed = 0;
             try
             {
+                SetProjectEditor(project, editor);
                 var pages = project.Pages.Where(page => page.IsValid).ToArray();
-                var keptPages = SelectPages(pages, requested);
+                var keptPages = emptyPages ? new Page[0] : SelectPages(pages, requested);
                 retained = keptPages.Select(page => page.Name).ToArray();
                 importedForms = ImportSeedForms(project, formInputs, forms);
                 if (stockBase)
@@ -309,15 +314,34 @@ namespace EplanEngineering.Runtime
                     page.Remove();
                     removed++;
                 }
+                if (editor != null) project.Properties.PROJ_LASTMODIFICATOR = editor;
             }
             finally { project.Close(); }
 
             var check = manager.OpenProject(projectPath, ProjectManager.OpenMode.ReadOnly, false);
+            if (editor != null && check != null && check.IsValid && check.IsReadOnly &&
+                Read(() => check.Properties.PROJ_LASTMODIFICATOR) != editor)
+            {
+                check.Close();
+                // The copy's host user can win an edit made in the same native timestamp second.
+                // Advance past it before restamping only this explicitly attributed working copy.
+                System.Threading.Thread.Sleep(1100);
+                var stamp = OpenWritableProject(manager, projectPath);
+                try
+                {
+                    SetProjectEditor(stamp, editor);
+                    stamp.Properties.PROJ_LASTMODIFICATOR = editor;
+                }
+                finally { stamp.Close(); }
+                check = manager.OpenProject(projectPath, ProjectManager.OpenMode.ReadOnly, false);
+            }
             if (check == null || !check.IsValid)
                 throw new InvalidOperationException("EPLAN could not reopen the seed.");
             try
             {
                 if (!check.IsReadOnly) throw new InvalidOperationException("The seed readback must be read-only.");
+                if (editor != null && Read(() => check.Properties.PROJ_LASTMODIFICATOR) != editor)
+                    throw new InvalidOperationException("The reopened seed did not retain the requested last editor.");
                 VerifyTitleFields(check, titleChanges);
                 if (!String.Equals(check.ProjectName, projectName, StringComparison.OrdinalIgnoreCase) ||
                     !String.Equals(Path.GetFullPath((string)check.Properties.PROJ_FULL_PROJECTNAME),
@@ -340,7 +364,7 @@ namespace EplanEngineering.Runtime
             finally { check.Close(); }
             WriteProjectReport(Path.Combine(outputDirectory, "seed-report.json"), "create-seed", version, projectName, false,
                 new { passed = true, project = projectPath, source = input, baseUpgraded, stockBase,
-                    reopenedTitleBlock = TitleReceipt(titleChanges), projectIdentityVerified = true,
+                    reopenedTitleBlock = TitleReceipt(titleChanges), reopenedEditor = editor, projectIdentityVerified = true,
                     keptPages = retained, removedPages = removed, embeddedForms = forms, importedForms,
                     plotFrame = frame, applyFrame, defaultFrameVerified = frame != null });
             WriteJson(Path.Combine(outputDirectory, "eplan-working-copy.json"),
@@ -583,6 +607,13 @@ namespace EplanEngineering.Runtime
                     changes[field.Value] = "";
             }
             editor = title == null ? null : MarkerValue(title, "editor") as string;
+            SetProjectEditor(project, editor);
+            SetTitleFields(project, changes);
+            return changes;
+        }
+
+        private static void SetProjectEditor(Project project, string editor)
+        {
             ValidateMacroLabel(editor);
             if (!String.IsNullOrWhiteSpace(editor))
             {
@@ -591,8 +622,6 @@ namespace EplanEngineering.Runtime
                     throw new NotSupportedException("This EPLAN host cannot set the title-block editor identity.");
                 currentUser.SetValue(project, editor, null);
             }
-            SetTitleFields(project, changes);
-            return changes;
         }
 
         private static void NormalizeMacroPaths(object value, string directory)

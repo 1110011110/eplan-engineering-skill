@@ -273,6 +273,8 @@ namespace EplanEngineering.Runtime
         private static object[] BlackboxStandardDeviceAbuseGate(Page[] pages, Connection[] wires,
             IDictionary<string, object> spec)
         {
+            var projectOptions = spec == null ? null : MarkerValue(spec, "project") as IDictionary<string, object>;
+            bool legacyInterfaces = projectOptions == null || !Object.Equals(MarkerValue(projectOptions, "allowLegacyReferenceInterfaces"), false);
             var reviewed = ArticleRows(spec, "blackboxInterfaces").ToLookup(row => ArticleText(row, "page", "pageName"),
                 StringComparer.Ordinal);
             var linked = wires.Where(wire => wire.IsValid && !wire.IsTemplate &&
@@ -316,7 +318,7 @@ namespace EplanEngineering.Runtime
                         ArticleText(row, "partNumber") == part &&
                         R05GateRules.IsVerifiedInterface(ArticleText(row, "role"),
                             ValuesFromInterface(row), pins));
-                    bool reference = R05GateRules.MatchesReferenceInterface(page.Name, box.Name, part,
+                    bool reference = legacyInterfaces && R05GateRules.MatchesReferenceInterface(page.Name, box.Name, part,
                         edges.Select(row => row.Local + " > " + row.Peer));
                     bool network = interfaces.Any(pin => owned.Contains(Id(pin)) && Symbol(pin) == "NWB1CPPO" &&
                         wired.Any(row => row.ObjectId == Id(pin)));

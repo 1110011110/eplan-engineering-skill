@@ -1,0 +1,14 @@
+{
+  "schemaVersion": 1,
+  "representation": "schematic",
+  "category": "switch",
+  "style": "detailed",
+  "label": "SCALANCE XB008",
+  "widthMm": 72,
+  "heightMm": 160,
+  "portCount": 8,
+  "includeX80": true,
+  "powerConnectorLabel": "24 V DC",
+  "earthTerminalLabel": "FE",
+  "variant": 0
+}

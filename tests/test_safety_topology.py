@@ -29,6 +29,7 @@ class NativeTopologyTests(unittest.TestCase):
 HARNESS = r"""
 using System;
 using System.Linq;
+using System.Collections.Generic;
 using EplanEngineering.Runtime;
 
 class TopologyCases {
@@ -45,6 +46,17 @@ class TopologyCases {
         Check(TopologyRules.CrossPageFailure(3, 2, false) == "noCrossPageInterruptionGroup", "same-page pair");
         Check(TopologyRules.CrossPageFailure(2, 0, false) == null, "two-page boundary");
         Check(TopologyRules.CrossPageFailure(13, 103, true) == null, "R05 cross-page power distribution");
+        var terminals = new[] { new HashSet<string> { "drive:2" }, new HashSet<string> { "relay:13" },
+                                new HashSet<string> { "relay:33" } };
+        var connected = new[] { Tuple.Create("drive:2","relay:13"), Tuple.Create("drive:2","relay:33") }
+            .SelectMany(w => new[] { w, Tuple.Create(w.Item2,w.Item1) }).ToLookup(w => w.Item1, w => w.Item2);
+        Check(TopologyRules.ConnectedInterruptionGroup(terminals, connected), "24VSTO physical three-end star");
+        Check(!TopologyRules.ConnectedInterruptionGroup(terminals, new Tuple<string,string>[0].ToLookup(w => w.Item1,w => w.Item2)),
+              "matching interruption names without any physical wire");
+        terminals[2] = new HashSet<string> { "relay:wrong-pin" };
+        Check(!TopologyRules.ConnectedInterruptionGroup(terminals, connected), "third branch has no matching logical endpoint");
+        terminals[2].Clear();
+        Check(!TopologyRules.ConnectedInterruptionGroup(terminals, connected), "floating arrow has no physical local pin");
         Check(TopologyRules.IsSafetyPage(600, "", false) && TopologyRules.IsSafetyPage(699, "", false) &&
               TopologyRules.IsSafetyPage(30, "安全回路", false) && TopologyRules.IsSafetyPage(30, "", true) &&
               !TopologyRules.IsSafetyPage(30, "Maintenance sockets", false), "explicit and numbered safety pages");

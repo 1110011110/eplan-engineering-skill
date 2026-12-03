@@ -56,7 +56,7 @@ PREBUILT = {
         "MergeOperations.dll", "BackupActionOperations.dll",
     }),
 }
-REFERENCE_PREVIEW = re.compile(r"examples/r05-reference/page-(?:010|020|050|105|150|800)\.png")
+REFERENCE_PREVIEW = re.compile(r"examples/r05-reference/page-(?:002|010|020|050|105|150|200|600|800)\.png")
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 MAX_PREVIEW_SIZE = 512 * 1024
 PUBLIC_FRAME = "templates/frames/STANDARD_IEC_A4_LANDSCAPE.fn1"

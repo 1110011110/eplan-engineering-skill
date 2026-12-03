@@ -290,7 +290,14 @@ def gate(args):
         with tempfile.TemporaryDirectory(prefix="eplan-release-", dir=target.parent) as scratch_dir:
             scratch = Path(scratch_dir)
             working = scratch / "working"
-            record(*native("create-seed", project, working), step="working-copy", expected=working / "seed-report.json")
+            project_options = specification.get("project")
+            title = project_options.get("titleBlock") if isinstance(project_options, dict) else None
+            identity = []
+            for key in ("author", "editor"):
+                if isinstance(title, dict) and isinstance(title.get(key), str) and title[key].strip():
+                    identity.extend(["--" + key, title[key]])
+            record(*native("create-seed", project, working, *identity), step="working-copy",
+                   expected=working / "seed-report.json")
             projects = list(working.glob("*.elk"))
             if len(projects) != 1:
                 raise GateFailure("Expected one isolated native project")
