@@ -53,6 +53,8 @@ description: "规划和验收 EPLAN 电气工程。适用于工业自动化 A4 �
 | 收集和预检工程资料 | [R01 输入表](references/02-excel-intake-schema.md) | 正式记录、跨表引用闭合、原厂资料与采购型号 |
 | 精确查号、选宏、增量入库 | [Data Portal 与部件库](references/03-dataportal-sync.md) | 精确型号与变体、真 2D、库和资源校验、备份 |
 | 原生出图、审图和交付 | [原生工程与验收](references/04-native-workflow-and-qa.md) · [API 实战手册](references/05-eplan-api-playbook.md) | 宿主能力、代表回路、独立 API 回读和 PDF 视觉验收 |
+| 查符号变体针脚与缺型号初选 | [符号速查与默认初选库](references/08-symbol-cheatsheet-and-starter-bom.md) | 37 个原生符号/55 变体锚点、未测偏移 `probe-geometry` 与 28 个公版初选件 |
+| 用高层电路积木与自适应排版构建 | [高层电路积木与排版助手](references/07-dsl-circuit-blocks.md) | 6 类标准回路积木、`AutoColumns`、90° 竖排与安装板自动选比例 |
 
 ## GitHub Star
 
@@ -79,9 +81,9 @@ description: "规划和验收 EPLAN 电气工程。适用于工业自动化 A4 �
 | 适用回路 | 生成路径 |
 | --- | --- |
 | 交流、24 V、直启、变频、伺服、网络、PLC、现场、安全、总览、安装板、柜门，共 12 类标准工业页 | `compile_intake_to_spec.py --layout-mode auto` 编译项目规格，再用 `EplanApiLauncher.exe generate-pages` 批量生成。布局模式由规格各页的 layoutMode 字段决定。 |
-| 超出声明式模板的复杂非标回路 | 用内置 `EplanSchematicDsl` 编写可复现的项目构建器，经 `EplanApiLauncher.exe run-builder` 在隔离授权副本内生成。固定项目输入、构建器源码和构建版本，保留生成记录。 |
+| 超出声明式模板的复杂非标回路 | 用内置 `EplanSchematicDsl`（含[6 类高层电路积木与自适应排版助手](references/07-dsl-circuit-blocks.md)）编写可复现的项目构建器，经 `EplanApiLauncher.exe run-builder` 在隔离授权副本内生成。固定项目输入、构建器源码和构建版本，保留生成记录。 |
 
-两条路径使用完全相同的 `release_gate.py` 硬门禁、全量规划页、原生证据和视觉检查。调用前用 `probe-geometry` 回读实际图框、栅格和原生引脚位置。纯文本模型按 `verify-all` 的原生几何与连接明细、PDF 报告的 `repairHints` 迭代修复。复杂回路由构建器基于实测几何生成。
+两条路径在启动 EPLAN 前均可先用 `python scripts/check_blueprint.py --spec project-spec.json` 在 1 秒内完成供电树、中断点配对、I/O 与 IP 唯一性、安装板空间数学与页段预检；缺选型或查符号变体时优先查[符号速查与默认初选库](references/08-symbol-cheatsheet-and-starter-bom.md)。两条路径使用完全相同的 `release_gate.py` 硬门禁、全量规划页、原生证据和视觉检查（可加 `--redline-dir` 导出红框全页图与 3× 局部放大裁图辅助视觉修复）。调用前用 `probe-geometry` 回读实际图框、栅格和原生引脚位置。纯文本模型按 `verify-all` 的原生几何与连接明细、PDF 报告的 `repairHints` 和 `layoutAdjustmentHints` 迭代修复。复杂回路由构建器基于实测几何生成。
 
 先生成一页实际项目代表回路。代表页须有标题和实连通，`verify-all` 和 PDF 门禁退出码均为 `0`，且 `openDevicePins`、`floatingFunctions`、`outOfFramePlacements`、`missingPageTitles` 和 `multiplePowerSuppliesPerPage` 均为 `0`。图框空间不足时合理拆页并回读所有中断点。代表页通过后立即扩展其余页面。详见[双引擎、源图覆盖与验收](references/04-native-workflow-and-qa.md)。
 
@@ -153,7 +155,8 @@ python scripts/init_local_config.py --auto --dry-run
 | [生成工程输入表](scripts/generate_intake_template.py) | `python scripts/generate_intake_template.py --output intake.xlsx` |
 | [只读预检工程输入表](scripts/inspect_intake.py) | `python scripts/inspect_intake.py --workbook intake.xlsx --check-refs --strict --output intake-report.json` |
 | [编译 R01 工程规格](scripts/compile_intake_to_spec.py) | `python scripts/compile_intake_to_spec.py --workbook intake.xlsx --output project-spec.json` |
-| [查询公版器件数据](scripts/query_catalog.py) | `python scripts/query_catalog.py --order-number NDR-120-24 --brand MW` |
+| [全机电气蓝图预检](scripts/check_blueprint.py) | `python scripts/check_blueprint.py --spec project-spec.json --output blueprint-report.json` |
+| [查询公版器件、符号与初选库](scripts/query_catalog.py) | `python scripts/query_catalog.py --order-number NDR-120-24 --brand MW` · `--starter-bom` · `--symbol-cheatsheet` |
 | [公开精确查号](scripts/partscheck_match.py) | `python scripts/partscheck_match.py --model 6GK5008-0BA10-1AB2 --brand SIE --region global --check-2d` |
 | [本机环境预检](scripts/preflight_env.py) | `python scripts/preflight_env.py --eplan-version auto` |
 | [一键初始化](setup.ps1) | `.\setup.ps1 -DryRun` 或 `python scripts/bootstrap_runtime.py --dry-run` |
@@ -162,7 +165,7 @@ python scripts/init_local_config.py --auto --dry-run
 | [工程与采购对账](scripts/diff_bom_procurement.py) | `python scripts/diff_bom_procurement.py --inspect verify/inspect.json --workbook intake.xlsx --fail-on-diff` |
 | [源图覆盖](scripts/check_source_coverage.py) | `python scripts/check_source_coverage.py --source-manifest source-manifest.json --inspect verify/inspect.json --output coverage.json` |
 | [一键交付门禁](scripts/release_gate.py) | `python scripts/release_gate.py --project project.elk --plan project-spec.json --launcher runtime/local-bin/EplanApiLauncher.exe --output-dir review --delivery-mode design-review --eplan-check eplan-check.json --source-manifest source-manifest.json` |
-| [PDF 视觉门禁](scripts/qa_pdf_visual.py) | `python scripts/qa_pdf_visual.py export.pdf --workers auto --output visual.json` |
+| [PDF 视觉门禁与红框裁图](scripts/qa_pdf_visual.py) | `python scripts/qa_pdf_visual.py export.pdf --workers auto --redline-dir redlines --output visual.json` |
 | [生成交付包](scripts/package_release.py) | `python scripts/package_release.py --release-dir release --output-zip release.zip` |
 | [静态发布核验](scripts/inspect_release.py) | `python scripts/inspect_release.py --release-dir release --archive release.zip` |
 | [开源分享前检查](scripts/privacy_audit.py) | `python scripts/privacy_audit.py --root .` |

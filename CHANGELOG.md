@@ -1,5 +1,13 @@
 # Changelog
 
+## [2.2.0]
+
+- Add six high-level native circuit blocks (`AddPower24VComb`, `AddSensor3WireLoop`, `AddButtonDiLoop`, `AddValveDoLoop`, `AddSafetyDualChannelBlock`, `AddMotorStarterColumn`) and three adaptive layout helpers (`AutoColumns`, `ShouldRotateLabel90`, `SelectOptimalPanelScale`) to `EplanSchematicDsl`, documented in `references/07-dsl-circuit-blocks.md`.
+- Ship an evidence-backed symbol pin cheatsheet (`catalog/symbol-pin-cheatsheet.json`, 37 symbols / 55 variants) and a verified Starter BOM catalog (`catalog/starter-bom.json`, 21 roles / 28 exact catalog parts with dimensions), exposed via `scripts/query_catalog.py --symbol-cheatsheet` and `--starter-bom` and documented in `references/08-symbol-cheatsheet-and-starter-bom.md`.
+- Add fast offline whole-project electrical blueprint preflight (`scripts/check_blueprint.py`) checking power trees, interruption-point pairing, I/O and IP uniqueness, panel rail space math, and page-band ordering in under a second before launching EPLAN.
+- Upgrade `scripts/qa_pdf_visual.py` with `--redline-dir` / `--redline-scale` annotated full-page redlines, 3× zoomed local finding crops, `contentFillRatio`, `balanceScore`, and millimeter-level `layoutAdjustmentHints`.
+- Rebuild and double-verify EPLAN 2027 prebuilt runtime assets and verify EPLAN 2025 compilation with zero warnings.
+
 ## [2.1.3]
 
 - Add a cross-model drawing guide for complete circuits, power and cable tracing, panel assembly, and page-by-page review. Link it from the skill entry point, drawing standards, and native QA workflow.

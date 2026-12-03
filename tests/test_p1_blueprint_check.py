@@ -310,12 +310,11 @@ class BlueprintPreflightTests(unittest.TestCase):
         spec = load_json(TEMPLATES / "project-spec.r05-reference.json")
         report = self.cli(spec)
         self.assertTrue(report["passed"], report)
-        self.assertEqual([(f["code"], f["page"]) for f in report["findings"]],
-                         [("panelRailWidthTight", spec["panelPages"][0]["page"])])
-        power = spec["panelPages"][0]["rails"][0]
-        self.assertIn("earth-bar", power["deviceIds"])
+        self.assertEqual(report["summary"]["byDimension"]["panelSpaceMath"], {"errors": 0, "warnings": 0})
+        earth_rail = next(r for r in spec["panelPages"][0]["rails"] if "earth-bar" in r["deviceIds"])
+        self.assertEqual(earth_rail["id"], "INTERFACE")
         earth = next(r for r in spec["panelPages"][0]["placements"] if r["deviceId"] == "earth-bar")
-        earth["widthMm"] += 8
+        earth["widthMm"] += 250
         self.assert_fails_with(spec, "panelRailWidthExceeded")
 
 

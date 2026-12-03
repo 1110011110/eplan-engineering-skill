@@ -39,13 +39,18 @@ class SkillContractTests(unittest.TestCase):
 
         self.assertEqual(list(sections)[:3], ["默认制图规则告知协议", "工程师出图心智与完整回路原则", "任务入口"])
         rows = [line for line in sections["任务入口"].splitlines(keepends=True) if line.startswith(b"|")]
-        self.assertGreaterEqual(len(rows), 3)
+        self.assertGreaterEqual(len(rows), 9)
         first_link = rows[2].decode("utf-8").split("|")[2].strip()
         self.assertEqual(first_link, f"[工程师出图心智与完整回路]({MINDSET_GUIDE})")
         self.assertTrue((ROOT / MINDSET_GUIDE).is_file())
-        original_table = b"".join(rows[:2] + rows[3:])
+        original_table = b"".join(rows[:2] + rows[3:7])
         self.assertEqual(sha256(original_table).hexdigest(),
                          "77a0c35a87d6a290166d32f4e8a6562db91739d33a856f1c13dda1e67c8f143d")
+        extra_links = {row.decode("utf-8").split("|")[2].strip() for row in rows[7:]}
+        self.assertIn("[符号速查与默认初选库](references/08-symbol-cheatsheet-and-starter-bom.md)", extra_links)
+        self.assertIn("[高层电路积木与排版助手](references/07-dsl-circuit-blocks.md)", extra_links)
+        self.assertTrue((ROOT / "references/07-dsl-circuit-blocks.md").is_file())
+        self.assertTrue((ROOT / "references/08-symbol-cheatsheet-and-starter-bom.md").is_file())
 
     def test_cross_model_redraw_and_release_requirements(self):
         text = (ROOT / "SKILL.md").read_text(encoding="utf-8")

@@ -1,5 +1,9 @@
 # EPLAN 2027 prebuilt runtime
 
+## v2.2.0 build
+
+Two clean Roslyn builds against EPLAN 2027.0.3.27481 produced identical SHA256 digests for all nine distributed files. Only `EplanApiRuntime.dll` changed since v2.1.3, adding the six high-level `EplanSchematicDsl` circuit blocks (`EplanSchematicDsl.CircuitBlocks.cs`) and three adaptive layout helpers (`EplanSchematicDsl.Layout.cs`). The API kit also compiled with zero warnings against EPLAN 2025.0.3.23821 using both the Framework C# 5 compiler and Roslyn. [Distributed hashes](checksums.sha256)
+
 ## v2.1.3 build
 
 Two clean builds against EPLAN 2027.0.3.27481 produced the same SHA256 for each of the nine distributed files. The two files updated since v2.1.2 are `EplanApiLauncher.exe` and `EplanApiRuntime.dll`. The runtime includes the native drawing-detail, interruption-route and network-schedule generators. The API kit also compiled against EPLAN 2025.0.3.23821 with the Framework C# 5 compiler. Two additional clean Roslyn builds against the 2025 references produced byte-identical launcher, runtime and launcher configuration files. [Distributed hashes](checksums.sha256)

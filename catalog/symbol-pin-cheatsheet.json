@@ -738,7 +738,7 @@
       ],
       "evidence": [
         {
-          "path": "examples/r05-builder-example.cs",
+          "path": "runtime/eplan-api-kit/EplanSchematicDsl.CircuitBlocks.cs",
           "anchor": "\"SPECIAL\", \"DCP\""
         },
         {
