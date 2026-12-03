@@ -41,6 +41,8 @@
 
 ## 器件、端子与部件号
 
+常规原理图器件优先使用 `EplanSchematicDsl` 的标准 IEC 符号封装。三相电机用 `AddMotor3Phase`，电磁阀用 `AddSolenoidValve`，接触器和继电器线圈及触点用 `AddCoil`、`AddContactNO`、`AddContactNC`，按钮、急停、指示灯和三线传感器分别用 `AddPushButton`、`AddEmergencyStop`、`AddPilotLamp` 和 `AddSensor3Wire`。按实际机构、常开常闭、原生引脚和连接功能选变体。严禁用 `AddDeviceBox` 空白蓝方框批量替代这些标准符号。
+
 可复用目录按品牌和精确订货号记录公开尺寸、针脚及证据。`null` 是未知值，系列资料只用于核对。实际放置前确认本机原生部件号、宏变体和 RT=6，工艺回路以实装针脚为准。[公版器件目录](../catalog/verified-parts.json) · [目录查询](../scripts/query_catalog.py)
 
 - 器件短号采用 `<整数主页><字母><序号>`，例如 `50KM1`、`200SQ2`。线圈与触点等多处表达共用完整身份，页号随功能身份管理。端子排以首次定义主页编号，如 `200XT1`，续页沿用。普通控制导线可用 `<整数主页>-<两位流水号>`，例如 `200-01`。PLC 地址、导线号、电位、插头针号、电缆芯号和端子号分别保存。
@@ -131,6 +133,8 @@
 
 ## 网络拓扑与编号
 
+新电脑缺少 Data Portal 交换机原理图宏时，按已核实的机身毫米尺寸、端口数量与朝向，用 `create-2d-macro --representation schematic --category switch` 离线生成 `RT=1` 工业 2D 交换机面板宏。将输出报告的 `switchPortAnchors` 交给 `AutoNetwork`，回读原生连接和端口编号。[交换机宏与接点](05-eplan-api-playbook.md)
+
 - 交换机 2D 实物宏居中，在物理端口叠加 `SPECIAL:NWB1CPPO`，按口序扇出且从外壳边缘引线避铭牌。对端卡片边线嵌入同一设备的 `Circuit` 态网口端到端直连，详页对应 `Overview`。用 `FUNC_PLCPAIRCROSSREFERENCE`（`20301`）显示成对页格、生成双向跳转。跨柜主干使用成对中断点，跨柜副段指向同一主电缆。
 - 总览含实际端口、源/目标位置、站名、IP、敷设区域和长度。已自带独立电控的外部成套设备以卡片和接入电缆表达，进入全机 IP 表，按供货边界计物料。
 - RS232 约 15 m 可作为核查远距离链路的参考，距离容限依手册、速率与线路环境。较远时在 `+b01` 等现场盒就地转以太网，多终端可配本地 24V 电源和工业交换机，保留扩展口并汇聚为主干。西门子 `6GK5008-0BA10-1AB2` 是 8 口交换机工程示例，核实供电及环境适用性。远程 I/O 可按实际柜或远程控制箱配置，站硬件与公共供电各维护一份。
@@ -139,6 +143,8 @@
 - 远距离跨区采用单模单纤 WDM 时，按实际距离和损耗核对收发器与配对 A/B 端、光纤和连接器。逐端核对收发器供电电压与适配器。室外或机械风险区域按敷设条件核定铠装与接口，采购时按实际路径留长度和适用冷备芯。
 
 ## 安装板、柜门和原生清单
+
+无企业母版时，用 `create-seed --from-eplan-base` 或可用的 `.zw9` 基础模板新建工程，应用 `--frame templates/frames/STANDARD_IEC_A4_LANDSCAPE.fn1 --apply-frame` 与 `--forms templates/forms/STANDARD_PANEL_4COL.f18`。缺本机部件库时，用 `sync-articles` 在隔离工程 `project.Articles` 内补齐公版器件的毫米尺寸、类型号、订货号和详细 `RT=6` `.ema`。`generate-pages` 也会自动补齐已有公版记录中的缺项。回读 `/800` 四列清单的第 4 列“类型号”。[新电脑建种子与验收](04-native-workflow-and-qa.md)
 
 - `/800` 使用原生安装板 `PAN`，`/805` 将真实 DXF 门板与原生放置对象配准。设置真实 `PAGE_SCALE`，所有机械对象以 1:1 毫米输入。实装件通过 `MountingPanelService.CreateArticlePlacement` 形成原生 `PANP`，使用真实 `RT=6` 外形，核对净深、孔位、线槽、散热和检修空隙。以非主功能放置避免 BOM 重计。
 - 安装板有空余导轨或可调整空间时，必须在可扩展的 PLC 或每排远程 I/O 右侧留连续导轨，并在 `/800` 以虚线框标注 “I/O 扩展预留区”。移开阻挡该区域的断路器、交换机或继电器。项目只扩远程 I/O 时，余量集中在各远程 I/O 排。默认参考可留 2–5 块标准模块或约 100–250 mm，实际余量依模块宽度、端盖、拆装及线槽净距校核。PLC、交换机、光纤收发器、运维或协议网关和远程 I/O 耦合器优先在同排就近集中，对照端口方向、跳线实尺和弯曲半径。以 `panelLayout.plcIoExpansion` 记录项目覆盖。

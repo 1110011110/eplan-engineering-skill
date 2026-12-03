@@ -44,7 +44,7 @@ Clone a reviewed revision or unpack the release. Run the [cross-client installer
 | Claude Code | `claude` | <code>~/&#46;claude/skills/eplan-engineering</code> or under `CLAUDE_CONFIG_DIR` |
 | Gemini (Antigravity) | `gemini` | <code>~/&#46;gemini/config/skills/eplan-engineering</code> |
 
-Use `-TargetDir` to choose the final skill directory and `-Force` to update an existing EPLAN skill copy. Open a new session in the client after installation. The installer reports its destination, local config path, and setup status. [Configuration and client discovery](references/06-config-and-sync.md)
+Use `-TargetDir` to choose the final skill directory and `-Force` to update an existing EPLAN skill copy. Open a new session in the client after installation. The installer reports its destination, local config path, and setup status. Upgrade backups go to `%LOCALAPPDATA%\eplan-engineering-skill\backups\` or the system temporary directory when `LOCALAPPDATA` is unset. Use `-BackupRoot` to select a location outside the client scan folders. Upgrades keep the newest two backups per client and remove legacy backup folders from the skills directory so the client finds a single `SKILL.md`. [Configuration and client discovery](references/06-config-and-sync.md)
 
 `-RunSetup` uses Python 3.10 or later to detect EPLAN 2025, 2026, or 2027, create a local config, and prepare the native CLI and Python dependencies when a matching installation is available. The skill installs with the open R05 drawing defaults on computers without EPLAN. Select optional company assets with the [local config initializer](scripts/init_local_config.py).
 
@@ -59,6 +59,14 @@ Choose a `.zw1` or `.zw9` master, a `.fn1` frame, and an `.alk` parts database w
 Setup prefers the checksum-verified first-party binaries for EPLAN 2027. It builds for the detected EPLAN installation on 2025 and 2026. Use `setup.ps1 -DryRun` to review the runtime deployment or `setup.ps1 -Rebuild` to build from source. [Runtime setup](setup.ps1) · [Build provenance](runtime/prebuilt/eplan2027/BUILD_PROVENANCE.md)
 
 Excel commands require `openpyxl`. Use `--no-examples` for a blank R01 workbook. Add `--strict` after entering verified formal records. The inspector reads the workbook without saving or recalculating it. You can call scripts by absolute path from any project directory, and the preflight and catalog tools discover project settings from that working directory.
+
+## Cold start on a new computer
+
+Run `install-skill.ps1 -Clients all -RunSetup` and use the matching local EPLAN installation and license. This workflow starts without an existing project, company master data, a parts database, or Data Portal macros.
+
+1. Create an isolated project using `create-seed --from-eplan-base` or an available `.zw9` basic project template. Pass `--frame templates/frames/STANDARD_IEC_A4_LANDSCAPE.fn1 --apply-frame` and `--forms templates/forms/STANDARD_PANEL_4COL.f18`. Use `--author` and `--company` to fill in project metadata as needed.
+2. Use `sync-articles` to populate `project.Articles` with matching public catalog records including dimensions, type designations, order numbers, and detailed `RT=6` `.ema` macros. `generate-pages` also fills gaps for matching catalog entries. Verify the type designation in column 4 of the embedded parts list on `/800`.
+3. If the Data Portal switch macro is unavailable, generate an offline industrial 2D switch faceplate with `create-2d-macro --representation schematic --category switch`. Use the resulting `RT=1` schematic macro and copy the report's `switchPortAnchors` directly into the `AutoNetwork` page specification. Generate all planned pages and verify the native project and PDF. [Native workflow and QA](references/04-native-workflow-and-qa.md)
 
 ## Run a script
 
