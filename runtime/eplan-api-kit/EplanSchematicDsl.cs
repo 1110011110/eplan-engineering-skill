@@ -14,7 +14,7 @@ using G = Eplan.EplApi.DataModel.Graphics;
 namespace EplanEngineering.Runtime
 {
     /// <summary>Native drawing helpers. Coordinates are in page model units.</summary>
-    public static class EplanSchematicDsl
+    public static partial class EplanSchematicDsl
     {
         public enum TeeStem { Down, Right, Up, Left }
         public enum TerminalKind { FeedThrough, ProtectiveEarth, Neutral }
