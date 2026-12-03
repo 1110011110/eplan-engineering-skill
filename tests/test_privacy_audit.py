@@ -10,7 +10,7 @@ import sys
 import tempfile
 import unittest
 
-from scripts.privacy_audit import audit
+from scripts.privacy_audit import PUBLIC_PANEL_FORM, audit
 
 
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "privacy_audit.py"
@@ -161,6 +161,31 @@ class PrivacyAuditTests(unittest.TestCase):
         (self.root / "data.bin").write_bytes(b"\x01\0\0")
         self.assertEqual({f["kind"] for f in audit(self.root)["findings"]},
                          {"prebuilt-manifest", "blocked-file", "unregistered-binary"})
+
+    def test_only_the_bundled_panel_form_path_is_allowed(self):
+        public_form = self.root / PUBLIC_PANEL_FORM
+        public_form.parent.mkdir(parents=True)
+        shutil.copyfile(SCRIPT.parents[1] / PUBLIC_PANEL_FORM, public_form)
+        self.assertTrue(audit(self.root)["passed"])
+        shutil.copyfile(public_form, self.root / public_form.name)
+        self.assertEqual(audit(self.root)["findings"], [{"path": public_form.name, "kind": "blocked-file"}])
+
+    def test_bundled_panel_form_rejects_invalid_xml_and_sensitive_values(self):
+        public_form = self.root / PUBLIC_PANEL_FORM
+        public_form.parent.mkdir(parents=True)
+        original = (SCRIPT.parents[1] / PUBLIC_PANEL_FORM).read_text(encoding="utf-8")
+        encoded_path = "".join(f"&#{ord(char)};" for char in software_path())
+        for changed, expected in (
+            (original.replace('Type="Form"', 'Type="Frame"'), "unreadable"),
+            (original.replace('SourceProject=""', 'SourceProject="LocalProject"'), "unreadable"),
+            (original.replace('A941="22002"', 'A941="22003"'), "unreadable"),
+            (original.replace("<EplanPxfRoot", "<!DOCTYPE EplanPxfRoot>\n<EplanPxfRoot"), "unreadable"),
+            (original.replace('A4017=""', f'A4017="{encoded_path}"', 1), "software-install-path"),
+            (original.replace("Table title & Form name", "Table title " + software_path()), "software-install-path"),
+        ):
+            with self.subTest(expected=expected):
+                public_form.write_text(changed, encoding="utf-8")
+                self.assertIn(expected, {item["kind"] for item in audit(self.root)["findings"]})
 
     def test_binary_strings_ascii_and_unaligned_utf16le(self):
         private_ascii = software_path()

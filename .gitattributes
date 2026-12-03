@@ -3,3 +3,4 @@
 *.dll binary
 *.exe binary
 templates/frames/STANDARD_IEC_A4_LANDSCAPE.fn1 -text diff
+templates/forms/STANDARD_PANEL_4COL.f18 -text diff

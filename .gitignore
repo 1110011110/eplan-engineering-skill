@@ -39,6 +39,7 @@ merge.lock
 !/templates/frames/STANDARD_IEC_A4_LANDSCAPE.fn1
 *.[eE][mM][aApP]
 *.[fF]18
+!/templates/forms/STANDARD_PANEL_4COL.f18
 *.[sS][dD][bB]
 *.[pP][dD][bB]
 

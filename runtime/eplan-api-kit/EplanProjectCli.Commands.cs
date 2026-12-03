@@ -9,6 +9,7 @@ using System.Linq;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Web.Script.Serialization;
+using Eplan.EplApi.ApplicationFramework;
 using Eplan.EplApi.Base;
 using Eplan.EplApi.DataModel;
 using Eplan.EplApi.HEServices;
@@ -189,9 +190,9 @@ namespace EplanEngineering.Runtime
             if (Directory.Exists(templates))
             {
                 string configured = Path.GetFullPath(templates);
-                string parent = Path.GetDirectoryName(configured.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
-                if (parent != null) roots.Add(Path.Combine(parent, "CM"));
                 roots.Add(configured);
+                string parent = Path.GetDirectoryName(configured.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
+                if (parent != null) roots.AddRange(new[] { Path.Combine(parent, "EPLAN"), Path.Combine(parent, "CM") });
             }
             if (Directory.Exists(data))
                 roots.AddRange(new[] { "Templates", "Vorlagen", "模板" }.Select(name => Path.Combine(data, name)));
@@ -201,7 +202,7 @@ namespace EplanEngineering.Runtime
         private static string FindStandardBase(IEnumerable<string> roots)
         {
             var directories = roots.Where(Directory.Exists)
-                .SelectMany(root => new[] { Path.Combine(root, "CM"), root })
+                .SelectMany(root => new[] { root, Path.Combine(root, "EPLAN"), Path.Combine(root, "CM") })
                 .Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
             foreach (string name in new[] { "IEC_bas001.zw9", "GB_bas001.zw9" })
                 foreach (string directory in directories)
@@ -210,6 +211,40 @@ namespace EplanEngineering.Runtime
                     if (File.Exists(candidate)) return Path.GetFullPath(candidate);
                 }
             throw new FileNotFoundException("No IEC_bas001.zw9 or GB_bas001.zw9 was found in the EPLAN template directories. Supply a .zw9 path.");
+        }
+
+        private static bool CreateSeedFromBase(ProjectManager manager, string projectPath, string input)
+        {
+            Project created;
+            bool upgraded = false;
+            try { created = manager.CreateProject(projectPath, input); }
+            catch (ProjectCreationException error)
+            {
+                if (File.Exists(projectPath) || Directory.Exists(Path.ChangeExtension(projectPath, ".edb")))
+                    throw;
+                // EPLAN upgrades .zw9 files in place. Run it only on a private copy.
+                string staging = Path.Combine(Path.GetTempPath(), "eplan-seed-base-" + Guid.NewGuid().ToString("N"));
+                Directory.CreateDirectory(staging);
+                try
+                {
+                    string copy = Path.Combine(staging, Path.GetFileName(input));
+                    File.Copy(input, copy);
+                    File.SetAttributes(copy, FileAttributes.Normal);
+                    var context = new ActionCallingContext();
+                    context.AddParameter("Project", copy);
+                    context.AddParameter("BaseProject", "1");
+                    context.AddParameter("PackOriginalProject", "0");
+                    if (!new CommandLineInterpreter().Execute("XPrjActionUpgradeProjects", context))
+                        throw new InvalidOperationException("EPLAN could not upgrade a temporary copy of the basic project.", error);
+                    created = manager.CreateProject(projectPath, copy);
+                    upgraded = true;
+                }
+                finally { Directory.Delete(staging, true); }
+            }
+            if (created == null || !created.IsValid)
+                throw new InvalidOperationException("EPLAN did not create a project from the basic template.");
+            created.Close();
+            return upgraded;
         }
 
         private static int CreateSeed(ProjectManager manager, string input, string outputDirectory,
@@ -231,13 +266,9 @@ namespace EplanEngineering.Runtime
             string projectPath = Path.Combine(outputDirectory, projectName + ".elk");
             Directory.CreateDirectory(outputDirectory);
             string sourceType = Path.GetExtension(input).ToLowerInvariant();
+            bool baseUpgraded = false;
             if (sourceType == ".zw9")
-            {
-                var created = manager.CreateProject(projectPath, input);
-                if (created == null || !created.IsValid)
-                    throw new InvalidOperationException("EPLAN did not create a project from the basic template.");
-                created.Close();
-            }
+                baseUpgraded = CreateSeedFromBase(manager, projectPath, input);
             else if (sourceType == ".zw1")
                 new Restore().Project(new StringCollection { input }, outputDirectory, projectName, false, true);
             else
@@ -302,7 +333,7 @@ namespace EplanEngineering.Runtime
             }
             finally { check.Close(); }
             WriteProjectReport(Path.Combine(outputDirectory, "seed-report.json"), "create-seed", version, projectName, false,
-                new { passed = true, project = projectPath, source = input,
+                new { passed = true, project = projectPath, source = input, baseUpgraded,
                     keptPages = retained, removedPages = removed, embeddedForms = forms, importedForms,
                     plotFrame = frame, applyFrame, defaultFrameVerified = frame != null });
             WriteJson(Path.Combine(outputDirectory, "eplan-working-copy.json"),

@@ -60,6 +60,7 @@ REFERENCE_PREVIEW = re.compile(r"examples/r05-reference/page-(?:010|020|050|105|
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 MAX_PREVIEW_SIZE = 512 * 1024
 PUBLIC_FRAME = "templates/frames/STANDARD_IEC_A4_LANDSCAPE.fn1"
+PUBLIC_PANEL_FORM = "templates/forms/STANDARD_PANEL_4COL.f18"
 
 TEXT_SUFFIXES = {
     ".md", ".py", ".txt", ".json", ".yaml", ".yml", ".xml", ".toml", ".ini", ".csv", ".ps1", ".cs",
@@ -93,6 +94,33 @@ def validate_public_frame(content):
             or root.get("Source") or root.get("SourceProject")
             or frame is None or frame.get("A902") != name):
         raise ValueError("The public plot frame has unexpected identity or source metadata")
+
+
+def validate_public_panel_form(content: str | None) -> ElementTree.Element:
+    if content is None or re.search(r"<!DOCTYPE|<!ENTITY|<\?(?!xml\s)", content, re.IGNORECASE):
+        raise ValueError("Expected a standalone native panel-form XML asset")
+    root = ElementTree.fromstring(content)
+    name = "STANDARD_PANEL_4COL"
+    if (root.tag != "EplanPxfRoot" or root.get("Type") != "Form" or root.get("Name") != name
+            or any(root.get(key) != "" for key in ("Source", "SourceProject", "Description"))
+            or len(root) != 1 or root[0].tag != "O51"):
+        raise ValueError("The public panel form has unexpected identity or source metadata")
+    form = root[0]
+    settings = form.findall("P11")
+    placeholders = [(field.get("A941"), field.get("A943"), field.get("A942"))
+                    for field in form.findall("O52")]
+    if (form.get("A902") != name or form.get("A901") != "29" or len(settings) != 1
+            or settings[0].get("P18061") != "4"
+            or any(settings[0].get(key) != "EPL" for key in ("P14020", "P14022"))
+            or placeholders != [("20450", "20000", "0"), ("20008", "20063", "0"),
+                                ("20011", "20063", "0"), ("22002", "117", "0")]
+            or any(node.tag not in {"P11", "O30", "O31", "O52", "O53", "O128"} for node in form)
+            or any([child.tag for child in node] != (["S54x505"] if node.tag in {"O30", "O52", "O53"} else [])
+                   for node in form)
+            or any(len(node) for node in form.iter("S54x505"))
+            or any((node.text or "").strip() or (node.tail or "").strip() for node in root.iter())):
+        raise ValueError("The public panel form must contain the four native enclosure-legend columns")
+    return root
 
 
 def scan_text(path: Path) -> str | None:
@@ -403,7 +431,9 @@ def audit(root: Path, extra_terms=(), *, respect_gitignore: bool = False) -> dic
                 except (OSError, ValueError) as error:
                     findings.append({"path": shown, "kind": "invalid-reference-preview", "reason": str(error)})
                 continue
-            if path.suffix.lower() in BLOCKED and path not in permitted_binaries and shown != PUBLIC_FRAME:
+            if path.suffix.lower() in BLOCKED and path not in permitted_binaries and not (
+                name in files and shown in {PUBLIC_FRAME, PUBLIC_PANEL_FORM}
+            ):
                 findings.append({"path": shown, "kind": "blocked-file"})
                 if name in folders:
                     folders.remove(name)
@@ -424,6 +454,12 @@ def audit(root: Path, extra_terms=(), *, respect_gitignore: bool = False) -> dic
                 content = scan_text(path)
                 if shown == PUBLIC_FRAME:
                     validate_public_frame(content)
+                elif shown == PUBLIC_PANEL_FORM:
+                    form = validate_public_panel_form(content)
+                    # XML character references can hide sensitive strings from the raw scan.
+                    for kind, pattern in patterns.items():
+                        if any(pattern.search(value) for node in form.iter() for value in node.attrib.values()):
+                            findings.append({"path": shown, "kind": kind, "reason": "panel form XML attribute"})
             except (OSError, ValueError, ElementTree.ParseError) as error:
                 findings.append({"path": shown, "kind": "unreadable", "reason": str(error)})
                 continue

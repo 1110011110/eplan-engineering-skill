@@ -41,6 +41,7 @@ python scripts/inspect_intake.py --workbook "<项目输入.xlsx>" --strict
 先在新电脑运行 `install-skill.ps1 -Clients all -RunSetup`，用匹配的 EPLAN 安装和许可证准备 CLI。以下流程可在没有企业母版、已部署部件库或 Data Portal 宏时使用。[安装与配置](06-config-and-sync.md)
 
 1. 用 `create-seed --from-eplan-base` 在空输出目录新建隔离工程，也可提供可用的 `.zw9` 基础模板。传入 `--frame templates/frames/STANDARD_IEC_A4_LANDSCAPE.fn1 --apply-frame` 和 `--forms templates/forms/STANDARD_PANEL_4COL.f18`。按需给 `--author`、`--company` 传入项目值。根据 `seed-report.json` 确认输出 `.elk`，回读随工程保存的图框、表单和标题栏。
+   当前版本需要升级旧 `.zw9` 时，CLI 调用 EPLAN 原厂升级动作处理临时副本，成功后在 `seed-report.json` 记录 `baseUpgraded: true`。
 2. 针对该 `.elk` 运行 `sync-articles`，用公版目录为识别出的器件补齐 `project.Articles` 中的真实毫米尺寸、类型号、订货号及详细 `RT=6` `.ema`。直接运行 `generate-pages` 时也会自动补齐已有公版记录中的缺项。按精确部件和变体回读宏与部件属性，再核对 `/800` 嵌入式清单第 4 列“类型号”。
 3. 缺交换机的 Data Portal 原理图宏时，运行 `create-2d-macro --representation schematic --category switch`，按已核实的外形和端口规格生成 `RT=1` 工业 2D 交换机面板 `.ema`。把报告中的 `switchPortAnchors` 用于 `AutoNetwork` 页规格，并用该宏生成和回读代表网络页。[原理图宏与锚点](05-eplan-api-playbook.md)
 4. 代表页通过后用 `generate-pages` 完成全部审定规划页。对所有安装板核对器件和表单，保留独立原生回读、原厂检查及 PDF 门禁证据。

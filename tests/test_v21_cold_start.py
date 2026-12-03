@@ -217,8 +217,14 @@ HARNESS_CASES = r"""
         Check(FindStandardBase(new[] { root }) == gb, "GB fallback");
         string iec = Path.Combine(standard, "IEC_bas001.zw9");
         File.WriteAllText(iec, "");
-        File.WriteAllText(Path.Combine(root, "IEC_bas001.zw9"), "");
-        Check(FindStandardBase(new[] { root }) == iec, "prefer official IEC template");
+        Check(FindStandardBase(new[] { root }) == iec, "prefer IEC over GB");
+        string installed = Path.Combine(root, "EPLAN", "IEC_bas001.zw9");
+        Directory.CreateDirectory(Path.GetDirectoryName(installed));
+        File.WriteAllText(installed, "");
+        Check(FindStandardBase(new[] { root }) == installed, "prefer current EPLAN folder over CM");
+        string configured = Path.Combine(root, "IEC_bas001.zw9");
+        File.WriteAllText(configured, "");
+        Check(FindStandardBase(new[] { root }) == configured, "prefer the configured IEC template");
     }
 
     private static void TestArticles(string scratch, string catalogPath)

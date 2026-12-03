@@ -51,7 +51,7 @@ namespace EplanEngineering.Runtime
                 case "build-reports": permitted = new[] { "--forms", "--export-pdf", "--scheme", "--backup-zw1",
                     "--base-zw9", "--verify-restore", "--verify-base", "--allow-incomplete", "--plan" }; break;
                 case "render-dxf": permitted = new[] { "--scale", "--offset", "--create-page", "--no-backup" }; break;
-                case "create-2d-macro": permitted = new[] { "--style", "--category" }.Concat(new[] { "--representation" }).ToArray(); break;
+                case "create-2d-macro": permitted = new[] { "--style", "--category", "--representation" }; break;
                 case "probe-geometry": permitted = new[] { "--page", "--library", "--symbol", "--variant" }; break;
                 default: permitted = new string[0]; break;
             }
@@ -106,7 +106,8 @@ namespace EplanEngineering.Runtime
             {
                 string specification = Path.GetFullPath(arguments[2]), macro = Path.GetFullPath(arguments[3]);
                 CheckMacroPaths(specification, macro, output);
-                macroGeometry = ReadMacroGeometry(specification, Option(options, "--style"), Option(options, "--category"));
+                macroGeometry = ReadMacroGeometry(specification, Option(options, "--style"), Option(options, "--category"),
+                                                  Option(options, "--representation"));
             }
             var application = new EplApplication { EplanBinFolder = variantBin, QuietMode = EplApplication.QuietModes.ShowNoDialogs };
             application.Init("Basic", false, false);

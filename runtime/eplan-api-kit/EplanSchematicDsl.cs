@@ -57,7 +57,22 @@ namespace EplanEngineering.Runtime
             }
             if (main && !String.IsNullOrWhiteSpace(partNumber))
             {
-                function.AddArticleReference(partNumber, articleVariant, 1);
+                try { function.AddArticleReference(partNumber, articleVariant, 1); }
+                catch (CannotAddArticleException)
+                {
+                    // A newly placed symbol may not have an article-reference record until the builder commits.
+                    // EPLAN materializes the indexed article properties when it saves the function.
+                    string current = function.Properties.FUNC_ARTICLE_PARTNR[1];
+                    if ((!String.IsNullOrWhiteSpace(current) &&
+                         !String.Equals(current, partNumber, StringComparison.OrdinalIgnoreCase)) ||
+                        !page.Project.Articles.Any(article =>
+                            String.Equals(article.PartNr, partNumber, StringComparison.OrdinalIgnoreCase) &&
+                            String.Equals(article.VariantNr, articleVariant, StringComparison.OrdinalIgnoreCase)))
+                        throw;
+                    function.Properties.FUNC_ARTICLE_PARTNR[1] = partNumber;
+                    function.Properties.FUNC_ARTICLE_VARIANT[1] = articleVariant;
+                    function.Properties.FUNC_ARTICLE_COUNT[1] = 1;
+                }
                 ShowArticlePartNr(function, new PointD(6, -4));
             }
             else if (main && pendingArticle)

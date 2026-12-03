@@ -37,7 +37,7 @@ if ($helpLines -match '[-/]deterministic\b') {
     $flags += @('/deterministic', "/pathmap:$PSScriptRoot=/_/eplan-api-kit")
 }
 
-$references = foreach ($name in @('Baseu', 'DataModelu', 'Systemu', 'HEServicesu', 'MasterDatau')) {
+$references = foreach ($name in @('Baseu', 'DataModelu', 'Systemu', 'HEServicesu', 'MasterDatau', 'AFu')) {
     $dll = Join-Path $PlatformBin "Eplan.EplApi.$name.dll"
     if (-not (Test-Path -LiteralPath $dll -PathType Leaf)) { throw "EPLAN API assembly was not found: $dll" }
     "/reference:$dll"

@@ -1,5 +1,13 @@
 # Changelog
 
+## [2.1.0]
+
+- Create isolated seeds from EPLAN basic projects with a bundled dynamic IEC A4 frame, a native four-column enclosure legend, and project author and company metadata. Upgrade an older `.zw9` through a temporary copy.
+- Populate project-local articles and bind detailed `RT=6` macros for panel placement. Generate offline `RT=1` switch and PLC outlines, with switch anchors for native Ethernet star layouts.
+- Add ten IEC schematic DSL helpers for motors, valves, relays, switches, lamps, sensors, and warning boxes. Preserve project-local part references through builder save and reopen.
+- Move installer backups outside client skill directories, clean legacy backup directories, and preserve private client configurations.
+- Verify native cold start on EPLAN 2027.0.3 and build the API kit against EPLAN 2025.0.3 and 2027.0.3. Ship nine reproducible EPLAN 2027 assets with SHA256 checksums.
+
 ## [2.0.1]
 
 - Clarify Mode B (new-design) intake interaction in `SKILL.md` and `references/04-native-workflow-and-qa.md`: when no formal R01 workbook is provided and no preference was stated, prompt the user to choose between reviewing an R01 draft first or generating a `design-review` native schematic with `待核` placeholders before closing R01 for `full-release`.
