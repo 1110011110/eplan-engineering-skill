@@ -22,7 +22,7 @@ description: "规划和验收 EPLAN 电气工程。适用于工业自动化 A4 �
 让电工从设备追到柜端子、选线并接回电源。画第一页前拉通供电树、跨页端点、电位隔离、端子与电缆四张账。按以下顺序开工。
 
 1. **先解析物料与 2D 宏。** 唯一入口是 [scripts/resolve_parts.py](scripts/resolve_parts.py)。① 只读模糊检索本机部件库 `.alk` / `.adb`，核准型号和变体，排查断链 JPG → ② 未命中或宏损坏时，解析器自动查官方 Data Portal。单独复查用 `partscheck_match.py --check-2d`，取得实际宏后核验 → ③ 两端均无干净 2D 时，按已核实尺寸自动手绘纯矢量 `RT=6` `.ema`。逐件对账 `resolved-parts.json`，以 `local_db`、`dataportal` 或 `procedural_2d` 标出来源，100% 闭合才进入落板。禁止猜 `PartNr` 前缀试撞 `LoadFromMasterdata()` 或把断链贴图宏放上安装板。[命令与判据](references/03-dataportal-sync.md)
-2. **再选生成引擎。** 对照九张高清 PNG；需要编写或改造业务回路时，优先复制完整可编译的 `R05FullReferenceBuilder`，按本工程数据改写 `/10`、`/20`、`/50`、`/105`、`/150`、`/800` 六类页。纯文本 Codex CLI 可直接读 C#。17 页 JSON 用于核对显式规格，三阀小例仅示范局部调用。[六页 C# 标杆](examples/r05-full-reference-builder.cs) · [九张标杆图](examples/r05-reference/README.md)
+2. **再选生成引擎。** 对照九张高清 PNG，按三条原生路径按需选用：① **通用/轻量模型首选免 C# 蓝图总编排**：用 `compile_r01_to_blueprint.py` 或蓝图模板编写纯 JSON，运行 `EplanApiLauncher.exe build-project-dsl BLUEPRINT.json WORKING.elk REPORT.json`（零 C# 5 样板、免手数 `StarSourceNets`、免手写 `HydrateCatalog`），直接调度 `v2.5.0` 全链路品牌无关通用构造器；② **标准页批量规格**：`compile_intake_to_spec.py --layout-mode auto` + `generate-pages`；③ **深度定制 C# 5**：基于 `v2.4.0`–`v2.5.0` 通用构造器（`HydrateFromResolvedParts`、`FinishProject` 内置 `AutoBalanceInterruptionStars`、`BuildOverviewAndRoutingPages`、`AddMainAcInlet`、`AddCabinetUtilityPage`、`BuildPower24VPages`、`BuildDrivePages`、`BuildPlcRackHardwarePages`、`AddEthernetSwitchTopology`、`BuildMultiCabinetNetworkPages`、`BuildPlcPages`、`BuildFieldMechanismPages`、`AddMultiPinHarness`、`BuildSafetyPages`、`BuildOperatorAndDoorPages`、`BuildCabinetPanels`、`EnsureStandardReports`）改写 `/10`、`/20`、`/50`、`/105`、`/150`、`/800` 六类页，底层微调对照 `R05FullReferenceBuilder`。纯文本模型可直接编辑 JSON 蓝图或 C#；17 页 JSON 核对显式规格。[免 C# 蓝图模板](templates/project-blueprint.example.json) · [通用构造器六页标杆](examples/r05-constructor-builder.cs) · [完整底层标杆](examples/r05-full-reference-builder.cs) · [九张标杆图](examples/r05-reference/README.md)
 3. **先精做一页，再展开全套。** 用 `probe-geometry` 实测代表页引脚，从真实电源经保护、负载追到回线，PE 连续。出柜散线经端子和原生 `CABDL`，航插与伺服成品线用 `StrandConnector`。保存重开，核对真实端点和高清图面后再扩展。[完整回路与逐页审图八问](references/00-engineering-mindset.md)
 
 ## 任务入口
@@ -35,7 +35,7 @@ description: "规划和验收 EPLAN 电气工程。适用于工业自动化 A4 �
 | 精确查号、选宏、增量入库 | [Data Portal 与部件库](references/03-dataportal-sync.md) | 精确型号与变体、真 2D、库和资源校验、备份 |
 | 原生出图、审图和交付 | [原生工程与验收](references/04-native-workflow-and-qa.md) · [API 实战手册](references/05-eplan-api-playbook.md) | 宿主能力、代表回路、独立 API 回读和 PDF 视觉验收 |
 | 查符号变体针脚与缺型号初选 | [符号速查与默认初选库](references/08-symbol-cheatsheet-and-starter-bom.md) | 37 个原生符号/55 变体锚点、未测偏移 `probe-geometry` 与 28 个公版初选件 |
-| 用高层电路积木与自适应排版构建 | [高层电路积木与排版助手](references/07-dsl-circuit-blocks.md) | 6 类标准回路积木、`AutoColumns`、90° 竖排与安装板自动选比例 |
+| 用通用构造器与电路积木快速建图 | [高层电路积木与排版助手](references/07-dsl-circuit-blocks.md) | `v2.5.0` 全链路通用构造器（自动星源平衡与回填、进线/辅助电源/24V 树/驱动/机架/光纤骨干/PLC/现场机构/多芯束线/安全/柜门双出/流式安装板/标准报表）、免 C# `build-project-dsl` 与 6 类回路积木 |
 
 ## GitHub Star
 
@@ -45,7 +45,7 @@ description: "规划和验收 EPLAN 电气工程。适用于工业自动化 A4 �
 
 ### 模式 A｜已有旧图重绘 / 升级迁移
 
-逐页盘点源图，用 `source-manifest.json` 记录每个设备、回路、源页及目标页，保留合页、拆页、改号映射。在授权副本重绘 100% 源回路。用 `scripts/check_source_coverage.py` 将独立回读与清单对账，发布时传 `--source-manifest source-manifest.json`。缺针表或安全拓扑时记录阻塞项，取得证据后实连并复验。
+先用 [旧图 PDF 预提取器](scripts/extract_legacy_pdf.py) 逐页渲染 PNG、识别 8 类器件/线号/IP/电缆清单并产出 `source-manifest.draft.json` 草案，核定后形成正式 `source-manifest.json` 记录每个设备、回路、源页及目标页，保留合页、拆页、改号映射。在授权副本重绘 100% 源回路。用 `scripts/check_source_coverage.py` 将独立回读与清单对账，发布时传 `--source-manifest source-manifest.json`。缺针表或安全拓扑时记录阻塞项，取得证据后实连并复验。
 
 ### 模式 B｜全新工程设计
 
@@ -58,10 +58,11 @@ description: "规划和验收 EPLAN 电气工程。适用于工业自动化 A4 �
 
 | 适用场景 | 生成路径 |
 | --- | --- |
+| 通用/轻量模型零 C# 全链路出图（推荐） | 用 [编译 R01 为免 C# 蓝图](scripts/compile_r01_to_blueprint.py)（或基于 [免 C# 蓝图模板](templates/project-blueprint.example.json)）生成声明式蓝图，运行 `EplanApiLauncher.exe build-project-dsl BLUEPRINT.json WORKING.elk REPORT.json`，零 C# 5 样板、免手数 `StarSourceNets` 与 `HydrateCatalog`，一键调度 `v2.5.0` 品牌无关全套通用构造器。 |
 | R01 已描述完整拓扑的 12 类标准页 | `compile_intake_to_spec.py --layout-mode auto` 编译规格，`EplanApiLauncher.exe generate-pages` 按各页 `layoutMode` 生成。 |
-| 需要直接改业务数据、组合回路或定制布局 | 从六页 C# 标杆移植数据与布局，用 `EplanSchematicDsl` 编写项目构建器，运行 `EplanApiLauncher.exe run-builder BUILDER.cs WORKING.elk REPORT.json`。固定源码、输入和构建版本。 |
+| 需要直接改业务数据、跨品牌换件或深度定制布局 | 优先基于 `examples/r05-constructor-builder.cs` 与 `v2.5.0` 全套通用构造器（或底层 `R05FullReferenceBuilder`），用 `EplanSchematicDsl` 编写 C# 5 构建器，运行 `EplanApiLauncher.exe run-builder BUILDER.cs WORKING.elk REPORT.json`。固定源码、输入和构建版本。 |
 
-两种引擎均先用 `python scripts/check_blueprint.py --spec project-spec.json` 核对供电树、中断点、I/O、IP、页段和柜内空间。代表页的原生连接与视觉验收均通过后扩展全部规划页，两条路径共用同一套交付门禁。[17 页显式规格](templates/project-spec.r05-reference.json) · [三阀调用示例](examples/r05-builder-example.cs) · [原生工作流](references/04-native-workflow-and-qa.md)
+各路径均先用 `python scripts/check_blueprint.py --spec project-spec.json` 核对供电树、中断点、I/O、IP、页段和柜内空间。代表页的原生连接与视觉验收均通过后扩展全部规划页，共用同一套交付门禁。[免 C# 蓝图模板](templates/project-blueprint.example.json) · [17 页显式规格](templates/project-spec.r05-reference.json) · [三阀调用示例](examples/r05-builder-example.cs) · [原生工作流](references/04-native-workflow-and-qa.md)
 
 ## 跨模型反退化硬红线
 
@@ -99,15 +100,17 @@ GPT / Codex、Gemini / Antigravity 和 Claude Code 均按同一原生证据验�
 
 | 脚本 | 示例 |
 | --- | --- |
+| [旧图 PDF 预提取器](scripts/extract_legacy_pdf.py) | `python scripts/extract_legacy_pdf.py legacy.pdf --output-dir extracted`（导出逐页 PNG、`legacy-inventory.json` 与 `source-manifest.draft.json`） |
 | [生成工程输入表](scripts/generate_intake_template.py) | `python scripts/generate_intake_template.py --output intake.xlsx` |
 | [只读预检工程输入表](scripts/inspect_intake.py) | `python scripts/inspect_intake.py --workbook intake.xlsx --check-refs --strict --output intake-report.json` |
 | [编译 R01 工程规格](scripts/compile_intake_to_spec.py) | `python scripts/compile_intake_to_spec.py --workbook intake.xlsx --output project-spec.json` |
+| [编译 R01 为免 C# 蓝图](scripts/compile_r01_to_blueprint.py) | `python scripts/compile_r01_to_blueprint.py --workbook intake.xlsx --output project-blueprint.json`（模板：[项目蓝图示例](templates/project-blueprint.example.json)） |
 | [全机电气蓝图预检](scripts/check_blueprint.py) | `python scripts/check_blueprint.py --spec project-spec.json --output blueprint-report.json` |
-| [查询公版器件、符号与初选库](scripts/query_catalog.py) | `python scripts/query_catalog.py --order-number NDR-120-24 --brand MW` · `--starter-bom` · `--symbol-cheatsheet` |
+| [查询公版器件、符号与初选库](scripts/query_catalog.py) | `python scripts/query_catalog.py --order-number NDR-120-24 --brand MW` · `--starter-bom` · `--symbol-cheatsheet`（常见品牌针脚预设：[品牌针脚预设库](catalog/brand-pinout-presets.json)） |
 | 解析工程物料及 2D 宏 | `python scripts/resolve_parts.py --query "NXM-125S/3300" "NXC-50" --output resolved-parts.json` |
 | [本机环境预检](scripts/preflight_env.py) | `python scripts/preflight_env.py --eplan-version auto` |
 | [一键初始化](setup.ps1) | `.\setup.ps1 -DryRun` 或 `python scripts/bootstrap_runtime.py --dry-run` |
-| 原生工程命令 | `EplanApiLauncher.exe verify-all project.elk verify`。用 `create-seed` 建工作副本，`probe-geometry` 查图框和符号几何，`generate-pages` 按规格出图，`verify-panel-form` 查原生嵌入式清单，`build-reports` 更新报表和归档 |
+| 原生工程命令 | `EplanApiLauncher.exe verify-all project.elk verify`。用 `create-seed` 建工作副本，`probe-geometry` 查图框和符号几何，`build-project-dsl BLUEPRINT.json WORKING.elk REPORT.json` 按免 C# 蓝图全链路出图，`generate-pages` 按规格出图，`run-builder` 运行 C# 5 构建器，`verify-panel-form` 查原生嵌入式清单，`build-reports` 更新报表和归档 |
 | [DXF 与原生 2D 宏](references/05-eplan-api-playbook.md) | 原生命令 `render-dxf`、`create-2d-macro`。离线宏质检用 `python scripts/normalize_2d_macro.py --check device.ema` |
 | [工程与采购对账](scripts/diff_bom_procurement.py) | `python scripts/diff_bom_procurement.py --inspect verify/inspect.json --workbook intake.xlsx --fail-on-diff` |
 | [源图覆盖](scripts/check_source_coverage.py) | `python scripts/check_source_coverage.py --source-manifest source-manifest.json --inspect verify/inspect.json --output coverage.json` |

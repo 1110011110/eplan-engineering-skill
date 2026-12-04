@@ -267,7 +267,7 @@ namespace EplanEngineering.Runtime
             double inset = triangle / 5;
             double textWidth = width - triangle - 3 * inset;
             double size = Math.Min(textHeight, Math.Min(textWidth / (lines.Max(line => line.Length) + 1),
-                (height - 2 * inset) / (1.4 * lines.Length)));
+                (height - 2 * inset) / (1.65 * lines.Length)));
 
             var frame = new G.Rectangle();
             frame.Create(page);
@@ -284,12 +284,12 @@ namespace EplanEngineering.Runtime
             }
             var mark = AddZoneLabel(page, "!", new PointD(left + triangle / 2, baseY + triangle * .6), triangle * .4);
             mark.Justification = G.TextBase.JustificationType.TopCenter;
-            double y = bottomLeft.Y + (height + 1.4 * lines.Length * size) / 2;
+            double y = bottomLeft.Y + (height + 1.65 * lines.Length * size) / 2;
             foreach (string line in lines)
             {
                 if (line.Length != 0)
                     AddZoneLabel(page, line, new PointD(left + triangle + inset, y), size);
-                y -= 1.4 * size;
+                y -= 1.65 * size;
             }
             return frame;
         }
@@ -484,7 +484,10 @@ namespace EplanEngineering.Runtime
                 if (!String.IsNullOrWhiteSpace(partNumber))
                 {
                     cable.AddArticleReference(partNumber, articleVariant, 1);
-                    ShowArticlePartNr(cable, new PointD(6, 2));
+                    if (Math.Abs(end.X - start.X) >= Math.Abs(end.Y - start.Y))
+                        ShowArticlePartNr(cable, new PointD(-3.5, -1.2), 1.4, G.TextBase.JustificationType.TopRight);
+                    else
+                        ShowArticlePartNr(cable, new PointD(6, 2));
                 }
             }
             return cable;

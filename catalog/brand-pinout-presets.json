@@ -1,0 +1,1662 @@
+{
+  "schemaVersion": 1,
+  "notes": "面向国内外主流工业自动化高频器件的公开针脚分组与外形尺寸预设库。所有字段均基于公开原厂手册/规格书核验，未独立核实的外形尺寸或系列级订货号明确填 null，绝不编造。正式出图前仍须按实际采购精确订货号复核原厂手册与实机宏。",
+  "presets": [
+    {
+      "id": "sie-s7-200-smart-st40",
+      "brand": "SIE",
+      "brandName": "Siemens",
+      "family": "S7-200 SMART",
+      "name": "SIMATIC S7-200 SMART CPU ST40 DC/DC/DC",
+      "exact": true,
+      "orderNumber": "6ES7288-1ST40-0AA1",
+      "category": "plc",
+      "dimensionsMm": {
+        "width": 125,
+        "height": 100,
+        "depth": 81
+      },
+      "pinGroups": {
+        "power": [
+          { "pin": "X10:L+", "label": "24 V DC CPU supply positive" },
+          { "pin": "X10:M", "label": "24 V DC CPU supply common (0 V)" },
+          { "pin": "X10:FE", "label": "Functional earth" },
+          { "pin": "X12:1", "label": "2L+ transistor output load supply (+24 V DC)" },
+          { "pin": "X12:2", "label": "2M transistor output load common (0 V)" },
+          { "pin": "X13:1", "label": "3M output common" }
+        ],
+        "input": [
+          { "pin": "X10:1", "label": "1M digital input common (sink/source)" },
+          { "pin": "I0.0..I2.7", "label": "24 digital inputs, 24 V DC (verify exact connector index in manual Table A-40)" }
+        ],
+        "output": [
+          { "pin": "Q0.0..Q1.7", "label": "16 digital transistor outputs, 24 V DC source (verify exact connector index in manual Table A-51)" }
+        ],
+        "safety": [],
+        "communication": [
+          { "pin": "X1 P1", "label": "PROFINET / Ethernet RJ45 (10/100 Mbps)" },
+          { "pin": "PORT 0", "label": "RS-485 DB9 serial port (PPI / Modbus RTU / Freeport)" }
+        ]
+      },
+      "evidence": {
+        "manual": "SIMATIC S7-200 SMART System Manual V2.8 (A5E03822230)",
+        "section": "Tables A-40 and A-51, CPU ST40 DC/DC/DC terminal assignment and dimensions",
+        "url": "https://cache.industry.siemens.com/dl/files/610/109745610/att_1154700/v1/s7-200_SMART_system_manual_en-US.pdf",
+        "notes": "Confirm exact X10/X11/X12/X13 pin numbers per V2.8 appendix before binding native PLCCP endpoints."
+      }
+    },
+    {
+      "id": "sie-s7-200-smart-sr40",
+      "brand": "SIE",
+      "brandName": "Siemens",
+      "family": "S7-200 SMART",
+      "name": "SIMATIC S7-200 SMART CPU SR40 AC/DC/Relay",
+      "exact": true,
+      "orderNumber": "6ES7288-1SR40-0AA1",
+      "category": "plc",
+      "dimensionsMm": {
+        "width": 125,
+        "height": 100,
+        "depth": 81
+      },
+      "pinGroups": {
+        "power": [
+          { "pin": "L1", "label": "AC power supply line (85–264 V AC)" },
+          { "pin": "N", "label": "AC power supply neutral" },
+          { "pin": "PE", "label": "Protective earth" },
+          { "pin": "L+", "label": "Internal 24 V DC sensor supply output (max 300 mA)" },
+          { "pin": "M", "label": "Internal 24 V DC sensor supply common (0 V)" }
+        ],
+        "input": [
+          { "pin": "1M", "label": "Digital input common (sink/source)" },
+          { "pin": "I0.0..I2.7", "label": "24 digital inputs, 24 V DC" }
+        ],
+        "output": [
+          { "pin": "1L/2L/3L", "label": "Isolated relay output common groups" },
+          { "pin": "Q0.0..Q1.7", "label": "16 relay outputs (max 2 A per channel)" }
+        ],
+        "safety": [],
+        "communication": [
+          { "pin": "X1 P1", "label": "PROFINET / Ethernet RJ45 (10/100 Mbps)" },
+          { "pin": "PORT 0", "label": "RS-485 DB9 serial port" }
+        ]
+      },
+      "evidence": {
+        "manual": "SIMATIC S7-200 SMART System Manual V2.8 (A5E03822230)",
+        "section": "Appendix A CPU SR40 AC/DC/Relay specifications and wiring diagram",
+        "url": "https://cache.industry.siemens.com/dl/files/610/109745610/att_1154700/v1/s7-200_SMART_system_manual_en-US.pdf",
+        "notes": "Verify isolated relay common group boundaries (1L, 2L, 3L) against exact hardware revision."
+      }
+    },
+    {
+      "id": "sie-s7-200-smart-em-dt16",
+      "brand": "SIE",
+      "brandName": "Siemens",
+      "family": "S7-200 SMART",
+      "name": "SIMATIC S7-200 SMART EM DT16 (8DI / 8DQ 24V DC)",
+      "exact": true,
+      "orderNumber": "6ES7288-2DT16-0AA0",
+      "category": "io-module",
+      "dimensionsMm": {
+        "width": 45,
+        "height": 100,
+        "depth": 81
+      },
+      "pinGroups": {
+        "power": [
+          { "pin": "X11:1", "label": "FE functional earth" },
+          { "pin": "X12:2", "label": "3L+ output supply group 1 (+24 V DC)" },
+          { "pin": "X12:3", "label": "3M output common group 1 (0 V)" },
+          { "pin": "X13:2", "label": "4L+ output supply group 2 (+24 V DC)" },
+          { "pin": "X13:3", "label": "4M output common group 2 (0 V)" }
+        ],
+        "input": [
+          { "pin": "X10:3", "label": "1M input common (DI a.0..a.3)" },
+          { "pin": "X10:4", "label": "DI a.0" },
+          { "pin": "X10:5", "label": "DI a.1" },
+          { "pin": "X10:6", "label": "DI a.2" },
+          { "pin": "X10:7", "label": "DI a.3" },
+          { "pin": "X11:3", "label": "2M input common (DI a.4..a.7)" },
+          { "pin": "X11:4", "label": "DI a.4" },
+          { "pin": "X11:5", "label": "DI a.5" },
+          { "pin": "X11:6", "label": "DI a.6" },
+          { "pin": "X11:7", "label": "DI a.7" }
+        ],
+        "output": [
+          { "pin": "X12:4", "label": "DQ a.0" },
+          { "pin": "X12:5", "label": "DQ a.1" },
+          { "pin": "X12:6", "label": "DQ a.2" },
+          { "pin": "X12:7", "label": "DQ a.3" },
+          { "pin": "X13:4", "label": "DQ a.4" },
+          { "pin": "X13:5", "label": "DQ a.5" },
+          { "pin": "X13:6", "label": "DQ a.6" },
+          { "pin": "X13:7", "label": "DQ a.7" }
+        ],
+        "safety": [],
+        "communication": []
+      },
+      "evidence": {
+        "manual": "SIMATIC S7-200 SMART System Manual V2.8",
+        "section": "Appendix A.3 and Table A-90, EM DT16 terminal layout",
+        "url": "https://cache.industry.siemens.com/dl/files/610/109745610/att_1154700/v1/s7-200_SMART_system_manual_en-US.pdf",
+        "notes": "Keep input common groups (1M/2M) and output common groups (3M/4M) separate in the electrical model."
+      }
+    },
+    {
+      "id": "sie-s7-200-smart-em-am06",
+      "brand": "SIE",
+      "brandName": "Siemens",
+      "family": "S7-200 SMART",
+      "name": "SIMATIC S7-200 SMART EM AM06 (4AI / 2AQ)",
+      "exact": true,
+      "orderNumber": "6ES7288-3AM06-0AA0",
+      "category": "io-module",
+      "dimensionsMm": {
+        "width": 45,
+        "height": 100,
+        "depth": 81
+      },
+      "pinGroups": {
+        "power": [
+          { "pin": "X10:1", "label": "L+ external 24 V DC supply positive" },
+          { "pin": "X10:2", "label": "M external 24 V DC supply common (0 V)" },
+          { "pin": "X10:3", "label": "FE functional earth" }
+        ],
+        "input": [
+          { "pin": "X10:4", "label": "AI 0+ analog input 0 positive" },
+          { "pin": "X10:5", "label": "AI 0- analog input 0 negative" },
+          { "pin": "X10:6", "label": "AI 1+ analog input 1 positive" },
+          { "pin": "X10:7", "label": "AI 1- analog input 1 negative" },
+          { "pin": "X11:4", "label": "AI 2+ analog input 2 positive" },
+          { "pin": "X11:5", "label": "AI 2- analog input 2 negative" },
+          { "pin": "X11:6", "label": "AI 3+ analog input 3 positive" },
+          { "pin": "X11:7", "label": "AI 3- analog input 3 negative" }
+        ],
+        "output": [
+          { "pin": "X12:4", "label": "AQ 0M analog output 0 common" },
+          { "pin": "X12:5", "label": "AQ 0 analog output 0 voltage/current" },
+          { "pin": "X12:6", "label": "AQ 1M analog output 1 common" },
+          { "pin": "X12:7", "label": "AQ 1 analog output 1 voltage/current" }
+        ],
+        "safety": [],
+        "communication": []
+      },
+      "evidence": {
+        "manual": "SIMATIC S7-200 SMART System Manual V2.8",
+        "section": "Appendix A EM AM06 (6ES7288-3AM06-0AA0) connector X10/X11/X12 wiring diagram",
+        "url": "https://cache.industry.siemens.com/dl/files/610/109745610/att_1154700/v1/s7-200_SMART_system_manual_en-US.pdf",
+        "notes": "Uses gold-plated removable terminal blocks; short unused AI channels per manual guidance."
+      }
+    },
+    {
+      "id": "sie-s7-1200-1214c-dcdcdc",
+      "brand": "SIE",
+      "brandName": "Siemens",
+      "family": "S7-1200",
+      "name": "SIMATIC S7-1200 CPU 1214C DC/DC/DC",
+      "exact": true,
+      "orderNumber": "6ES7214-1AG40-0XB0",
+      "category": "plc",
+      "dimensionsMm": {
+        "width": 110,
+        "height": 100,
+        "depth": 75
+      },
+      "pinGroups": {
+        "power": [
+          { "pin": "L+", "label": "24 V DC CPU supply positive" },
+          { "pin": "M", "label": "24 V DC CPU supply common (0 V)" },
+          { "pin": "FE", "label": "Functional earth" },
+          { "pin": "3L+", "label": "24 V DC load supply for onboard DQ" },
+          { "pin": "3M", "label": "0 V return for onboard DQ" }
+        ],
+        "input": [
+          { "pin": "1M", "label": "Digital input common (sink/source)" },
+          { "pin": "I0.0..I1.5", "label": "14 digital inputs, 24 V DC" },
+          { "pin": "2M", "label": "Analog input common" },
+          { "pin": "AI 0", "label": "Onboard analog input 0 (0–10 V DC)" },
+          { "pin": "AI 1", "label": "Onboard analog input 1 (0–10 V DC)" }
+        ],
+        "output": [
+          { "pin": "Q0.0..Q1.1", "label": "10 digital transistor outputs, 24 V DC (0.5 A)" }
+        ],
+        "safety": [],
+        "communication": [
+          { "pin": "X1 P1", "label": "PROFINET RJ45 interface" }
+        ]
+      },
+      "evidence": {
+        "manual": "SIMATIC S7-1200 Programmable Controller System Manual",
+        "section": "Appendix A CPU 1214C DC/DC/DC (6ES7214-1AG40-0XB0) technical data and wiring diagram",
+        "url": "https://cache.industry.siemens.com/dl/files/302/109977302/att_1307432/v1/s71200_system_manual_en-US.pdf",
+        "notes": "Confirm exact X10/X11/X12 connector numbering on the target CPU revision."
+      }
+    },
+    {
+      "id": "sie-s7-1500-1515-2pn",
+      "brand": "SIE",
+      "brandName": "Siemens",
+      "family": "S7-1500",
+      "name": "SIMATIC S7-1500 CPU 1515-2 PN",
+      "exact": true,
+      "orderNumber": "6ES7515-2AM02-0AB0",
+      "category": "plc",
+      "dimensionsMm": {
+        "width": 70,
+        "height": 147,
+        "depth": 129
+      },
+      "pinGroups": {
+        "power": [
+          { "pin": "X80:1L+", "label": "24 V DC supply input positive" },
+          { "pin": "X80:1M", "label": "24 V DC supply input common (0 V)" },
+          { "pin": "X80:2L+", "label": "24 V DC loop-through supply positive" },
+          { "pin": "X80:2M", "label": "24 V DC loop-through supply common (0 V)" }
+        ],
+        "input": [],
+        "output": [],
+        "safety": [],
+        "communication": [
+          { "pin": "X1 P1 R", "label": "PROFINET IO Controller / IRT RJ45 port 1 (2-port switch)" },
+          { "pin": "X1 P2 R", "label": "PROFINET IO Controller / IRT RJ45 port 2 (2-port switch)" },
+          { "pin": "X2 P1", "label": "PROFINET / Ethernet RJ45 independent subnet port" }
+        ]
+      },
+      "evidence": {
+        "manual": "SIMATIC S7-1500 CPU 1515-2 PN Manual",
+        "section": "Technical specifications, X80 power connector and Fig. A-1 interface layout",
+        "url": "https://support.industry.siemens.com/cs/attachments/109767406/s71500_cpu1515_2_pn_manual_en-US_en-US.pdf",
+        "notes": "No onboard I/O channels; pairs with S7-1500 backplane modules or PROFINET remote stations."
+      }
+    },
+    {
+      "id": "sie-et200sp-im155-6pn",
+      "brand": "SIE",
+      "brandName": "Siemens",
+      "family": "ET 200SP",
+      "name": "SIMATIC ET 200SP IM 155-6 PN ST Bundle",
+      "exact": true,
+      "orderNumber": "6ES7155-6AA01-0BN0",
+      "category": "remote-io",
+      "dimensionsMm": {
+        "width": 50,
+        "height": 117,
+        "depth": 74
+      },
+      "pinGroups": {
+        "power": [
+          { "pin": "1L+", "label": "24 V DC interface module supply positive" },
+          { "pin": "1M", "label": "24 V DC interface module supply common (0 V)" },
+          { "pin": "2L+", "label": "24 V DC loop-through supply positive" },
+          { "pin": "2M", "label": "24 V DC loop-through supply common (0 V)" }
+        ],
+        "input": [],
+        "output": [],
+        "safety": [],
+        "communication": [
+          { "pin": "X1 P1 R", "label": "PROFINET RJ45 port 1 via BA 2xRJ45 (6ES7193-6AR00-0AA0)" },
+          { "pin": "X1 P2 R", "label": "PROFINET RJ45 port 2 via BA 2xRJ45 (6ES7193-6AR00-0AA0)" }
+        ]
+      },
+      "evidence": {
+        "manual": "SIMATIC ET 200SP IM 155-6 PN ST Technical Datasheet (6ES7155-6AA01-0BN0)",
+        "section": "Pages 1 and 3, exact bundle with IM, server module, and BA 2xRJ45",
+        "url": "https://support.industry.siemens.com/teddatasheet/?caller=SIOS&format=pdf&language=en&mlfbs=6ES7155-6AA01-0BN0",
+        "notes": "Verify installed BusAdapter type before transferring port coordinates or macro variants."
+      }
+    },
+    {
+      "id": "mit-fx5u-32mt-es",
+      "brand": "MIT",
+      "brandName": "Mitsubishi Electric",
+      "family": "MELSEC iQ-F FX5U",
+      "name": "MELSEC iQ-F FX5U-32MT/ES CPU Module (16DI / 16DO Sink)",
+      "exact": true,
+      "orderNumber": "FX5U-32MT/ES",
+      "category": "plc",
+      "dimensionsMm": {
+        "width": 150,
+        "height": 90,
+        "depth": 83
+      },
+      "pinGroups": {
+        "power": [
+          { "pin": "L", "label": "AC power supply line (100–240 V AC)" },
+          { "pin": "N", "label": "AC power supply neutral" },
+          { "pin": "PE", "label": "Class-D protective ground" },
+          { "pin": "24V", "label": "Built-in 24 V DC service power output (do not apply external supply)" },
+          { "pin": "0V", "label": "Built-in 24 V DC service power common" }
+        ],
+        "input": [
+          { "pin": "S/S", "label": "Sink/Source input common selection terminal" },
+          { "pin": "X0..X17", "label": "16 digital inputs (octal X0–X7, X10–X17), 24 V DC" },
+          { "pin": "V1+", "label": "Built-in analog input CH1 voltage positive" },
+          { "pin": "V2+", "label": "Built-in analog input CH2 voltage positive" },
+          { "pin": "V-", "label": "Built-in analog input common" }
+        ],
+        "output": [
+          { "pin": "COM0..COM3", "label": "Transistor output sink common terminals (verify exact group grouping in hardware manual)" },
+          { "pin": "Y0..Y17", "label": "16 transistor sink outputs (octal Y0–Y7, Y10–Y17)" },
+          { "pin": "V+", "label": "Built-in analog output voltage positive" }
+        ],
+        "safety": [],
+        "communication": [
+          { "pin": "ETHERNET", "label": "Built-in 10/100BASE-TX RJ45 Ethernet port" },
+          { "pin": "SDA/SDB/RDA/RDB/SG", "label": "Built-in RS-485 terminal block" }
+        ]
+      },
+      "evidence": {
+        "manual": "Mitsubishi MELSEC iQ-F FX5U User's Manual (Hardware)",
+        "section": "External dimensions and FX5U-32MT/ES terminal arrangement",
+        "url": "https://www.mitsubishielectric.com/fa/products/cnt/plc_fx/items/cpu/index.html",
+        "notes": "/ES indicates transistor sink outputs; verify /ESS if source outputs are procured."
+      }
+    },
+    {
+      "id": "ino-h5u-1614mtd",
+      "brand": "INO",
+      "brandName": "Inovance",
+      "family": "H5U",
+      "name": "Inovance H5U-1614MTD PLC (16DI / 14DO NPN, EtherCAT)",
+      "exact": true,
+      "orderNumber": "H5U-1614MTD",
+      "category": "plc",
+      "dimensionsMm": {
+        "width": 83,
+        "height": 90,
+        "depth": 95
+      },
+      "pinGroups": {
+        "power": [
+          { "pin": "24V", "label": "24 V DC power input positive (20.4–28.8 V DC)" },
+          { "pin": "0V", "label": "24 V DC power input common" },
+          { "pin": "PE", "label": "Protective earth" }
+        ],
+        "input": [
+          { "pin": "SS", "label": "Digital input common (supports NPN/PNP wiring)" },
+          { "pin": "X0..X17", "label": "16 digital inputs (octal X0–X7, X10–X17; X0–X3 high-speed 200 kHz)" }
+        ],
+        "output": [
+          { "pin": "COM0..COM3", "label": "Transistor output NPN common terminals (verify group split in user guide)" },
+          { "pin": "Y0..Y15", "label": "14 transistor NPN outputs (octal Y0–Y7, Y10–Y15; Y0–Y3 high-speed 200 kHz)" }
+        ],
+        "safety": [],
+        "communication": [
+          { "pin": "ETHERNET", "label": "RJ45 Ethernet port (Modbus TCP / programming)" },
+          { "pin": "ETHERCAT", "label": "RJ45 EtherCAT master port for servo/remote I/O" },
+          { "pin": "485+/485-/GND", "label": "RS-485 serial interface" },
+          { "pin": "CANH/CANL/CGND", "label": "CANopen / CANlink interface" }
+        ]
+      },
+      "evidence": {
+        "manual": "Inovance H5U Series Programmable Logic Controller User Guide (19011517)",
+        "section": "Mechanical dimensions and H5U-1614MTD I/O terminal layout",
+        "url": "https://www.inovance.com/portal/",
+        "notes": "Verify exact COM group mapping for Y0–Y15 against the delivered H5U hardware manual revision."
+      }
+    },
+    {
+      "id": "ino-sv660f-s5r5i-fs",
+      "brand": "INO",
+      "brandName": "Inovance",
+      "family": "SV660F",
+      "name": "Inovance SV660F PROFINET Servo Drive (Size B, -FS STO)",
+      "exact": true,
+      "orderNumber": "SV660FS5R5I-FS",
+      "category": "servo-drive",
+      "dimensionsMm": {
+        "width": 50,
+        "height": 170,
+        "depth": 173
+      },
+      "pinGroups": {
+        "power": [
+          { "pin": "L1", "label": "Single-phase 220 V AC input line" },
+          { "pin": "L2", "label": "Single-phase 220 V AC input neutral" },
+          { "pin": "U", "label": "Motor phase U output" },
+          { "pin": "V", "label": "Motor phase V output" },
+          { "pin": "W", "label": "Motor phase W output" },
+          { "pin": "PE", "label": "Protective earth" }
+        ],
+        "input": [
+          { "pin": "CN1", "label": "Control I/O interface (DI/DO)" },
+          { "pin": "CN2:1", "label": "Encoder +5 V supply" },
+          { "pin": "CN2:2", "label": "Encoder GND" },
+          { "pin": "CN2:5", "label": "Encoder serial data PS+" },
+          { "pin": "CN2:6", "label": "Encoder serial data PS-" }
+        ],
+        "output": [
+          { "pin": "CN1:5", "label": "DO3+ / BK+ holding brake control output" },
+          { "pin": "CN1:4", "label": "DO3- / BK- holding brake control return" }
+        ],
+        "safety": [
+          { "pin": "CN6:1", "label": "COM- STO common return" },
+          { "pin": "CN6:2", "label": "Internal +24 V STO reference" },
+          { "pin": "CN6:3", "label": "STO1 safety channel 1" },
+          { "pin": "CN6:4", "label": "STO2 safety channel 2" }
+        ],
+        "communication": [
+          { "pin": "CN3", "label": "PROFINET P1 upstream RJ45 port" },
+          { "pin": "CN4", "label": "PROFINET P2 downstream RJ45 port" }
+        ]
+      },
+      "evidence": {
+        "manual": "Inovance SV660F Hardware Manual B01 & Installation Guide A00",
+        "section": "Hardware manual B01 encoder/CN1/CN6 STO tables; Installation Guide Fig. 3-6 Size B",
+        "url": "https://portal-file.inovance.com/owfile/ProdDoc/SC/PS00004388_PDF_CN/B01/SV660F%E7%B3%BB%E5%88%97%E4%BC%BA%E6%9C%8D%E7%A1%AC%E4%BB%B6%E6%89%8B%E5%86%8C-CN-B01.PDF",
+        "notes": "CN2:3 and CN2:4 are reserved on V3 battery-free encoders. Verify -FS connector clearance separately."
+      }
+    },
+    {
+      "id": "ino-md500-family",
+      "brand": "INO",
+      "brandName": "Inovance",
+      "family": "MD500",
+      "name": "Inovance MD500 General Purpose AC Drive Family",
+      "exact": false,
+      "orderNumber": null,
+      "category": "vfd",
+      "dimensionsMm": null,
+      "pinGroups": {
+        "power": [
+          { "pin": "R", "label": "3-phase AC input L1" },
+          { "pin": "S", "label": "3-phase AC input L2" },
+          { "pin": "T", "label": "3-phase AC input L3" },
+          { "pin": "U", "label": "Motor output phase U" },
+          { "pin": "V", "label": "Motor output phase V" },
+          { "pin": "W", "label": "Motor output phase W" },
+          { "pin": "PE", "label": "Protective earth" }
+        ],
+        "input": [
+          { "pin": "OP", "label": "Digital input common selection (jumper to +24V or external 24V)" },
+          { "pin": "COM", "label": "Digital common (0 V)" },
+          { "pin": "+24V", "label": "Internal +24 V DC auxiliary supply" },
+          { "pin": "DI1", "label": "Digital input 1 (default Forward Run)" },
+          { "pin": "DI2", "label": "Digital input 2 (default Reverse Run / Jog)" },
+          { "pin": "DI3", "label": "Digital input 3 (default Fault Reset)" },
+          { "pin": "DI4", "label": "Programmable digital input 4" },
+          { "pin": "DI5", "label": "Programmable digital input 5 (high-speed pulse capable)" },
+          { "pin": "AI1", "label": "Analog input 1 (0–10 V default)" },
+          { "pin": "AI2", "label": "Analog input 2 (voltage/current via jumper)" },
+          { "pin": "GND", "label": "Analog ground" }
+        ],
+        "output": [
+          { "pin": "AO1", "label": "Analog output 1 (0–10 V or 0–20 mA via jumper J7)" },
+          { "pin": "T/A", "label": "Relay output NO contact" },
+          { "pin": "T/B", "label": "Relay output NC contact" },
+          { "pin": "T/C", "label": "Relay output common" }
+        ],
+        "safety": [
+          { "pin": "STO1", "label": "Safe Torque Off channel 1 (on STO-equipped variants)" },
+          { "pin": "STO2", "label": "Safe Torque Off channel 2 (on STO-equipped variants)" }
+        ],
+        "communication": [
+          { "pin": "485+", "label": "RS-485 Modbus RTU data +" },
+          { "pin": "485-", "label": "RS-485 Modbus RTU data -" }
+        ]
+      },
+      "evidence": {
+        "manual": "Inovance MD500 Series AC Drive Hardware & User Manual",
+        "section": "Main circuit and control circuit terminal definitions",
+        "url": "https://www.inovance.eu/products/ac-drives/md500",
+        "notes": "Family preset: dimensions vary by power frame (T1–T12); verify exact order number and STO option availability."
+      }
+    },
+    {
+      "id": "yas-ga700-family",
+      "brand": "YAS",
+      "brandName": "Yaskawa",
+      "family": "GA700",
+      "name": "Yaskawa GA700 Industrial AC Drive Family",
+      "exact": false,
+      "orderNumber": null,
+      "category": "vfd",
+      "dimensionsMm": null,
+      "pinGroups": {
+        "power": [
+          { "pin": "R/L1", "label": "AC input phase 1" },
+          { "pin": "S/L2", "label": "AC input phase 2" },
+          { "pin": "T/L3", "label": "AC input phase 3" },
+          { "pin": "U/T1", "label": "Motor output phase U" },
+          { "pin": "V/T2", "label": "Motor output phase V" },
+          { "pin": "W/T3", "label": "Motor output phase W" },
+          { "pin": "PE", "label": "Protective earth" }
+        ],
+        "input": [
+          { "pin": "S1", "label": "Multi-function digital input 1 (default Forward Run)" },
+          { "pin": "S2", "label": "Multi-function digital input 2 (default Reverse Run)" },
+          { "pin": "S3..S8", "label": "Multi-function digital inputs 3–8" },
+          { "pin": "SC", "label": "Digital input common (sink/source selectable)" },
+          { "pin": "A1", "label": "Analog input 1 (voltage)" },
+          { "pin": "A2", "label": "Analog input 2 (voltage/current)" },
+          { "pin": "AC", "label": "Analog signal common" }
+        ],
+        "output": [
+          { "pin": "MA", "label": "Fault relay NO contact" },
+          { "pin": "MB", "label": "Fault relay NC contact" },
+          { "pin": "MC", "label": "Fault relay common" },
+          { "pin": "FM/AM", "label": "Multi-function analog monitor outputs" }
+        ],
+        "safety": [
+          { "pin": "H1", "label": "Safe Torque Off input channel 1" },
+          { "pin": "H2", "label": "Safe Torque Off input channel 2" },
+          { "pin": "HC", "label": "Safe Torque Off +24 V DC supply common (remove factory jumpers when wired)" }
+        ],
+        "communication": [
+          { "pin": "D+", "label": "MEMOBUS / Modbus RS-485 +" },
+          { "pin": "D-", "label": "MEMOBUS / Modbus RS-485 -" },
+          { "pin": "AC", "label": "Serial communication reference common" }
+        ]
+      },
+      "evidence": {
+        "manual": "Yaskawa GA700 AC Drive Technical Reference (SIEP C710617)",
+        "section": "Control circuit terminal functions and Safe Torque Off (H1/H2/HC) wiring",
+        "url": "https://www.yaskawa.com/products/drives/industrial-ac-drives/general-purpose-drives/ga700-drive",
+        "notes": "Family preset: dimensions depend on exact frame/capacity code; confirm sink/source DIP setting."
+      }
+    },
+    {
+      "id": "yas-v1000-family",
+      "brand": "YAS",
+      "brandName": "Yaskawa",
+      "family": "V1000",
+      "name": "Yaskawa V1000 Compact Vector AC Drive Family",
+      "exact": false,
+      "orderNumber": null,
+      "category": "vfd",
+      "dimensionsMm": null,
+      "pinGroups": {
+        "power": [
+          { "pin": "R/L1", "label": "AC input phase 1" },
+          { "pin": "S/L2", "label": "AC input phase 2" },
+          { "pin": "T/L3", "label": "AC input phase 3" },
+          { "pin": "U/T1", "label": "Motor output phase U" },
+          { "pin": "V/T2", "label": "Motor output phase V" },
+          { "pin": "W/T3", "label": "Motor output phase W" },
+          { "pin": "PE", "label": "Protective earth" }
+        ],
+        "input": [
+          { "pin": "S1", "label": "Multi-function digital input 1 (default Forward Run)" },
+          { "pin": "S2", "label": "Multi-function digital input 2 (default Reverse Run)" },
+          { "pin": "S3..S7", "label": "Multi-function digital inputs 3–7" },
+          { "pin": "SC", "label": "Sequence common (sink/source via S3 jumper)" },
+          { "pin": "A1", "label": "Analog input 1 (0–10 V)" },
+          { "pin": "A2", "label": "Analog input 2 (0–10 V / 4–20 mA)" },
+          { "pin": "AC", "label": "Analog common" }
+        ],
+        "output": [
+          { "pin": "MA", "label": "Fault relay NO contact" },
+          { "pin": "MB", "label": "Fault relay NC contact" },
+          { "pin": "MC", "label": "Fault relay common" },
+          { "pin": "AM", "label": "Analog monitor output" }
+        ],
+        "safety": [
+          { "pin": "H1", "label": "Safe Disable input 1 (check whether variant has single H1 or dual H1/H2)" },
+          { "pin": "H2", "label": "Safe Disable input 2 (variant-dependent)" },
+          { "pin": "HC", "label": "Safe Disable +24 V DC supply common" }
+        ],
+        "communication": [
+          { "pin": "R+", "label": "RS-485/422 receive +" },
+          { "pin": "R-", "label": "RS-485/422 receive -" },
+          { "pin": "S+", "label": "RS-485/422 send +" },
+          { "pin": "S-", "label": "RS-485/422 send -" },
+          { "pin": "IG", "label": "Serial signal ground" }
+        ]
+      },
+      "evidence": {
+        "manual": "Yaskawa V1000 AC Drive Technical Manual (SIEP C710606 18)",
+        "section": "Control circuit terminal functions and wiring",
+        "url": "https://www.yaskawa.com/products/drives/industrial-ac-drives/microdrives/v1000-drive",
+        "notes": "Family preset: dimensions vary by kW rating; confirm H1 vs H1/H2 STO configuration on exact model."
+      }
+    },
+    {
+      "id": "del-ms300-family",
+      "brand": "DEL",
+      "brandName": "Delta Electronics",
+      "family": "MS300",
+      "name": "Delta MS300 Compact Vector Control AC Drive Family",
+      "exact": false,
+      "orderNumber": null,
+      "category": "vfd",
+      "dimensionsMm": null,
+      "pinGroups": {
+        "power": [
+          { "pin": "R/L1", "label": "AC input phase 1" },
+          { "pin": "S/L2", "label": "AC input phase 2" },
+          { "pin": "T/L3", "label": "AC input phase 3" },
+          { "pin": "U/T1", "label": "Motor output phase U" },
+          { "pin": "V/T2", "label": "Motor output phase V" },
+          { "pin": "W/T3", "label": "Motor output phase W" },
+          { "pin": "PE", "label": "Protective earth" }
+        ],
+        "input": [
+          { "pin": "+24V", "label": "Internal +24 V DC control supply" },
+          { "pin": "DCM", "label": "Digital signals common" },
+          { "pin": "MI1", "label": "Multi-function digital input 1 (default FWD/STOP)" },
+          { "pin": "MI2", "label": "Multi-function digital input 2 (default REV/STOP)" },
+          { "pin": "MI3..MI7", "label": "Programmable multi-function digital inputs" },
+          { "pin": "AVI", "label": "Analog voltage input (0–10 V)" },
+          { "pin": "ACI", "label": "Analog current/voltage input" },
+          { "pin": "ACM", "label": "Analog common" }
+        ],
+        "output": [
+          { "pin": "RA", "label": "Multi-function relay NO contact" },
+          { "pin": "RB", "label": "Multi-function relay NC contact" },
+          { "pin": "RC", "label": "Multi-function relay common" },
+          { "pin": "AFM", "label": "Analog frequency meter output" }
+        ],
+        "safety": [
+          { "pin": "STO1", "label": "Safe Torque Off channel 1" },
+          { "pin": "STO2", "label": "Safe Torque Off channel 2" },
+          { "pin": "SCM1", "label": "Safety common return (remove factory jumpers when wiring external safety)" }
+        ],
+        "communication": [
+          { "pin": "SG+", "label": "RS-485 Modbus RTU data +" },
+          { "pin": "SG-", "label": "RS-485 Modbus RTU data -" }
+        ]
+      },
+      "evidence": {
+        "manual": "Delta MS300 Series AC Motor Drive User Manual",
+        "section": "Control circuit terminals and STO wiring chapter",
+        "url": "https://www.deltaww.com/en-US/products/AC-Motor-Drives/MS300",
+        "notes": "Family preset: enclosure frame (Frame A–F) depends on exact order code; verify standard vs high-speed variant."
+      }
+    },
+    {
+      "id": "sie-sinamics-g120-cu240e-2pn",
+      "brand": "SIE",
+      "brandName": "Siemens",
+      "family": "SINAMICS G120",
+      "name": "SINAMICS G120 Control Unit CU240E-2 PN (with STO)",
+      "exact": true,
+      "orderNumber": "6SL3244-0BB12-1FA0",
+      "category": "vfd",
+      "dimensionsMm": {
+        "width": 73,
+        "height": 199,
+        "depth": 46
+      },
+      "pinGroups": {
+        "power": [
+          { "pin": "31", "label": "+24 V IN external control electronics supply positive" },
+          { "pin": "32", "label": "GND IN external control electronics supply common" },
+          { "pin": "9", "label": "+24 V OUT auxiliary supply output (max 200 mA)" },
+          { "pin": "28", "label": "GND reference potential" }
+        ],
+        "input": [
+          { "pin": "1", "label": "+10 V OUT potentiometer reference" },
+          { "pin": "2", "label": "GND analog reference" },
+          { "pin": "3", "label": "AI 0+ differential analog input 0 +" },
+          { "pin": "4", "label": "AI 0- differential analog input 0 -" },
+          { "pin": "5", "label": "DI 0 digital input 0" },
+          { "pin": "6", "label": "DI 1 digital input 1" },
+          { "pin": "7", "label": "DI 2 digital input 2" },
+          { "pin": "8", "label": "DI 3 digital input 3" },
+          { "pin": "18", "label": "AI 1+ analog input 1 +" },
+          { "pin": "19", "label": "AI 1- analog input 1 -" },
+          { "pin": "26", "label": "PTC/KTY+ motor temperature sensor +" },
+          { "pin": "27", "label": "PTC/KTY- motor temperature sensor -" },
+          { "pin": "34", "label": "DI COM2 common for DI1, DI3, DI5" },
+          { "pin": "69", "label": "DI COM1 common for DI0, DI2, DI4" }
+        ],
+        "output": [
+          { "pin": "10", "label": "AO 0+ analog output 0" },
+          { "pin": "11", "label": "AO 0- / AGND analog output common" },
+          { "pin": "12", "label": "DO 0.NC relay changeover NC" },
+          { "pin": "13", "label": "DO 0.COM relay changeover common" },
+          { "pin": "14", "label": "DO 0.NO relay changeover NO" },
+          { "pin": "20", "label": "AO 1 analog output 1" }
+        ],
+        "safety": [
+          { "pin": "16", "label": "DI 4 / F-DI0+ Safe Torque Off channel 0" },
+          { "pin": "17", "label": "DI 5 / F-DI0- Safe Torque Off channel 1" }
+        ],
+        "communication": [
+          { "pin": "X150 P1", "label": "PROFINET RJ45 port 1" },
+          { "pin": "X150 P2", "label": "PROFINET RJ45 port 2" }
+        ]
+      },
+      "evidence": {
+        "manual": "SINAMICS G120 Operating Instructions CU240B-2 / CU240E-2 (A5E34259001B / Entry 109782865)",
+        "section": "Terminal strip assignment, Basic Safety STO (16/17), and CU240E-2 PN dimensions",
+        "url": "https://support.industry.siemens.com/cs/products/6sl3244-0bb12-1fa0",
+        "notes": "Control Unit only; pair with the actual PM240-2 Power Module for overall drive depth and L1/L2/L3/U/V/W terminals."
+      }
+    },
+    {
+      "id": "sie-sinamics-v20-fsa-075",
+      "brand": "SIE",
+      "brandName": "Siemens",
+      "family": "SINAMICS V20",
+      "name": "SINAMICS V20 0.75 kW 3AC 380–480 V Frame Size A",
+      "exact": true,
+      "orderNumber": "6SL3210-5BE17-5UV0",
+      "category": "vfd",
+      "dimensionsMm": {
+        "width": 90,
+        "height": 150,
+        "depth": 145.5
+      },
+      "pinGroups": {
+        "power": [
+          { "pin": "L1", "label": "3-phase AC input phase 1" },
+          { "pin": "L2", "label": "3-phase AC input phase 2" },
+          { "pin": "L3", "label": "3-phase AC input phase 3" },
+          { "pin": "U", "label": "Motor output phase U" },
+          { "pin": "V", "label": "Motor output phase V" },
+          { "pin": "W", "label": "Motor output phase W" },
+          { "pin": "PE", "label": "Protective earth" }
+        ],
+        "input": [
+          { "pin": "DI1", "label": "Digital input 1 (default ON/OFF1 in Cn002)" },
+          { "pin": "DI2", "label": "Digital input 2 (programmable)" },
+          { "pin": "DI3", "label": "Digital input 3 (programmable)" },
+          { "pin": "DI4", "label": "Digital input 4 (programmable)" },
+          { "pin": "DIC", "label": "Digital input common (PNP/NPN selection)" },
+          { "pin": "AI1", "label": "Analog input 1 (0–10 V / 0–20 mA)" },
+          { "pin": "AI2", "label": "Analog input 2" },
+          { "pin": "0V", "label": "Reference potential 0 V" },
+          { "pin": "24V", "label": "Internal +24 V DC output" }
+        ],
+        "output": [
+          { "pin": "AO1", "label": "Analog output 1 (0–20 mA)" },
+          { "pin": "DO1+", "label": "Transistor digital output 1 +" },
+          { "pin": "DO1-", "label": "Transistor digital output 1 -" },
+          { "pin": "DO2 NC", "label": "Relay output 2 normally closed" },
+          { "pin": "DO2 NO", "label": "Relay output 2 normally open" },
+          { "pin": "DO2 C", "label": "Relay output 2 common" }
+        ],
+        "safety": [],
+        "communication": [
+          { "pin": "P+", "label": "RS-485 USS / Modbus RTU +" },
+          { "pin": "N-", "label": "RS-485 USS / Modbus RTU -" }
+        ]
+      },
+      "evidence": {
+        "manual": "SINAMICS V20 Operating Instructions",
+        "section": "6SL3210-5BE17-5UV0 FSA dimensions and control/RS485 terminal assignment",
+        "url": "https://support.industry.siemens.com/cs/products/6sl3210-5be17-5uv0",
+        "notes": "V20 has no integrated STO terminals; implement safe stop via upstream safety contactors if required."
+      }
+    },
+    {
+      "id": "se-atv320-u07n4c",
+      "brand": "SE",
+      "brandName": "Schneider Electric",
+      "family": "Altivar Machine ATV320",
+      "name": "Altivar Machine ATV320 Compact 0.75 kW 3-Phase Drive",
+      "exact": true,
+      "orderNumber": "ATV320U07N4C",
+      "category": "vfd",
+      "dimensionsMm": {
+        "width": 105,
+        "height": 142,
+        "depth": 158
+      },
+      "pinGroups": {
+        "power": [
+          { "pin": "R/L1", "label": "Line phase 1" },
+          { "pin": "S/L2", "label": "Line phase 2" },
+          { "pin": "T/L3", "label": "Line phase 3" },
+          { "pin": "U/T1", "label": "Motor phase U" },
+          { "pin": "V/T2", "label": "Motor phase V" },
+          { "pin": "W/T3", "label": "Motor phase W" },
+          { "pin": "PE", "label": "Protective earth" }
+        ],
+        "input": [
+          { "pin": "P24", "label": "External +24 V supply input" },
+          { "pin": "+24", "label": "Internal +24 V control supply" },
+          { "pin": "COM", "label": "I/O common" },
+          { "pin": "DI1..DI6", "label": "Digital inputs 1–6" },
+          { "pin": "AI1..AI3", "label": "Analog inputs 1–3" }
+        ],
+        "output": [
+          { "pin": "R1A", "label": "Relay R1 NO contact" },
+          { "pin": "R1B", "label": "Relay R1 NC contact" },
+          { "pin": "R1C", "label": "Relay R1 common" },
+          { "pin": "AQ1", "label": "Analog output 1" }
+        ],
+        "safety": [
+          { "pin": "STO", "label": "Safe Torque Off input" }
+        ],
+        "communication": [
+          { "pin": "Modbus/CANopen RJ45", "label": "Integrated Modbus serial / CANopen RJ45 port" }
+        ]
+      },
+      "evidence": {
+        "manual": "Schneider Electric ATV320U07N4C Product Datasheet & Installation Manual",
+        "section": "Product dimensions, Dimensions Drawings and Connections and Schema",
+        "url": "https://iportal.se.com/Contents/docs/SQD-ATV320U07N4C_DATA%20SHEET.PDF",
+        "notes": "Height is 188 mm with the EMC mounting plate installed."
+      }
+    },
+    {
+      "id": "se-acti9-ic65n-3p",
+      "brand": "SE",
+      "brandName": "Schneider Electric",
+      "family": "Acti9 iC65N",
+      "name": "Schneider Acti9 iC65N 3P D6 Miniature Circuit Breaker",
+      "exact": true,
+      "orderNumber": "A9F19306",
+      "category": "breaker",
+      "dimensionsMm": {
+        "width": 54,
+        "height": 85,
+        "depth": 78.5
+      },
+      "pinGroups": {
+        "power": [
+          { "pin": "1", "label": "Pole 1 line terminal" },
+          { "pin": "2", "label": "Pole 1 load terminal" },
+          { "pin": "3", "label": "Pole 2 line terminal" },
+          { "pin": "4", "label": "Pole 2 load terminal" },
+          { "pin": "5", "label": "Pole 3 line terminal" },
+          { "pin": "6", "label": "Pole 3 load terminal" }
+        ],
+        "input": [],
+        "output": [],
+        "safety": [],
+        "communication": []
+      },
+      "evidence": {
+        "manual": "Schneider Electric Acti9 iC65N Product Datasheet",
+        "section": "A9F19306 3P D6 dimensions (54 x 85 x 78.5 mm) and IEC pole markings",
+        "url": "https://www.se.com/cn/zh/product/A9F19306/",
+        "notes": "Modular pitch is 18 mm per pole (1P=18, 2P=36, 3P=54, 4P=72 mm)."
+      }
+    },
+    {
+      "id": "se-compact-nsxm-100a-3p",
+      "brand": "SE",
+      "brandName": "Schneider Electric",
+      "family": "ComPacT NSX / NSXm",
+      "name": "Schneider ComPacT NSXm 100 A 3P MCCB",
+      "exact": true,
+      "orderNumber": "C11B3TM100L",
+      "category": "breaker",
+      "dimensionsMm": {
+        "width": 81,
+        "height": 137,
+        "depth": 80
+      },
+      "pinGroups": {
+        "power": [
+          { "pin": "1", "label": "Pole 1 line terminal" },
+          { "pin": "2", "label": "Pole 1 load terminal" },
+          { "pin": "3", "label": "Pole 2 line terminal" },
+          { "pin": "4", "label": "Pole 2 load terminal" },
+          { "pin": "5", "label": "Pole 3 line terminal" },
+          { "pin": "6", "label": "Pole 3 load terminal" }
+        ],
+        "input": [],
+        "output": [],
+        "safety": [],
+        "communication": []
+      },
+      "evidence": {
+        "manual": "Schneider Electric ComPacT NSXm Product Datasheet",
+        "section": "C11B3TM100L dimensions (81 x 137 x 80 mm) and 3 protected poles",
+        "url": "https://www.se.com/uk/en/product/C11B3TM100L/",
+        "notes": "Confirm rotary handle, terminal shields, and auxiliary contact OF/SD kits separately."
+      }
+    },
+    {
+      "id": "se-tesys-lc1d09bd",
+      "brand": "SE",
+      "brandName": "Schneider Electric",
+      "family": "TeSys Deca LC1D",
+      "name": "Schneider TeSys Deca LC1D09BD 9 A 3P Contactor (24 V DC Coil)",
+      "exact": true,
+      "orderNumber": "LC1D09BD",
+      "category": "contactor",
+      "dimensionsMm": {
+        "width": 45,
+        "height": 77,
+        "depth": 93
+      },
+      "pinGroups": {
+        "power": [
+          { "pin": "1/L1", "label": "Main pole 1 line" },
+          { "pin": "3/L2", "label": "Main pole 2 line" },
+          { "pin": "5/L3", "label": "Main pole 3 line" },
+          { "pin": "2/T1", "label": "Main pole 1 load" },
+          { "pin": "4/T2", "label": "Main pole 2 load" },
+          { "pin": "6/T3", "label": "Main pole 3 load" }
+        ],
+        "input": [
+          { "pin": "A1", "label": "24 V DC coil positive" },
+          { "pin": "A2", "label": "24 V DC coil negative" }
+        ],
+        "output": [
+          { "pin": "13", "label": "Built-in NO auxiliary contact" },
+          { "pin": "14", "label": "Built-in NO auxiliary contact" },
+          { "pin": "21", "label": "Built-in NC auxiliary contact (mirror contact capable)" },
+          { "pin": "22", "label": "Built-in NC auxiliary contact (mirror contact capable)" }
+        ],
+        "safety": [],
+        "communication": []
+      },
+      "evidence": {
+        "manual": "Schneider Electric LC1D09BD Product Datasheet",
+        "section": "Dimensions Drawings; Connections and Schema",
+        "url": "https://www.se.com/uk/en/product/LC1D09BD/",
+        "notes": "Dimensions exclude add-on auxiliary blocks. LC1D12BD and LC1D18BD share the same 45 x 77 x 93 mm body."
+      }
+    },
+    {
+      "id": "se-harmony-rxg12bd",
+      "brand": "SE",
+      "brandName": "Schneider Electric",
+      "family": "Harmony RXG",
+      "name": "Schneider Harmony RXG12BD 1 C/O 24 V DC Interface Relay",
+      "exact": true,
+      "orderNumber": "RXG12BD",
+      "category": "relay",
+      "dimensionsMm": {
+        "width": 13,
+        "height": 36.1,
+        "depth": 28.8
+      },
+      "pinGroups": {
+        "power": [],
+        "input": [
+          { "pin": "A1", "label": "24 V DC coil positive (with LED)" },
+          { "pin": "A2", "label": "24 V DC coil negative" }
+        ],
+        "output": [
+          { "pin": "11", "label": "Pole 1 common (COM)" },
+          { "pin": "12", "label": "Pole 1 normally closed (NC)" },
+          { "pin": "14", "label": "Pole 1 normally open (NO)" }
+        ],
+        "safety": [],
+        "communication": []
+      },
+      "evidence": {
+        "manual": "Schneider Electric RXG12BD Product Datasheet",
+        "section": "Dimensions Drawings and Wiring Diagram, pages 3–4",
+        "url": "https://iportal.se.com/Contents/docs/SQD-RXG12BD_DATA%20SHEET.PDF",
+        "notes": "Dimensions are for relay body only without DIN-rail socket; verify socket width and protection module separately."
+      }
+    },
+    {
+      "id": "se-harmony-xb2bs542c",
+      "brand": "SE",
+      "brandName": "Schneider Electric",
+      "family": "Harmony XB2",
+      "name": "Schneider Harmony XB2BS542C Emergency Stop Pushbutton (1 NC)",
+      "exact": true,
+      "orderNumber": "XB2BS542C",
+      "category": "operator",
+      "dimensionsMm": null,
+      "pinGroups": {
+        "power": [],
+        "input": [],
+        "output": [],
+        "safety": [
+          { "pin": "11", "label": "ZB2BE102C positive-opening NC contact terminal 11" },
+          { "pin": "12", "label": "ZB2BE102C positive-opening NC contact terminal 12" }
+        ],
+        "communication": []
+      },
+      "evidence": {
+        "manual": "Schneider Electric Easy Harmony XB2 Selection & Datasheet",
+        "section": "XB2BS542C complete operator and ZB2BE102C contact block markings",
+        "url": "https://www.se.com/cn/zh/product/XB2BS542C/",
+        "notes": "For dual-channel safety, add a second ZB2BE102C NC block (21/22); confirm exact behind-panel depth per contact stack."
+      }
+    },
+    {
+      "id": "chint-nxb-63-3p",
+      "brand": "CHINT",
+      "brandName": "CHINT",
+      "family": "NXB-63",
+      "name": "CHINT NXB-63 3P Miniature Circuit Breaker Family",
+      "exact": false,
+      "orderNumber": null,
+      "category": "breaker",
+      "dimensionsMm": {
+        "width": 54,
+        "height": 77.8,
+        "depth": 76.5
+      },
+      "pinGroups": {
+        "power": [
+          { "pin": "1", "label": "Pole 1 incoming line" },
+          { "pin": "2", "label": "Pole 1 outgoing load" },
+          { "pin": "3", "label": "Pole 2 incoming line" },
+          { "pin": "4", "label": "Pole 2 outgoing load" },
+          { "pin": "5", "label": "Pole 3 incoming line" },
+          { "pin": "6", "label": "Pole 3 outgoing load" }
+        ],
+        "input": [],
+        "output": [],
+        "safety": [],
+        "communication": []
+      },
+      "evidence": {
+        "manual": "CHINT NXB-63 Miniature Circuit Breaker Product Datasheet",
+        "section": "Outline & mounting dimensions (18 mm/pole, 3P = 54 x 77.8 x 76.5 mm) and terminal numbering",
+        "url": "https://www.chintglobal.com/",
+        "notes": "Family preset for 3P NXB-63 (1P=18 mm, 2P=36 mm, 3P=54 mm, 4P=72 mm); select exact current/curve order code."
+      }
+    },
+    {
+      "id": "chint-nxc-09-12-16",
+      "brand": "CHINT",
+      "brandName": "CHINT",
+      "family": "NXC",
+      "name": "CHINT NXC-09 / NXC-12 / NXC-16 3P AC Contactor Family",
+      "exact": false,
+      "orderNumber": null,
+      "category": "contactor",
+      "dimensionsMm": {
+        "width": 45,
+        "height": 75,
+        "depth": 70
+      },
+      "pinGroups": {
+        "power": [
+          { "pin": "1/L1", "label": "Main pole 1 line" },
+          { "pin": "3/L2", "label": "Main pole 2 line" },
+          { "pin": "5/L3", "label": "Main pole 3 line" },
+          { "pin": "2/T1", "label": "Main pole 1 load" },
+          { "pin": "4/T2", "label": "Main pole 2 load" },
+          { "pin": "6/T3", "label": "Main pole 3 load" }
+        ],
+        "input": [
+          { "pin": "A1", "label": "Control coil terminal A1" },
+          { "pin": "A2", "label": "Control coil terminal A2" }
+        ],
+        "output": [
+          { "pin": "13", "label": "Built-in auxiliary NO contact" },
+          { "pin": "14", "label": "Built-in auxiliary NO contact" },
+          { "pin": "21", "label": "Built-in auxiliary NC contact" },
+          { "pin": "22", "label": "Built-in auxiliary NC contact" }
+        ],
+        "safety": [],
+        "communication": []
+      },
+      "evidence": {
+        "manual": "CHINT NXC Series AC Contactor Datasheet",
+        "section": "NXC-09/12/16 outline dimensions (45 x 75 x 70 mm) and terminal markings",
+        "url": "https://www.chintglobal.com/",
+        "notes": "Confirm coil rated voltage (AC 220V / DC 24V etc.) and exact frame size for NXC-25 and above."
+      }
+    },
+    {
+      "id": "delixi-dz47s-3p",
+      "brand": "DLX",
+      "brandName": "Delixi Electric",
+      "family": "DZ47s",
+      "name": "Delixi DZ47s 3P Miniature Circuit Breaker Family",
+      "exact": false,
+      "orderNumber": null,
+      "category": "breaker",
+      "dimensionsMm": {
+        "width": 54,
+        "height": 80,
+        "depth": null
+      },
+      "pinGroups": {
+        "power": [
+          { "pin": "1", "label": "Pole 1 incoming line" },
+          { "pin": "2", "label": "Pole 1 outgoing load" },
+          { "pin": "3", "label": "Pole 2 incoming line" },
+          { "pin": "4", "label": "Pole 2 outgoing load" },
+          { "pin": "5", "label": "Pole 3 incoming line" },
+          { "pin": "6", "label": "Pole 3 outgoing load" }
+        ],
+        "input": [],
+        "output": [],
+        "safety": [],
+        "communication": []
+      },
+      "evidence": {
+        "manual": "Delixi Electric DZ47s Miniature Circuit Breaker Datasheet",
+        "section": "Modular pole width (18 mm/pole, 3P = 54 mm, H = 80 mm) and IEC terminal layout",
+        "url": "https://www.delixi-electric.com/",
+        "notes": "Depth left null (approx. 70–73 mm depending on sub-series/handle); confirm exact model before 2D/3D layout."
+      }
+    },
+    {
+      "id": "pilz-pnoz-s4-750104",
+      "brand": "PILZ",
+      "brandName": "Pilz",
+      "family": "PNOZsigma PNOZ s4",
+      "name": "Pilz PNOZ s4 24 V DC Safety Relay (Screw Terminals)",
+      "exact": true,
+      "orderNumber": "750104",
+      "category": "safety",
+      "dimensionsMm": {
+        "width": 22.5,
+        "height": 96,
+        "depth": 120
+      },
+      "pinGroups": {
+        "power": [
+          { "pin": "A1", "label": "24 V DC supply positive (L+)" },
+          { "pin": "A2", "label": "24 V DC supply common (0 V)" }
+        ],
+        "input": [
+          { "pin": "S34", "label": "Start / reset input and EDM feedback loop" }
+        ],
+        "output": [
+          { "pin": "41", "label": "Auxiliary NC signaling contact" },
+          { "pin": "42", "label": "Auxiliary NC signaling contact" },
+          { "pin": "Y32", "label": "Semiconductor status output (high when safety contacts closed)" }
+        ],
+        "safety": [
+          { "pin": "S11", "label": "Safety input channel 1 test/supply output" },
+          { "pin": "S12", "label": "Safety input channel 1" },
+          { "pin": "S21", "label": "Safety input channel 2 test/cross-short detection output" },
+          { "pin": "S22", "label": "Safety input channel 2" },
+          { "pin": "13", "label": "Safety output contact 1 NO" },
+          { "pin": "14", "label": "Safety output contact 1 NO" },
+          { "pin": "23", "label": "Safety output contact 2 NO" },
+          { "pin": "24", "label": "Safety output contact 2 NO" },
+          { "pin": "33", "label": "Safety output contact 3 NO" },
+          { "pin": "34", "label": "Safety output contact 3 NO" }
+        ],
+        "communication": []
+      },
+      "evidence": {
+        "manual": "Pilz PNOZ s4 Operating Manual (21390-EN)",
+        "section": "Terminal configuration, wiring diagrams, and dimensions for order no. 750104",
+        "url": "https://www.pilz.com/en-INT/eshop/product/750104",
+        "notes": "Verify rotary mode switch (with/without detection of shorts across contacts, monitored/automatic start) per safety plan."
+      }
+    },
+    {
+      "id": "wieland-sno-4063k-a",
+      "brand": "WIE",
+      "brandName": "Wieland Electric",
+      "family": "safeRELAY SNO 4063K",
+      "name": "Wieland safeRELAY SNO 4063K-A (24 V AC/DC, Plug-in Screw)",
+      "exact": true,
+      "orderNumber": "R1.188.0990.0",
+      "category": "safety",
+      "dimensionsMm": {
+        "width": 22.5,
+        "height": 96.5,
+        "depth": 114
+      },
+      "pinGroups": {
+        "power": [
+          { "pin": "A1", "label": "24 V AC/DC power supply (+ / L)" },
+          { "pin": "A2", "label": "24 V AC/DC power supply (- / N)" }
+        ],
+        "input": [
+          { "pin": "S33", "label": "Reset / monitoring loop reference" },
+          { "pin": "S34", "label": "Monitored manual reset / EDM feedback input" }
+        ],
+        "output": [
+          { "pin": "41", "label": "Auxiliary NC signaling contact" },
+          { "pin": "42", "label": "Auxiliary NC signaling contact" }
+        ],
+        "safety": [
+          { "pin": "S11", "label": "Control output positive potential (for safety switches only)" },
+          { "pin": "S12", "label": "Safety input channel 1" },
+          { "pin": "S21", "label": "Control output complementary potential (cross-monitoring)" },
+          { "pin": "S22", "label": "Safety input channel 2" },
+          { "pin": "13", "label": "Enabling path 1 NO" },
+          { "pin": "14", "label": "Enabling path 1 NO" },
+          { "pin": "23", "label": "Enabling path 2 NO" },
+          { "pin": "24", "label": "Enabling path 2 NO" },
+          { "pin": "33", "label": "Enabling path 3 NO" },
+          { "pin": "34", "label": "Enabling path 3 NO" }
+        ],
+        "communication": []
+      },
+      "evidence": {
+        "manual": "Wieland Electric safeRELAY SNO 4063K Operating Manual",
+        "section": "R1.188.0990.0 dimensions (22.5 x 96.5 x 114 mm) and terminal wiring guide",
+        "url": "https://eshop.wieland-electric.com/products/en/safety-relay-sno-4063k-a-ac-dc-24v-r1.188.0990.0",
+        "notes": "Confirm plug-in screw (-A, R1.188.0990.0) vs push-in (-C, R1.188.2450.0) variant and exact NC signaling contact."
+      }
+    },
+    {
+      "id": "mw-ndr-120-24",
+      "brand": "MW",
+      "brandName": "Mean Well",
+      "family": "NDR-120",
+      "name": "Mean Well NDR-120-24 DIN Rail Power Supply (24 V DC / 5 A)",
+      "exact": true,
+      "orderNumber": "NDR-120-24",
+      "category": "power-supply",
+      "dimensionsMm": {
+        "width": 40,
+        "height": 125.2,
+        "depth": 113.5
+      },
+      "pinGroups": {
+        "power": [
+          { "pin": "L", "label": "AC mains line (90–264 V AC)" },
+          { "pin": "N", "label": "AC mains neutral" },
+          { "pin": "FG", "label": "Protective chassis earth" },
+          { "pin": "+V", "label": "24 V DC output positive" },
+          { "pin": "-V", "label": "24 V DC output return (0 V)" }
+        ],
+        "input": [],
+        "output": [],
+        "safety": [],
+        "communication": []
+      },
+      "evidence": {
+        "manual": "Mean Well NDR-120 Series Specification",
+        "section": "Mechanical specification and terminal pin number assignment",
+        "url": "https://www.meanwell.com/Upload/PDF/NDR-120/NDR-120-SPEC.PDF",
+        "notes": "Allow vertical ventilation clearance above and below per Mean Well derating curve."
+      }
+    },
+    {
+      "id": "mw-ndr-240-24",
+      "brand": "MW",
+      "brandName": "Mean Well",
+      "family": "NDR-240",
+      "name": "Mean Well NDR-240-24 DIN Rail Power Supply (24 V DC / 10 A)",
+      "exact": true,
+      "orderNumber": "NDR-240-24",
+      "category": "power-supply",
+      "dimensionsMm": {
+        "width": 63,
+        "height": 125.2,
+        "depth": 113.5
+      },
+      "pinGroups": {
+        "power": [
+          { "pin": "L", "label": "AC mains line (90–264 V AC)" },
+          { "pin": "N", "label": "AC mains neutral" },
+          { "pin": "FG", "label": "Protective chassis earth" },
+          { "pin": "+V", "label": "24 V DC output positive" },
+          { "pin": "-V", "label": "24 V DC output return (0 V)" }
+        ],
+        "input": [],
+        "output": [],
+        "safety": [],
+        "communication": []
+      },
+      "evidence": {
+        "manual": "Mean Well NDR-240 Series Specification",
+        "section": "Mechanical specification and terminal pin number assignment",
+        "url": "https://www.meanwell.com/Upload/PDF/NDR-240/NDR-240-SPEC.PDF",
+        "notes": "Two +V and two -V screw terminals provided on the DC output block."
+      }
+    },
+    {
+      "id": "mw-ndr-480-24",
+      "brand": "MW",
+      "brandName": "Mean Well",
+      "family": "NDR-480",
+      "name": "Mean Well NDR-480-24 DIN Rail Power Supply (24 V DC / 20 A)",
+      "exact": true,
+      "orderNumber": "NDR-480-24",
+      "category": "power-supply",
+      "dimensionsMm": {
+        "width": 85.5,
+        "height": 125.2,
+        "depth": 128.5
+      },
+      "pinGroups": {
+        "power": [
+          { "pin": "L", "label": "AC mains line (90–264 V AC)" },
+          { "pin": "N", "label": "AC mains neutral" },
+          { "pin": "FG", "label": "Protective chassis earth" },
+          { "pin": "+V", "label": "24 V DC output positive" },
+          { "pin": "-V", "label": "24 V DC output return (0 V)" }
+        ],
+        "input": [],
+        "output": [],
+        "safety": [],
+        "communication": []
+      },
+      "evidence": {
+        "manual": "Mean Well NDR-480 Series Specification",
+        "section": "Mechanical specification and terminal pin number assignment",
+        "url": "https://www.meanwell.com/Upload/PDF/NDR-480/NDR-480-SPEC.PDF",
+        "notes": "Check temperature derating above 50 °C and branch overcurrent protection sizing."
+      }
+    },
+    {
+      "id": "omron-e2b-m12ks04-wp-b1",
+      "brand": "OMRON",
+      "brandName": "OMRON",
+      "family": "E2B",
+      "name": "OMRON E2B M12 Short Flush 4 mm PNP NO Proximity Sensor",
+      "exact": true,
+      "orderNumber": "E2B-M12KS04-WP-B1 2M",
+      "category": "sensor",
+      "dimensionsMm": null,
+      "pinGroups": {
+        "power": [
+          { "pin": "Brown", "label": "DC + (10–30 V DC)" },
+          { "pin": "Blue", "label": "DC - (0 V)" }
+        ],
+        "input": [],
+        "output": [
+          { "pin": "Black", "label": "PNP NO switching output" }
+        ],
+        "safety": [],
+        "communication": []
+      },
+      "evidence": {
+        "manual": "OMRON E2B Cylindrical Proximity Sensor Datasheet",
+        "section": "Pre-wired DC 3-wire I/O circuit diagrams (B1 = PNP NO)",
+        "url": "https://www.ia.omron.com/products/family/3203/connection.html",
+        "notes": "For M12 connector variant (-M1-), IEC pin mapping is 1=Brown (+V), 3=Blue (0V), 4=Black (NO output)."
+      }
+    },
+    {
+      "id": "omron-e6c2-cwz6c-1024",
+      "brand": "OMRON",
+      "brandName": "OMRON",
+      "family": "E6C2-C",
+      "name": "OMRON E6C2-CWZ6C Incremental Rotary Encoder (NPN, 1024 P/R)",
+      "exact": true,
+      "orderNumber": "E6C2-CWZ6C 1024P/R 2M",
+      "category": "encoder",
+      "dimensionsMm": {
+        "width": 50,
+        "height": 50,
+        "depth": null
+      },
+      "pinGroups": {
+        "power": [
+          { "pin": "Brown", "label": "+Vcc (5–24 V DC)" },
+          { "pin": "Blue", "label": "0 V common" },
+          { "pin": "Shield", "label": "Cable shield / case ground" }
+        ],
+        "input": [],
+        "output": [
+          { "pin": "Black", "label": "Phase A (NPN open collector)" },
+          { "pin": "White", "label": "Phase B (NPN open collector)" },
+          { "pin": "Orange", "label": "Phase Z index (NPN open collector)" }
+        ],
+        "safety": [],
+        "communication": []
+      },
+      "evidence": {
+        "manual": "OMRON E6C2-C Rotary Encoder Datasheet (CSM493)",
+        "section": "Ordering information and output circuit diagrams (50 mm housing diameter)",
+        "url": "https://www.ia.omron.com/data_pdf/cat/e6c2-c_ds_e_6_4_csm493.pdf",
+        "notes": "Housing diameter 50 mm; shaft and cable exit depth left null pending mechanical clearance check."
+      }
+    },
+    {
+      "id": "smc-sy3120-5lz-m5",
+      "brand": "SMC",
+      "brandName": "SMC",
+      "family": "SY3000",
+      "name": "SMC SY3120-5LZ-M5 5-Port Solenoid Valve (24 V DC, L-Plug)",
+      "exact": true,
+      "orderNumber": "SY3120-5LZ-M5",
+      "category": "solenoid",
+      "dimensionsMm": null,
+      "pinGroups": {
+        "power": [],
+        "input": [
+          { "pin": "Red (+)", "label": "Solenoid coil +24 V DC (polarity-dependent with Z surge/LED circuit)" },
+          { "pin": "Black (-)", "label": "Solenoid coil 0 V DC" }
+        ],
+        "output": [],
+        "safety": [],
+        "communication": []
+      },
+      "evidence": {
+        "manual": "SMC SY3000/5000/7000 Series 5-Port Solenoid Valve Manual",
+        "section": "SY3120-5LZ-M5 L-plug connector lead wire polarity (Z = light & surge voltage suppressor)",
+        "url": "https://www.smcworld.com/webcatalog/s3s/ja-jp/detail/?partNumber=SY3120-5LZ-M5",
+        "notes": "Confirm Z (polarity-dependent) vs U (non-polar) suppressor code on the ordered valve."
+      }
+    },
+    {
+      "id": "smc-d-m9p",
+      "brand": "SMC",
+      "brandName": "SMC",
+      "family": "D-M9",
+      "name": "SMC D-M9P Solid-State Cylinder Auto Switch (PNP)",
+      "exact": true,
+      "orderNumber": "D-M9P",
+      "category": "sensor",
+      "dimensionsMm": {
+        "width": 4,
+        "height": 2.8,
+        "depth": 22
+      },
+      "pinGroups": {
+        "power": [
+          { "pin": "Brown", "label": "DC + (24 V DC)" },
+          { "pin": "Blue", "label": "DC - (0 V)" }
+        ],
+        "input": [],
+        "output": [
+          { "pin": "Black", "label": "PNP switching output" }
+        ],
+        "safety": [],
+        "communication": []
+      },
+      "evidence": {
+        "manual": "SMC Auto Switch Catalog (BEST-5-4-en)",
+        "section": "D-M9P solid-state auto switch dimensions and 3-wire PNP wiring diagram",
+        "url": "https://ca01.smcworld.com/catalog/BEST-5-4-en/4-p0810-0856-sw_en/spdfdata/4-p0810-0856-sw_en_7sp.htm",
+        "notes": "Body dimensions exclude lead wire and mounting screw."
+      }
+    },
+    {
+      "id": "festo-vtug-valve-terminal",
+      "brand": "FESTO",
+      "brandName": "Festo",
+      "family": "VTUG",
+      "name": "Festo VTUG Modular Valve Terminal Family (Multipin / IO-Link)",
+      "exact": false,
+      "orderNumber": null,
+      "category": "valve-terminal",
+      "dimensionsMm": null,
+      "pinGroups": {
+        "power": [
+          { "pin": "M12:1", "label": "L+ 24 V DC logic/sensor supply (IO-Link / I-Port interface)" },
+          { "pin": "M12:2", "label": "2L+ 24 V DC valve load supply (IO-Link Class B)" },
+          { "pin": "M12:3", "label": "L- 0 V DC logic common" },
+          { "pin": "M12:5", "label": "FE functional earth (5-pin M12)" }
+        ],
+        "input": [
+          { "pin": "Sub-D:1..20", "label": "Solenoid coil address pins on 25-pin Sub-D multipin (verify VAEM chart)" },
+          { "pin": "Sub-D:21..25", "label": "Grouped coil commons on 25-pin Sub-D multipin (0V for PNP / 24V for NPN)" }
+        ],
+        "output": [],
+        "safety": [],
+        "communication": [
+          { "pin": "M12:4", "label": "C/Q IO-Link / I-Port data communication" }
+        ]
+      },
+      "evidence": {
+        "manual": "Festo VTUG Valve Terminal Assembly & Operating Instructions",
+        "section": "Multipin Sub-D (VAEM-L1-S-M1-25/44) and IO-Link / I-Port M12 pin allocation",
+        "url": "https://www.festo.com/cms/en_corp/13227.htm",
+        "notes": "Family preset: overall width depends on valve station count and size (10/14/18 mm); verify exact delivered VTUG type code."
+      }
+    },
+    {
+      "id": "pxc-st-2-5-3031212",
+      "brand": "PXC",
+      "brandName": "Phoenix Contact",
+      "family": "ST 2,5",
+      "name": "Phoenix Contact ST 2,5 Spring-Cage Feed-Through Terminal Block",
+      "exact": true,
+      "orderNumber": "3031212",
+      "category": "terminal",
+      "dimensionsMm": {
+        "width": 5.2,
+        "height": 48.5,
+        "depth": 36.5
+      },
+      "pinGroups": {
+        "power": [
+          { "pin": "1", "label": "Spring-cage contact side A (unmarked, numbered per project terminal strip)" },
+          { "pin": "2", "label": "Spring-cage contact side B (unmarked, numbered per project terminal strip)" }
+        ],
+        "input": [],
+        "output": [],
+        "safety": [],
+        "communication": []
+      },
+      "evidence": {
+        "manual": "Phoenix Contact ST 2,5 (3031212) Product Datasheet",
+        "section": "Technical data and dimensions on NS 35/7,5 rail (5.2 x 48.5 x 36.5 mm)",
+        "url": "https://www.phoenixcontact.com/de-de/produkte/durchgangsklemme-st-25-3031212",
+        "notes": "Depth is 36.5 mm on NS 35/7.5 rail and 44 mm on NS 35/15 rail; rated up to 2.5 mm² (4 mm² solid)."
+      }
+    },
+    {
+      "id": "pxc-st-4-3031364",
+      "brand": "PXC",
+      "brandName": "Phoenix Contact",
+      "family": "ST 4",
+      "name": "Phoenix Contact ST 4 Spring-Cage Feed-Through Terminal Block",
+      "exact": true,
+      "orderNumber": "3031364",
+      "category": "terminal",
+      "dimensionsMm": {
+        "width": 6.2,
+        "height": 56,
+        "depth": 36.5
+      },
+      "pinGroups": {
+        "power": [
+          { "pin": "1", "label": "Spring-cage contact side A (unmarked, numbered per project terminal strip)" },
+          { "pin": "2", "label": "Spring-cage contact side B (unmarked, numbered per project terminal strip)" }
+        ],
+        "input": [],
+        "output": [],
+        "safety": [],
+        "communication": []
+      },
+      "evidence": {
+        "manual": "Phoenix Contact ST 4 (3031364) Product Datasheet",
+        "section": "Technical data and dimensions on NS 35/7,5 rail (6.2 x 56 x 36.5 mm)",
+        "url": "https://www.phoenixcontact.com/en-in/products/feed-through-terminal-block-st-4-3031364",
+        "notes": "Mounted depth uses NS 35/7.5 DIN rail; rated up to 4 mm² flexible."
+      }
+    },
+    {
+      "id": "pxc-st-6-3031487",
+      "brand": "PXC",
+      "brandName": "Phoenix Contact",
+      "family": "ST 6",
+      "name": "Phoenix Contact ST 6 Spring-Cage Feed-Through Terminal Block",
+      "exact": true,
+      "orderNumber": "3031487",
+      "category": "terminal",
+      "dimensionsMm": {
+        "width": 8.2,
+        "height": 69.5,
+        "depth": 43.5
+      },
+      "pinGroups": {
+        "power": [
+          { "pin": "1", "label": "Spring-cage contact side A (unmarked, numbered per project terminal strip)" },
+          { "pin": "2", "label": "Spring-cage contact side B (unmarked, numbered per project terminal strip)" }
+        ],
+        "input": [],
+        "output": [],
+        "safety": [],
+        "communication": []
+      },
+      "evidence": {
+        "manual": "Phoenix Contact ST 6 (3031487) Product Datasheet",
+        "section": "Technical data and dimensions on NS 35/7,5 rail (8.2 x 69.5 x 43.5 mm)",
+        "url": "https://www.phoenixcontact.com/en-gb/products/feed-through-terminal-block-st-6-3031487",
+        "notes": "Mounted depth uses NS 35/7.5 DIN rail; rated up to 6 mm² flexible."
+      }
+    },
+    {
+      "id": "sie-scalance-xb008",
+      "brand": "SIE",
+      "brandName": "Siemens",
+      "family": "SCALANCE XB-000",
+      "name": "Siemens SCALANCE XB008 8-Port Unmanaged Industrial Ethernet Switch",
+      "exact": true,
+      "orderNumber": "6GK5008-0BA10-1AB2",
+      "category": "network",
+      "dimensionsMm": {
+        "width": 45,
+        "height": 100,
+        "depth": 87
+      },
+      "pinGroups": {
+        "power": [
+          { "pin": "L+", "label": "24 V DC power input positive" },
+          { "pin": "M", "label": "24 V DC power input common (0 V)" },
+          { "pin": "FE", "label": "Functional earth" }
+        ],
+        "input": [],
+        "output": [],
+        "safety": [],
+        "communication": [
+          { "pin": "P1", "label": "RJ45 10/100 Mbps Ethernet port 1" },
+          { "pin": "P2", "label": "RJ45 10/100 Mbps Ethernet port 2" },
+          { "pin": "P3", "label": "RJ45 10/100 Mbps Ethernet port 3" },
+          { "pin": "P4", "label": "RJ45 10/100 Mbps Ethernet port 4" },
+          { "pin": "P5", "label": "RJ45 10/100 Mbps Ethernet port 5" },
+          { "pin": "P6", "label": "RJ45 10/100 Mbps Ethernet port 6" },
+          { "pin": "P7", "label": "RJ45 10/100 Mbps Ethernet port 7" },
+          { "pin": "P8", "label": "RJ45 10/100 Mbps Ethernet port 8" }
+        ]
+      },
+      "evidence": {
+        "manual": "Siemens SCALANCE XB-000 Ordering Overview & Operating Instructions",
+        "section": "6GK5008-0BA10-1AB2 housing dimensions (45 x 100 x 87 mm) and 8 RJ45 ports",
+        "url": "https://support.industry.siemens.com/cs/attachments/109766344/Ordering_overview_Unmanaged_Switches.pdf",
+        "notes": "Confirm exact power connector pin marking on the installed XB008 hardware revision."
+      }
+    },
+    {
+      "id": "pilz-pnoz-x2-8p-787301",
+      "brand": "PILZ",
+      "brandName": "Pilz",
+      "family": "PNOZ X",
+      "name": "Pilz PNOZ X2.8P 24 V AC/DC Safety Relay",
+      "exact": true,
+      "orderNumber": "787301",
+      "category": "safety",
+      "dimensionsMm": {
+        "width": 22.5,
+        "height": 101,
+        "depth": 121
+      },
+      "pinGroups": {
+        "power": [
+          { "pin": "A1", "label": "24 V AC/DC supply" },
+          { "pin": "A2", "label": "24 V AC/DC supply return" }
+        ],
+        "input": [
+          { "pin": "S34", "label": "Start / reset circuit terminal" }
+        ],
+        "output": [
+          { "pin": "41", "label": "Auxiliary NC contact" },
+          { "pin": "42", "label": "Auxiliary NC contact" }
+        ],
+        "safety": [
+          { "pin": "S11", "label": "Input circuit channel 1 supply" },
+          { "pin": "S12", "label": "Input circuit channel 1" },
+          { "pin": "S21", "label": "Input circuit channel 2 supply" },
+          { "pin": "S22", "label": "Input circuit channel 2" },
+          { "pin": "S52", "label": "Input circuit auxiliary/short-detection terminal" },
+          { "pin": "13", "label": "Safety contact 1 NO" },
+          { "pin": "14", "label": "Safety contact 1 NO" },
+          { "pin": "23", "label": "Safety contact 2 NO" },
+          { "pin": "24", "label": "Safety contact 2 NO" },
+          { "pin": "33", "label": "Safety contact 3 NO" },
+          { "pin": "34", "label": "Safety contact 3 NO" }
+        ],
+        "communication": []
+      },
+      "evidence": {
+        "manual": "Pilz PNOZ X2.8P Operating Manual (1004082-EN-17)",
+        "section": "Connection and wiring chapter and order-number-specific dimensions (787301)",
+        "url": "https://www.pilz.com/download/open/PNOZ_X2_8P_Operat_Manual_1004082-EN-17.pdf",
+        "notes": "Verify short-detection and start/reset arrangement against approved machine safety design."
+      }
+    }
+  ]
+}

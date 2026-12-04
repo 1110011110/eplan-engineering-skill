@@ -1,0 +1,3881 @@
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Reflection;
+using System.Text;
+using System.Web.Script.Serialization;
+using Eplan.EplApi.Base;
+using Eplan.EplApi.DataModel;
+using Eplan.EplApi.DataModel.EObjects;
+using DocumentType = Eplan.EplApi.DataModel.DocumentTypeManager.DocumentType;
+
+namespace EplanEngineering.Runtime
+{
+    public static partial class EplanSchematicDsl
+    {
+        /// <summary>
+        /// Options controlling zero-C# declarative project orchestration from a JSON blueprint.
+        /// </summary>
+        public sealed class ProjectBlueprintBuildOptions
+        {
+            public ProjectBlueprintBuildOptions()
+            {
+                RunStandardReports = false;
+                ThrowOnUnpairedInterruptions = false;
+            }
+
+            public string ResolvedPartsPath { get; set; }
+            public string MacroDirectory { get; set; }
+            public string BaseDirectory { get; set; }
+            public bool RunStandardReports { get; set; }
+            public bool ThrowOnUnpairedInterruptions { get; set; }
+        }
+
+        /// <summary>
+        /// Pure-data summary returned by <see cref="BuildProjectFromBlueprintJson"/> and
+        /// <see cref="BuildProjectFromBlueprintFile"/>.
+        /// </summary>
+        public sealed class ProjectBlueprintBuildResult
+        {
+            public ProjectBlueprintBuildResult()
+            {
+                PagesCreated = new string[0];
+                ExecutedStages = new string[0];
+            }
+
+            public bool Passed { get; set; }
+            public string Plant { get; set; }
+            public string Frame { get; set; }
+            public string[] PagesCreated { get; set; }
+            public int HydratedArticles { get; set; }
+            public string[] ExecutedStages { get; set; }
+            public InterruptionBalanceReport BalanceSummary { get; set; }
+            public StandardReportsResult ReportSummary { get; set; }
+            public int CoreCount { get; set; }
+        }
+
+        /// <summary>
+        /// Offline validation and stage-planning report returned by <see cref="ValidateBlueprintJson"/>.
+        /// </summary>
+        public sealed class BlueprintValidationResult
+        {
+            public BlueprintValidationResult()
+            {
+                PlannedStages = new string[0];
+                Errors = new string[0];
+                Warnings = new string[0];
+            }
+
+            public bool Valid { get; set; }
+            public int SchemaVersion { get; set; }
+            public string Plant { get; set; }
+            public string Location { get; set; }
+            public string FieldLocation { get; set; }
+            public string Frame { get; set; }
+            public string[] PlannedStages { get; set; }
+            public string[] Errors { get; set; }
+            public string[] Warnings { get; set; }
+            public int ArticleCount { get; set; }
+            public int DriveCount { get; set; }
+            public int PlcStationCount { get; set; }
+            public int FieldMechanismCount { get; set; }
+        }
+
+        /// <summary>
+        /// Validates a declarative <c>schemaVersion: 1</c> project blueprint JSON payload offline
+        /// without requiring an open EPLAN project, returning the planned stage sequence and diagnostics.
+        /// </summary>
+        public static BlueprintValidationResult ValidateBlueprintJson(string jsonText)
+        {
+            return ProjectOrchestratorCore.ValidateJson(jsonText);
+        }
+
+        /// <summary>
+        /// Orchestrates all enabled DSL constructors in canonical engineering order directly from
+        /// a declarative <c>schemaVersion: 1</c> JSON blueprint (zero custom C# required).
+        /// </summary>
+        public static ProjectBlueprintBuildResult BuildProjectFromBlueprintJson(
+            Project project,
+            string jsonText,
+            ProjectBlueprintBuildOptions options = null)
+        {
+            return ProjectOrchestratorCore.BuildFromJson(project, jsonText, options);
+        }
+
+        /// <summary>
+        /// Reads a UTF-8 JSON blueprint file from disk and builds the native EPLAN project,
+        /// resolving relative asset/parts paths against the blueprint file directory unless overridden.
+        /// </summary>
+        public static ProjectBlueprintBuildResult BuildProjectFromBlueprintFile(
+            Project project,
+            string blueprintPath,
+            ProjectBlueprintBuildOptions options = null)
+        {
+            if (String.IsNullOrWhiteSpace(blueprintPath))
+                throw new ArgumentException("Blueprint file path is required.", "blueprintPath");
+            string fullPath = Path.GetFullPath(blueprintPath.Trim());
+            if (!File.Exists(fullPath))
+                throw new FileNotFoundException("Blueprint file was not found: " + fullPath, fullPath);
+
+            var effective = new ProjectBlueprintBuildOptions
+            {
+                ResolvedPartsPath = options != null ? options.ResolvedPartsPath : null,
+                MacroDirectory = options != null ? options.MacroDirectory : null,
+                BaseDirectory = options != null && !String.IsNullOrWhiteSpace(options.BaseDirectory)
+                    ? options.BaseDirectory
+                    : Path.GetDirectoryName(fullPath),
+                RunStandardReports = options != null && options.RunStandardReports,
+                ThrowOnUnpairedInterruptions = options != null && options.ThrowOnUnpairedInterruptions
+            };
+
+            string jsonText = File.ReadAllText(fullPath, Encoding.UTF8);
+            return ProjectOrchestratorCore.BuildFromJson(project, jsonText, effective);
+        }
+
+        static partial void AutoBalanceInterruptionsHook(Project project, bool throwOnUnpaired, ref bool handled)
+        {
+            ProjectOrchestratorCore.RunAutoBalanceHook(project, throwOnUnpaired, ref handled);
+        }
+
+        static partial void ClearInterruptionStarRegistryHook(Project project)
+        {
+            ClearInterruptionStarRegistry(project);
+        }
+
+        private static class ProjectOrchestratorCore
+        {
+            private const int SupportedSchemaVersion = 1;
+            private const string DefaultFrame = "STANDARD_IEC_A4_LANDSCAPE";
+
+            private static readonly HashSet<string> AllowedTopLevelKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+            {
+                "schemaVersion",
+                "project",
+                "metadata",
+                "notes",
+                "unresolvedItems",
+                "hydrate",
+                "overview",
+                "acInlets",
+                "acFeeders",
+                "dcPowerTree",
+                "cabinetUtilities",
+                "drives",
+                "harnesses",
+                "plcRacks",
+                "network",
+                "plcStations",
+                "fieldMechanisms",
+                "safety",
+                "operatorDoors",
+                "panels",
+                "autoPanels",
+                "finish",
+                "reports"
+            };
+
+            private sealed class ProjectDefaults
+            {
+                public string Plant;
+                public string Location;
+                public string FieldLocation;
+                public string Frame;
+                public PointD BottomLeft;
+                public PointD TopRight;
+                public double GridMm;
+                public string BaseDirectory;
+                public string MacroDirectory;
+                public string ResolvedPartsPath;
+                public EplanApiToolkit.CableCoreMap CoreMap;
+            }
+
+            [ThreadStatic]
+            private static InterruptionBalanceReport lastBalanceReport;
+
+            internal static void RunAutoBalanceHook(Project project, bool throwOnUnpaired, ref bool handled)
+            {
+                var report = AutoBalanceInterruptionStars(project, new InterruptionBalanceOptions
+                {
+                    ThrowOnUnpaired = throwOnUnpaired
+                });
+                lastBalanceReport = report;
+                handled = true;
+            }
+
+            // -----------------------------------------------------------------
+            // Offline JSON validation and stage planning
+            // -----------------------------------------------------------------
+
+            internal static BlueprintValidationResult ValidateJson(string jsonText)
+            {
+                var result = new BlueprintValidationResult();
+                var errors = new List<string>();
+                var warnings = new List<string>();
+                var stages = new List<string>();
+
+                if (String.IsNullOrWhiteSpace(jsonText))
+                {
+                    errors.Add("Blueprint JSON text is empty.");
+                    result.Errors = errors.ToArray();
+                    return result;
+                }
+
+                IDictionary<string, object> root;
+                string parseError;
+                if (!TryParseRootObject(jsonText, out root, out parseError))
+                {
+                    errors.Add(parseError);
+                    result.Errors = errors.ToArray();
+                    return result;
+                }
+
+                foreach (string key in root.Keys)
+                {
+                    if (!AllowedTopLevelKeys.Contains(key))
+                        errors.Add("Unknown top-level blueprint section: '" + key + "'.");
+                }
+
+                int schemaVersion;
+                if (!TryGetInt(root, "schemaVersion", out schemaVersion))
+                {
+                    errors.Add("Missing required integer 'schemaVersion'.");
+                }
+                else
+                {
+                    result.SchemaVersion = schemaVersion;
+                    if (schemaVersion != SupportedSchemaVersion)
+                        errors.Add("Unsupported schemaVersion " + schemaVersion.ToString(CultureInfo.InvariantCulture) +
+                            "; expected " + SupportedSchemaVersion.ToString(CultureInfo.InvariantCulture) + ".");
+                }
+
+                IDictionary<string, object> projectObj = GetDict(root, "project");
+                if (projectObj == null)
+                {
+                    errors.Add("Missing required 'project' object.");
+                }
+                else
+                {
+                    string plant = GetString(projectObj, "plant");
+                    string location = GetString(projectObj, "location");
+                    string fieldLocation = GetString(projectObj, "fieldLocation") ?? "f01";
+                    string frame = GetString(projectObj, "frame") ?? DefaultFrame;
+                    result.Plant = plant;
+                    result.Location = location;
+                    result.FieldLocation = fieldLocation;
+                    result.Frame = frame;
+
+                    if (String.IsNullOrWhiteSpace(plant))
+                        errors.Add("project.plant is required.");
+                    else if (String.Equals(plant.Trim().TrimStart('='), "COMMON", StringComparison.OrdinalIgnoreCase))
+                        errors.Add("project.plant must not use the disallowed COMMON placeholder.");
+
+                    double gridMm;
+                    if (TryGetDouble(projectObj, "gridMm", out gridMm) && (!(gridMm > 0.0) || Double.IsInfinity(gridMm)))
+                        errors.Add("project.gridMm must be a positive finite number.");
+
+                    PointD bl, tr;
+                    bool hasBl = TryGetPoint(projectObj, "bottomLeft", out bl);
+                    bool hasTr = TryGetPoint(projectObj, "topRight", out tr);
+                    if (HasKey(projectObj, "bottomLeft") && !hasBl)
+                        errors.Add("project.bottomLeft must be a finite [x, y] pair or {x, y} object.");
+                    if (HasKey(projectObj, "topRight") && !hasTr)
+                        errors.Add("project.topRight must be a finite [x, y] pair or {x, y} object.");
+                    if (hasBl && hasTr && (!(tr.X > bl.X) || !(tr.Y > bl.Y)))
+                        errors.Add("project.topRight must be strictly greater than project.bottomLeft.");
+                }
+
+                // Count and validate sections in canonical order 1..17
+                IDictionary<string, object> hydrateObj = GetDict(root, "hydrate");
+                IList projectArticles = projectObj != null ? GetList(projectObj, "articles") : null;
+                IList hydrateArticles = hydrateObj != null ? GetList(hydrateObj, "articles") : null;
+                int articleCount = (projectArticles != null ? projectArticles.Count : 0) +
+                    (hydrateArticles != null ? hydrateArticles.Count : 0);
+                result.ArticleCount = articleCount;
+
+                if (HasKey(root, "hydrate") && hydrateObj == null && GetRaw(root, "hydrate") != null)
+                    errors.Add("'hydrate' must be a JSON object.");
+                if (projectObj != null && HasKey(projectObj, "articles") && projectArticles == null && GetRaw(projectObj, "articles") != null)
+                    errors.Add("'project.articles' must be a JSON array.");
+
+                bool hasHydrate = articleCount > 0 ||
+                    !String.IsNullOrWhiteSpace(GetString(projectObj, "resolvedPartsPath")) ||
+                    !String.IsNullOrWhiteSpace(GetString(hydrateObj, "resolvedPartsPath"));
+                if (hasHydrate)
+                    stages.Add("hydrate");
+
+                ValidateOptionalObjectStage(root, "overview", stages, errors);
+                ValidateOptionalArrayOrObjectStage(root, "acInlets", stages, errors, ValidateAcInletItem);
+                ValidateOptionalArrayOrObjectStage(root, "acFeeders", stages, errors, ValidateAcFeederItem);
+                ValidateOptionalObjectStage(root, "dcPowerTree", stages, errors);
+                ValidateOptionalObjectStage(root, "cabinetUtilities", stages, errors);
+
+                int driveCount = 0;
+                ValidateOptionalArrayOrObjectStage(root, "drives", stages, errors, delegate(IDictionary<string, object> batch, string path, List<string> errs)
+                {
+                    driveCount += ValidateDriveBatch(batch, path, errs);
+                });
+                result.DriveCount = driveCount;
+
+                ValidateOptionalObjectStage(root, "harnesses", stages, errors);
+                ValidateOptionalObjectStage(root, "plcRacks", stages, errors, ValidatePlcRackSection);
+                ValidateOptionalArrayOrObjectStage(root, "network", stages, errors, ValidateNetworkSection);
+
+                int plcStationCount = 0;
+                ValidateOptionalArrayOrObjectStage(root, "plcStations", stages, errors, delegate(IDictionary<string, object> station, string path, List<string> errs)
+                {
+                    plcStationCount++;
+                    ValidatePlcStation(station, path, errs);
+                });
+                result.PlcStationCount = plcStationCount;
+
+                int mechCount = 0;
+                ValidateOptionalArrayOrObjectStage(root, "fieldMechanisms", stages, errors, delegate(IDictionary<string, object> batch, string path, List<string> errs)
+                {
+                    mechCount += ValidateFieldMechanismBatch(batch, path, errs);
+                });
+                result.FieldMechanismCount = mechCount;
+
+                ValidateOptionalArrayOrObjectStage(root, "safety", stages, errors, ValidateSafetySection);
+                ValidateOptionalArrayOrObjectStage(root, "operatorDoors", stages, errors, ValidateOperatorDoorSection);
+
+                // panels: enabled if panels object/array is present (and not enabled=false) or autoPanels == true
+                bool panelsEnabled = IsPanelsEnabled(root, projectObj, errors);
+                if (panelsEnabled)
+                    stages.Add("panels");
+
+                // finish: enabled by default unless finish.enabled == false
+                IDictionary<string, object> finishObj = GetDict(root, "finish");
+                if (HasKey(root, "finish") && finishObj == null && GetRaw(root, "finish") != null)
+                    errors.Add("'finish' must be a JSON object.");
+                bool finishEnabled = finishObj == null || GetBool(finishObj, "enabled", true);
+                if (finishEnabled)
+                    stages.Add("finish");
+
+                // reports: enabled when reports section is present and enabled != false
+                IDictionary<string, object> reportsObj = GetDict(root, "reports");
+                if (HasKey(root, "reports") && reportsObj == null && GetRaw(root, "reports") != null)
+                    errors.Add("'reports' must be a JSON object.");
+                if (reportsObj != null && GetBool(reportsObj, "enabled", true))
+                    stages.Add("reports");
+
+                IList unresolved = GetList(root, "unresolvedItems");
+                if (unresolved != null && unresolved.Count > 0)
+                    warnings.Add("Blueprint contains " + unresolved.Count.ToString(CultureInfo.InvariantCulture) + " unresolved item(s).");
+
+                result.PlannedStages = stages.ToArray();
+                result.Errors = errors.ToArray();
+                result.Warnings = warnings.ToArray();
+                result.Valid = errors.Count == 0;
+                return result;
+            }
+
+            private static void ValidateOptionalObjectStage(
+                IDictionary<string, object> root,
+                string key,
+                List<string> stages,
+                List<string> errors,
+                Action<IDictionary<string, object>, string, List<string>> extraCheck = null)
+            {
+                object raw = GetRaw(root, key);
+                if (raw == null) return;
+                var dict = raw as IDictionary<string, object>;
+                if (dict == null)
+                {
+                    errors.Add("'" + key + "' must be a JSON object.");
+                    return;
+                }
+                if (!GetBool(dict, "enabled", true)) return;
+                stages.Add(key);
+                if (extraCheck != null)
+                    extraCheck(dict, key, errors);
+            }
+
+            private static void ValidateOptionalArrayOrObjectStage(
+                IDictionary<string, object> root,
+                string key,
+                List<string> stages,
+                List<string> errors,
+                Action<IDictionary<string, object>, string, List<string>> itemValidator)
+            {
+                object raw = GetRaw(root, key);
+                if (raw == null) return;
+                var list = raw as IList;
+                if (list != null)
+                {
+                    if (list.Count == 0) return;
+                    stages.Add(key);
+                    for (int i = 0; i < list.Count; i++)
+                    {
+                        var item = list[i] as IDictionary<string, object>;
+                        if (item == null)
+                        {
+                            errors.Add(key + "[" + i.ToString(CultureInfo.InvariantCulture) + "] must be a JSON object.");
+                            continue;
+                        }
+                        if (itemValidator != null)
+                            itemValidator(item, key + "[" + i.ToString(CultureInfo.InvariantCulture) + "]", errors);
+                    }
+                    return;
+                }
+                var dict = raw as IDictionary<string, object>;
+                if (dict == null)
+                {
+                    errors.Add("'" + key + "' must be a JSON object or array of objects.");
+                    return;
+                }
+                if (!GetBool(dict, "enabled", true)) return;
+                stages.Add(key);
+                if (itemValidator != null)
+                    itemValidator(dict, key, errors);
+            }
+
+            private static bool IsPanelsEnabled(
+                IDictionary<string, object> root,
+                IDictionary<string, object> projectObj,
+                List<string> errors)
+            {
+                object rawPanels = GetRaw(root, "panels");
+                if (rawPanels != null)
+                {
+                    var dict = rawPanels as IDictionary<string, object>;
+                    if (dict != null)
+                        return GetBool(dict, "enabled", true);
+                    var list = rawPanels as IList;
+                    if (list != null)
+                        return list.Count > 0;
+                    if (rawPanels is bool)
+                        return (bool)rawPanels;
+                    errors.Add("'panels' must be a JSON object, array, or boolean.");
+                    return false;
+                }
+                if (GetBool(root, "autoPanels", false))
+                    return true;
+                if (projectObj != null && GetBool(projectObj, "autoPanels", false))
+                    return true;
+                return false;
+            }
+
+            private static void ValidateAcInletItem(IDictionary<string, object> item, string path, List<string> errors)
+            {
+                IDictionary<string, object> cfg = GetDict(item, "config") ?? item;
+                string sys = GetString(cfg, "system");
+                if (sys != null)
+                {
+                    AcInletSystem parsed;
+                    if (!TryParseEnum<AcInletSystem>(sys, out parsed))
+                        errors.Add(path + ".system has unknown AcInletSystem value '" + sys + "'.");
+                }
+            }
+
+            private static void ValidateAcFeederItem(IDictionary<string, object> item, string path, List<string> errors)
+            {
+                IList branches = GetList(item, "branches");
+                if (branches == null || branches.Count == 0)
+                    errors.Add(path + ".branches must be a non-empty array.");
+            }
+
+            private static int ValidateDriveBatch(IDictionary<string, object> batch, string path, List<string> errors)
+            {
+                IList entries = GetList(batch, "entries");
+                if (entries == null)
+                {
+                    errors.Add(path + ".entries must be a JSON array.");
+                    return 0;
+                }
+                for (int i = 0; i < entries.Count; i++)
+                {
+                    var entry = entries[i] as IDictionary<string, object>;
+                    if (entry == null)
+                    {
+                        errors.Add(path + ".entries[" + i.ToString(CultureInfo.InvariantCulture) + "] must be an object.");
+                        continue;
+                    }
+                    string kindText = GetString(entry, "kind");
+                    DriveKind kind;
+                    if (String.IsNullOrWhiteSpace(kindText) || !TryParseEnum<DriveKind>(kindText, out kind))
+                    {
+                        errors.Add(path + ".entries[" + i.ToString(CultureInfo.InvariantCulture) + "].kind is invalid: '" + (kindText ?? "") + "'.");
+                    }
+                }
+                return entries.Count;
+            }
+
+            private static void ValidatePlcRackSection(IDictionary<string, object> section, string path, List<string> errors)
+            {
+                IList stations = GetList(section, "stations");
+                if (stations == null) return;
+                for (int i = 0; i < stations.Count; i++)
+                {
+                    var st = stations[i] as IDictionary<string, object>;
+                    if (st == null) continue;
+                    IList slots = GetList(st, "slots");
+                    if (slots == null) continue;
+                    for (int s = 0; s < slots.Count; s++)
+                    {
+                        var slot = slots[s] as IDictionary<string, object>;
+                        if (slot == null) continue;
+                        string bu = GetString(slot, "baseUnitKind");
+                        RackBaseUnitKind kind;
+                        if (bu != null && !TryParseEnum<RackBaseUnitKind>(bu, out kind))
+                            errors.Add(path + ".stations[" + i + "].slots[" + s + "].baseUnitKind is invalid: '" + bu + "'.");
+                    }
+                }
+            }
+
+            private static void ValidateNetworkSection(IDictionary<string, object> section, string path, List<string> errors)
+            {
+                IList trunks = GetList(section, "trunks");
+                if (trunks != null)
+                {
+                    for (int i = 0; i < trunks.Count; i++)
+                    {
+                        var trunk = trunks[i] as IDictionary<string, object>;
+                        if (trunk == null) continue;
+                        string medium = GetString(trunk, "medium");
+                        BackboneMedium parsed;
+                        if (medium != null && !TryParseEnum<BackboneMedium>(medium, out parsed))
+                            errors.Add(path + ".trunks[" + i + "].medium is invalid: '" + medium + "'.");
+                    }
+                }
+            }
+
+            private static void ValidatePlcStation(IDictionary<string, object> station, string path, List<string> errors)
+            {
+                IList channels = GetList(station, "channels");
+                if (channels != null)
+                {
+                    for (int i = 0; i < channels.Count; i++)
+                    {
+                        var ch = channels[i] as IDictionary<string, object>;
+                        if (ch == null) continue;
+                        string roleText = GetString(ch, "role");
+                        PlcChannelRole role;
+                        if (roleText != null && !TryParseEnum<PlcChannelRole>(roleText, out role))
+                            errors.Add(path + ".channels[" + i + "].role is invalid: '" + roleText + "'.");
+                        string fieldKindText = GetString(ch, "fieldKind");
+                        PlcFieldDeviceKind fk;
+                        if (fieldKindText != null && !TryParseEnum<PlcFieldDeviceKind>(fieldKindText, out fk))
+                            errors.Add(path + ".channels[" + i + "].fieldKind is invalid: '" + fieldKindText + "'.");
+                        string analogText = GetString(ch, "analogKind");
+                        AnalogSignalKind ak;
+                        if (analogText != null && !TryParseEnum<AnalogSignalKind>(analogText, out ak))
+                            errors.Add(path + ".channels[" + i + "].analogKind is invalid: '" + analogText + "'.");
+                    }
+                }
+                IList analog = GetList(station, "analogChannels");
+                if (analog != null)
+                {
+                    for (int i = 0; i < analog.Count; i++)
+                    {
+                        var ch = analog[i] as IDictionary<string, object>;
+                        if (ch == null) continue;
+                        string kindText = GetString(ch, "signalKind");
+                        AnalogSignalKind ak;
+                        if (kindText != null && !TryParseEnum<AnalogSignalKind>(kindText, out ak))
+                            errors.Add(path + ".analogChannels[" + i + "].signalKind is invalid: '" + kindText + "'.");
+                    }
+                }
+            }
+
+            private static int ValidateFieldMechanismBatch(IDictionary<string, object> batch, string path, List<string> errors)
+            {
+                IList entries = GetList(batch, "entries");
+                if (entries == null)
+                {
+                    errors.Add(path + ".entries must be a JSON array.");
+                    return 0;
+                }
+                for (int i = 0; i < entries.Count; i++)
+                {
+                    var entry = entries[i] as IDictionary<string, object>;
+                    if (entry == null)
+                    {
+                        errors.Add(path + ".entries[" + i + "] must be an object.");
+                        continue;
+                    }
+                    string kindText = GetString(entry, "kind");
+                    FieldMechanismKind kind;
+                    if (String.IsNullOrWhiteSpace(kindText) || !TryParseEnum<FieldMechanismKind>(kindText, out kind))
+                        errors.Add(path + ".entries[" + i + "].kind is invalid: '" + (kindText ?? "") + "'.");
+                }
+                return entries.Count;
+            }
+
+            private static void ValidateSafetySection(IDictionary<string, object> section, string path, List<string> errors)
+            {
+                string kindText = GetString(section, "controllerKind");
+                SafetyControllerKind kind;
+                if (kindText != null && !TryParseEnum<SafetyControllerKind>(kindText, out kind))
+                    errors.Add(path + ".controllerKind is invalid: '" + kindText + "'.");
+            }
+
+            private static void ValidateOperatorDoorSection(IDictionary<string, object> section, string path, List<string> errors)
+            {
+                IList devices = GetList(section, "devices");
+                if (devices == null) return;
+                for (int i = 0; i < devices.Count; i++)
+                {
+                    var dev = devices[i] as IDictionary<string, object>;
+                    if (dev == null) continue;
+                    string kindText = GetString(dev, "kind");
+                    OperatorDeviceKind kind;
+                    if (kindText != null && !TryParseEnum<OperatorDeviceKind>(kindText, out kind))
+                        errors.Add(path + ".devices[" + i + "].kind is invalid: '" + kindText + "'.");
+                    string shapeText = GetString(dev, "cutoutShape");
+                    DoorCutoutShape shape;
+                    if (shapeText != null && !TryParseEnum<DoorCutoutShape>(shapeText, out shape))
+                        errors.Add(path + ".devices[" + i + "].cutoutShape is invalid: '" + shapeText + "'.");
+                }
+            }
+
+            // -----------------------------------------------------------------
+            // Main End-to-End Orchestration Pipeline (Stages 1..17)
+            // -----------------------------------------------------------------
+
+            internal static ProjectBlueprintBuildResult BuildFromJson(
+                Project project,
+                string jsonText,
+                ProjectBlueprintBuildOptions options)
+            {
+                if (project == null) throw new ArgumentNullException("project");
+                if (!project.IsValid) throw new ArgumentException("Supply a valid open EPLAN project.", "project");
+                if (project.IsReadOnly) throw new InvalidOperationException("BuildProjectFromBlueprintJson requires a writable EPLAN project.");
+
+                BlueprintValidationResult validation = ValidateJson(jsonText);
+                if (!validation.Valid)
+                    throw new InvalidDataException("Invalid project blueprint JSON: " + String.Join("; ", validation.Errors));
+
+                IDictionary<string, object> root;
+                string parseError;
+                if (!TryParseRootObject(jsonText, out root, out parseError))
+                    throw new InvalidDataException(parseError);
+
+                var opts = options ?? new ProjectBlueprintBuildOptions();
+                IDictionary<string, object> projectObj = GetDict(root, "project");
+                var defaults = BuildProjectDefaults(projectObj, opts);
+
+                var beforePages = new HashSet<string>(
+                    SafeProjectPages(project).Select(p => p.Name ?? ""),
+                    StringComparer.OrdinalIgnoreCase);
+                var createdOrder = new List<string>();
+                var createdSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                var executedStages = new List<string>();
+
+                var result = new ProjectBlueprintBuildResult
+                {
+                    Plant = defaults.Plant,
+                    Frame = defaults.Frame
+                };
+
+                // Stage 1: hydrate
+                IDictionary<string, object> hydrateObj = GetDict(root, "hydrate");
+                int hydrated = ExecuteHydrateStage(project, projectObj, hydrateObj, opts, defaults, executedStages);
+                result.HydratedArticles = hydrated;
+
+                // Stage 2: overview (/1, /2)
+                IDictionary<string, object> overviewObj = GetDict(root, "overview");
+                if (overviewObj != null && GetBool(overviewObj, "enabled", true))
+                {
+                    var overviewResult = BuildOverviewAndRoutingPages(project, ParseOverviewConfig(overviewObj, defaults));
+                    RecordPage(overviewResult.MechanicalPage, createdOrder, createdSet);
+                    RecordPage(overviewResult.RoutingPage, createdOrder, createdSet);
+                    executedStages.Add("overview");
+                }
+
+                // Stage 3: acInlets (/10+)
+                IList<IDictionary<string, object>> acInletItems = GetDictItems(root, "acInlets");
+                if (acInletItems.Count > 0)
+                {
+                    ExecuteAcInletsStage(project, acInletItems, defaults, createdOrder, createdSet);
+                    executedStages.Add("acInlets");
+                }
+
+                // Stage 4: acFeeders (/11+)
+                IList<IDictionary<string, object>> acFeederItems = GetDictItems(root, "acFeeders");
+                if (acFeederItems.Count > 0)
+                {
+                    for (int i = 0; i < acFeederItems.Count; i++)
+                    {
+                        var feederCfg = ParseAcFeederConfig(acFeederItems[i], defaults);
+                        var feederRes = BuildAcFeederPages(project, feederCfg);
+                        RecordPages(feederRes.Pages, createdOrder, createdSet);
+                    }
+                    executedStages.Add("acFeeders");
+                }
+
+                // Stage 5: dcPowerTree (/20+)
+                IDictionary<string, object> dcTreeObj = GetDict(root, "dcPowerTree");
+                if (dcTreeObj != null && GetBool(dcTreeObj, "enabled", true))
+                {
+                    var dcRes = BuildPower24VPages(project, ParsePower24VTreeConfig(dcTreeObj, defaults));
+                    RecordPages(dcRes.Pages, createdOrder, createdSet);
+                    executedStages.Add("dcPowerTree");
+                }
+
+                // Stage 6: cabinetUtilities (/30+)
+                IDictionary<string, object> utilObj = GetDict(root, "cabinetUtilities");
+                if (utilObj != null && GetBool(utilObj, "enabled", true))
+                {
+                    var utilRes = BuildCabinetUtilityPages(project, ParseCabinetUtilityBatchConfig(utilObj, defaults));
+                    RecordPages(utilRes.Pages, createdOrder, createdSet);
+                    executedStages.Add("cabinetUtilities");
+                }
+
+                // Stage 7: drives (/50+)
+                IList<IDictionary<string, object>> driveBatches = GetDictItems(root, "drives");
+                if (driveBatches.Count > 0)
+                {
+                    ExecuteDrivesStage(project, driveBatches, defaults, createdOrder, createdSet);
+                    executedStages.Add("drives");
+                }
+
+                // Stage 8: harnesses (/90+ or custom)
+                IDictionary<string, object> harnessObj = GetDict(root, "harnesses");
+                if (harnessObj != null && GetBool(harnessObj, "enabled", true))
+                {
+                    var harnessRes = BuildMultiPinHarnessPages(project, ParseHarnessBatchConfig(harnessObj, defaults));
+                    RecordPages(harnessRes.Pages, createdOrder, createdSet);
+                    executedStages.Add("harnesses");
+                }
+
+                // Stage 9: plcRacks (/100+)
+                IDictionary<string, object> racksObj = GetDict(root, "plcRacks");
+                if (racksObj != null && GetBool(racksObj, "enabled", true))
+                {
+                    var rackRes = BuildPlcRackHardwarePages(project, ParsePlcRackConfig(racksObj, defaults));
+                    RecordPages(rackRes.Pages, createdOrder, createdSet);
+                    executedStages.Add("plcRacks");
+                }
+
+                // Stages 10 & 11: network (/105+) and plcStations (/150+)
+                // When a network link explicitly targets an overviewPage not yet present in the project
+                // and plcStations is configured, materialize plcStations first so overview ports resolve.
+                IList<IDictionary<string, object>> networkItems = GetDictItems(root, "network");
+                IList<IDictionary<string, object>> plcStationItems = GetDictItems(root, "plcStations");
+                bool deferNetworkAfterPlc = networkItems.Count > 0 && plcStationItems.Count > 0 &&
+                    HasUnresolvedNetworkOverviewReference(project, networkItems);
+
+                if (networkItems.Count > 0 && !deferNetworkAfterPlc)
+                {
+                    ExecuteNetworkStage(project, networkItems, defaults, createdOrder, createdSet);
+                    executedStages.Add("network");
+                }
+
+                if (plcStationItems.Count > 0)
+                {
+                    ExecutePlcStationsStage(project, plcStationItems, defaults, createdOrder, createdSet);
+                    executedStages.Add("plcStations");
+                }
+
+                if (networkItems.Count > 0 && deferNetworkAfterPlc)
+                {
+                    ExecuteNetworkStage(project, networkItems, defaults, createdOrder, createdSet);
+                    executedStages.Add("network");
+                }
+
+                // Stage 12: fieldMechanisms (/200+)
+                IList<IDictionary<string, object>> mechBatches = GetDictItems(root, "fieldMechanisms");
+                if (mechBatches.Count > 0)
+                {
+                    for (int i = 0; i < mechBatches.Count; i++)
+                    {
+                        var mechRes = BuildFieldMechanismPages(project, ParseFieldMechanismBatchConfig(mechBatches[i], defaults));
+                        RecordPages(mechRes.Pages, createdOrder, createdSet);
+                    }
+                    executedStages.Add("fieldMechanisms");
+                }
+
+                // Stage 13: safety (/600+)
+                IList<IDictionary<string, object>> safetyItems = GetDictItems(root, "safety");
+                if (safetyItems.Count > 0)
+                {
+                    for (int i = 0; i < safetyItems.Count; i++)
+                    {
+                        var safetyRes = BuildSafetyPages(project, ParseSafetyConfig(safetyItems[i], defaults));
+                        RecordPages(safetyRes.Pages, createdOrder, createdSet);
+                    }
+                    executedStages.Add("safety");
+                }
+
+                // Stage 14: operatorDoors (/700+ and /805)
+                IList<IDictionary<string, object>> opDoorItems = GetDictItems(root, "operatorDoors");
+                if (opDoorItems.Count > 0)
+                {
+                    for (int i = 0; i < opDoorItems.Count; i++)
+                    {
+                        var opRes = BuildOperatorAndDoorPages(project, ParseOperatorDoorConfig(opDoorItems[i], defaults));
+                        RecordPages(opRes.SchematicPages, createdOrder, createdSet);
+                        RecordPage(opRes.DoorPage, createdOrder, createdSet);
+                    }
+                    executedStages.Add("operatorDoors");
+                }
+
+                // Stage 15: panels (/800+)
+                var dummyErrors = new List<string>();
+                if (IsPanelsEnabled(root, projectObj, dummyErrors))
+                {
+                    ExecutePanelsStage(project, root, defaults, createdOrder, createdSet);
+                    executedStages.Add("panels");
+                }
+
+                // Stage 16: finish (AutoBalanceInterruptionStars -> Generate.Connections -> BindCables -> LocationPrefix -> WireNormalize)
+                IDictionary<string, object> finishObj = GetDict(root, "finish");
+                if (finishObj == null || GetBool(finishObj, "enabled", true))
+                {
+                    var finishOpts = ParseFinishOptions(finishObj, opts, defaults.CoreMap);
+                    lastBalanceReport = null;
+                    try
+                    {
+                        FinishProject(project, finishOpts);
+                        result.BalanceSummary = lastBalanceReport;
+                    }
+                    finally
+                    {
+                        lastBalanceReport = null;
+                    }
+                    executedStages.Add("finish");
+                }
+
+                // Stage 17: reports (900+)
+                IDictionary<string, object> reportsObj = GetDict(root, "reports");
+                bool runReports = (reportsObj != null && GetBool(reportsObj, "enabled", true)) || opts.RunStandardReports;
+                if (runReports)
+                {
+                    var reportCfg = ParseStandardReportsConfig(reportsObj, defaults);
+                    result.ReportSummary = EnsureStandardReports(project, reportCfg);
+                    executedStages.Add("reports");
+                }
+
+                // Reconcile any pages created indirectly (e.g., PLC pages or EPLAN standard reports)
+                foreach (Page p in SafeProjectPages(project))
+                {
+                    string name = p.Name ?? "";
+                    if (name.Length > 0 && !beforePages.Contains(name))
+                        RecordPageName(name, createdOrder, createdSet);
+                }
+
+                result.PagesCreated = createdOrder.ToArray();
+                result.ExecutedStages = executedStages.ToArray();
+                result.CoreCount = CountCableCores(project, defaults.CoreMap, beforePages);
+                result.Passed = result.ReportSummary == null || result.ReportSummary.Passed;
+                return result;
+            }
+
+            // -----------------------------------------------------------------
+            // Stage Execution Helpers
+            // -----------------------------------------------------------------
+
+            private static ProjectDefaults BuildProjectDefaults(
+                IDictionary<string, object> projectObj,
+                ProjectBlueprintBuildOptions opts)
+            {
+                string plant = (GetString(projectObj, "plant") ?? "").Trim().TrimStart('=');
+                string location = (GetString(projectObj, "location") ?? "c01").Trim().TrimStart('+');
+                string fieldLocation = (GetString(projectObj, "fieldLocation") ?? "f01").Trim().TrimStart('+');
+                string frame = GetString(projectObj, "frame") ?? DefaultFrame;
+
+                PointD bl;
+                if (!TryGetPoint(projectObj, "bottomLeft", out bl))
+                    bl = new PointD(40.0, 56.0);
+                PointD tr;
+                if (!TryGetPoint(projectObj, "topRight", out tr))
+                    tr = new PointD(402.0, 268.0);
+                double grid;
+                if (!TryGetDouble(projectObj, "gridMm", out grid) || !(grid > 0.0))
+                    grid = 4.0;
+
+                string baseDir = !String.IsNullOrWhiteSpace(opts.BaseDirectory)
+                    ? Path.GetFullPath(opts.BaseDirectory.Trim())
+                    : null;
+
+                string rawMacro = !String.IsNullOrWhiteSpace(opts.MacroDirectory)
+                    ? opts.MacroDirectory
+                    : GetString(projectObj, "macroDirectory");
+                string resolvedMacro = ResolveRelativePath(rawMacro, baseDir);
+
+                string rawResolvedParts = !String.IsNullOrWhiteSpace(opts.ResolvedPartsPath)
+                    ? opts.ResolvedPartsPath
+                    : GetString(projectObj, "resolvedPartsPath");
+                string resolvedParts = ResolveRelativePath(rawResolvedParts, baseDir);
+
+                return new ProjectDefaults
+                {
+                    Plant = plant,
+                    Location = location,
+                    FieldLocation = fieldLocation,
+                    Frame = frame,
+                    BottomLeft = bl,
+                    TopRight = tr,
+                    GridMm = grid,
+                    BaseDirectory = baseDir,
+                    MacroDirectory = resolvedMacro,
+                    ResolvedPartsPath = resolvedParts,
+                    CoreMap = new EplanApiToolkit.CableCoreMap()
+                };
+            }
+
+            private static int ExecuteHydrateStage(
+                Project project,
+                IDictionary<string, object> projectObj,
+                IDictionary<string, object> hydrateObj,
+                ProjectBlueprintBuildOptions opts,
+                ProjectDefaults defaults,
+                List<string> executedStages)
+            {
+                string resolvedPartsPath = !String.IsNullOrWhiteSpace(opts.ResolvedPartsPath)
+                    ? ResolveRelativePath(opts.ResolvedPartsPath, defaults.BaseDirectory)
+                    : ResolveRelativePath(GetString(hydrateObj, "resolvedPartsPath"), defaults.BaseDirectory) ?? defaults.ResolvedPartsPath;
+
+                string macroDir = !String.IsNullOrWhiteSpace(opts.MacroDirectory)
+                    ? ResolveRelativePath(opts.MacroDirectory, defaults.BaseDirectory)
+                    : ResolveRelativePath(GetString(hydrateObj, "macroDirectory"), defaults.BaseDirectory) ?? defaults.MacroDirectory;
+
+                var hydrateOpts = new HydrateOptions
+                {
+                    BaseDirectory = defaults.BaseDirectory,
+                    MacroDirectory = macroDir,
+                    OverwriteExistingDimensions = GetBool(hydrateObj, "overwriteExistingDimensions", false),
+                    BindMacros = GetBool(hydrateObj, "bindMacros", true)
+                };
+
+                var inlineRecords = new List<ResolvedPartRecord>();
+                CollectArticleRecords(GetList(projectObj, "articles"), defaults.BaseDirectory, inlineRecords);
+                CollectArticleRecords(GetList(hydrateObj, "articles"), defaults.BaseDirectory, inlineRecords);
+
+                if (String.IsNullOrWhiteSpace(resolvedPartsPath) && inlineRecords.Count == 0)
+                    return 0;
+
+                int totalHydrated = 0;
+                if (!String.IsNullOrWhiteSpace(resolvedPartsPath))
+                {
+                    HydrateReport fileReport = HydrateFromResolvedParts(project, resolvedPartsPath, hydrateOpts);
+                    totalHydrated += fileReport.HydratedCount;
+                }
+                if (inlineRecords.Count > 0)
+                {
+                    HydrateReport inlineReport = HydrateFromRecords(project, inlineRecords, hydrateOpts);
+                    totalHydrated += inlineReport.HydratedCount;
+                }
+
+                executedStages.Add("hydrate");
+                return totalHydrated;
+            }
+
+            private static void CollectArticleRecords(IList items, string baseDir, List<ResolvedPartRecord> target)
+            {
+                if (items == null) return;
+                for (int i = 0; i < items.Count; i++)
+                {
+                    var row = items[i] as IDictionary<string, object>;
+                    if (row == null) continue;
+                    string partNumber = GetString(row, "partNumber") ?? GetString(row, "partNr");
+                    if (String.IsNullOrWhiteSpace(partNumber)) continue;
+
+                    IDictionary<string, object> dims = GetDict(row, "dimensionsMm") ?? GetDict(row, "dimensions");
+                    double w = GetPositiveDouble(row, "widthMm", GetPositiveDouble(row, "width", GetPositiveDouble(dims, "widthMm", GetPositiveDouble(dims, "width", 0.0))));
+                    double h = GetPositiveDouble(row, "heightMm", GetPositiveDouble(row, "height", GetPositiveDouble(dims, "heightMm", GetPositiveDouble(dims, "height", 0.0))));
+                    double d = GetPositiveDouble(row, "depthMm", GetPositiveDouble(row, "depth", GetPositiveDouble(dims, "depthMm", GetPositiveDouble(dims, "depth", 0.0))));
+
+                    target.Add(new ResolvedPartRecord
+                    {
+                        PartNumber = partNumber,
+                        Variant = GetString(row, "variant") ?? "1",
+                        OrderNumber = GetString(row, "orderNumber") ?? GetString(row, "orderNr"),
+                        TypeNumber = GetString(row, "typeNumber") ?? GetString(row, "typeNr") ?? GetString(row, "model"),
+                        Description = GetString(row, "description"),
+                        Source = GetString(row, "source") ?? "blueprint",
+                        WidthMm = w,
+                        HeightMm = h,
+                        DepthMm = d,
+                        MacroPath = ResolveRelativePath(GetString(row, "macroPath"), baseDir),
+                        GroupSymbolMacroPath = ResolveRelativePath(GetString(row, "groupSymbolMacroPath") ?? GetString(row, "panelMacroPath"), baseDir)
+                    });
+                }
+            }
+
+            private static void ExecuteAcInletsStage(
+                Project project,
+                IList<IDictionary<string, object>> items,
+                ProjectDefaults defaults,
+                List<string> createdOrder,
+                HashSet<string> createdSet)
+            {
+                for (int i = 0; i < items.Count; i++)
+                {
+                    IDictionary<string, object> item = items[i];
+                    IDictionary<string, object> cfgDict = GetDict(item, "config") ?? item;
+                    string plant = GetString(item, "plant") ?? defaults.Plant;
+                    string loc = (GetString(item, "location") ?? defaults.Location).Trim().TrimStart('+');
+                    string fieldLoc = (GetString(item, "fieldLocation") ?? defaults.FieldLocation).Trim().TrimStart('+');
+                    string frame = GetString(item, "frame") ?? defaults.Frame;
+                    string counter = GetString(item, "pageCounter") ??
+                        GetInt(item, "pageNumber", 10 + i).ToString(CultureInfo.InvariantCulture);
+                    string title = GetString(item, "title") ?? "三相五线进线与总开关";
+
+                    var page = CreatePage(project, plant, loc, counter, title, frame: frame);
+                    RecordPage(page, createdOrder, createdSet);
+
+                    var cfg = ParseMainAcInletConfig(cfgDict, plant, loc, fieldLoc, defaults);
+                    AddMainAcInlet(page, cfg);
+                }
+            }
+
+            private static void ExecuteDrivesStage(
+                Project project,
+                IList<IDictionary<string, object>> batches,
+                ProjectDefaults defaults,
+                List<string> createdOrder,
+                HashSet<string> createdSet)
+            {
+                for (int b = 0; b < batches.Count; b++)
+                {
+                    IDictionary<string, object> batchDict = batches[b];
+                    string batchFeedPart = GetString(batchDict, "feedTerminalPart");
+                    string batchEarthPart = GetString(batchDict, "earthTerminalPart");
+                    string batchStripDesc = GetString(batchDict, "stripDescription");
+
+                    var entryTerminalMeta = new List<Tuple<string, string, string>>();
+                    var config = ParseDriveBatchConfig(batchDict, defaults, batchFeedPart, batchEarthPart, batchStripDesc, entryTerminalMeta);
+                    var driveRes = BuildDrivePages(project, config);
+                    RecordPages(driveRes.Pages, createdOrder, createdSet);
+
+                    // DirectOnLine uses AddMotorStarterColumn, which leaves terminal strip finalization to caller.
+                    int blockIdx = 0;
+                    for (int p = 0; p < driveRes.Plan.Count && p < driveRes.Pages.Count; p++)
+                    {
+                        var planned = driveRes.Plan[p];
+                        var page = driveRes.Pages[p];
+                        if (planned.Slots == null) continue;
+                        for (int s = 0; s < planned.Slots.Length; s++)
+                        {
+                            if (blockIdx >= driveRes.Blocks.Count) break;
+                            var slot = planned.Slots[s];
+                            var block = driveRes.Blocks[blockIdx++];
+                            if (slot.Entry.Kind == DriveKind.DirectOnLine &&
+                                slot.Entry.DirectOnLine != null &&
+                                !String.IsNullOrWhiteSpace(slot.Entry.DirectOnLine.StripTag) &&
+                                block != null && block.Terminals.Count > 0 &&
+                                slot.EntryIndex >= 0 && slot.EntryIndex < entryTerminalMeta.Count)
+                            {
+                                var meta = entryTerminalMeta[slot.EntryIndex];
+                                if (!String.IsNullOrWhiteSpace(meta.Item1) || !String.IsNullOrWhiteSpace(meta.Item2) || !String.IsNullOrWhiteSpace(meta.Item3))
+                                {
+                                    FinalizeTerminalStrip(page, slot.Entry.DirectOnLine.StripTag, block.Terminals,
+                                        meta.Item1, null, meta.Item2, meta.Item3);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            private static bool HasUnresolvedNetworkOverviewReference(
+                Project project,
+                IList<IDictionary<string, object>> networkItems)
+            {
+                for (int i = 0; i < networkItems.Count; i++)
+                {
+                    IDictionary<string, object> item = networkItems[i];
+                    if (HasUnresolvedLinks(project, GetList(item, "links")))
+                        return true;
+                    IList cabinets = GetList(item, "cabinets");
+                    if (cabinets != null)
+                    {
+                        for (int c = 0; c < cabinets.Count; c++)
+                        {
+                            var cab = cabinets[c] as IDictionary<string, object>;
+                            if (cab == null) continue;
+                            var swCfg = GetDict(cab, "switchConfig") ?? cab;
+                            if (HasUnresolvedLinks(project, GetList(swCfg, "links")))
+                                return true;
+                        }
+                    }
+                    IList switches = GetList(item, "switches");
+                    if (switches != null)
+                    {
+                        for (int s = 0; s < switches.Count; s++)
+                        {
+                            var sw = switches[s] as IDictionary<string, object>;
+                            if (sw == null) continue;
+                            var swCfg = GetDict(sw, "switchConfig") ?? sw;
+                            if (HasUnresolvedLinks(project, GetList(swCfg, "links")))
+                                return true;
+                        }
+                    }
+                }
+                return false;
+            }
+
+            private static bool HasUnresolvedLinks(Project project, IList links)
+            {
+                if (links == null) return false;
+                for (int i = 0; i < links.Count; i++)
+                {
+                    var link = links[i] as IDictionary<string, object>;
+                    if (link == null) continue;
+                    string ovRef = GetString(link, "overviewPage");
+                    if (!String.IsNullOrWhiteSpace(ovRef) && FindProjectPage(project, ovRef) == null)
+                        return true;
+                }
+                return false;
+            }
+
+            private static void ExecuteNetworkStage(
+                Project project,
+                IList<IDictionary<string, object>> items,
+                ProjectDefaults defaults,
+                List<string> createdOrder,
+                HashSet<string> createdSet)
+            {
+                for (int i = 0; i < items.Count; i++)
+                {
+                    IDictionary<string, object> item = items[i];
+                    if (HasKey(item, "cabinets") || HasKey(item, "trunks"))
+                    {
+                        var multiCfg = ParseMultiCabinetNetworkConfig(project, item, defaults);
+                        var netRes = BuildMultiCabinetNetworkPages(project, multiCfg);
+                        RecordPages(netRes.Pages, createdOrder, createdSet);
+                    }
+                    else if (HasKey(item, "switches"))
+                    {
+                        IList switches = GetList(item, "switches");
+                        if (switches == null) continue;
+                        int startPage = GetInt(item, "startPageNumber", 105);
+                        for (int s = 0; s < switches.Count; s++)
+                        {
+                            var sw = switches[s] as IDictionary<string, object>;
+                            if (sw == null) continue;
+                            BuildSingleSwitchPage(project, sw, startPage + s, defaults, createdOrder, createdSet);
+                        }
+                    }
+                    else
+                    {
+                        BuildSingleSwitchPage(project, item, 105 + i, defaults, createdOrder, createdSet);
+                    }
+                }
+            }
+
+            private static void BuildSingleSwitchPage(
+                Project project,
+                IDictionary<string, object> item,
+                int defaultPageNumber,
+                ProjectDefaults defaults,
+                List<string> createdOrder,
+                HashSet<string> createdSet)
+            {
+                string plant = GetString(item, "plant") ?? defaults.Plant;
+                string loc = (GetString(item, "location") ?? defaults.Location).Trim().TrimStart('+');
+                string frame = GetString(item, "frame") ?? defaults.Frame;
+                string counter = GetString(item, "pageCounter") ??
+                    GetInt(item, "pageNumber", defaultPageNumber).ToString(CultureInfo.InvariantCulture);
+                string title = GetString(item, "title") ?? "控制网络与现场站接口";
+
+                var page = CreatePage(project, plant, loc, counter, title, frame: frame);
+                RecordPage(page, createdOrder, createdSet);
+
+                IDictionary<string, object> swDict = GetDict(item, "switchConfig") ?? item;
+                var swCfg = ParseSwitchTopologyConfig(project, swDict, plant, loc, defaults);
+                AddEthernetSwitchTopology(page, swCfg);
+            }
+
+            private static void ExecutePlcStationsStage(
+                Project project,
+                IList<IDictionary<string, object>> stations,
+                ProjectDefaults defaults,
+                List<string> createdOrder,
+                HashSet<string> createdSet)
+            {
+                for (int i = 0; i < stations.Count; i++)
+                {
+                    IDictionary<string, object> stationDict = stations[i];
+                    var stationCfg = ParsePlcStationConfig(stationDict, defaults, 150 + i * 10);
+                    if ((stationCfg.PowerPins != null && stationCfg.PowerPins.Length > 0) ||
+                        (stationCfg.Channels != null && stationCfg.Channels.Length > 0))
+                    {
+                        BuildPlcPages(project, stationCfg);
+                    }
+
+                    IList analogList = GetList(stationDict, "analogChannels");
+                    if (analogList != null && analogList.Count > 0)
+                    {
+                        string analogCounter = GetString(stationDict, "analogPageCounter") ??
+                            GetInt(stationDict, "analogPageNumber", stationCfg.StartPageNumber + 5).ToString(CultureInfo.InvariantCulture);
+                        string analogTitle = GetString(stationDict, "analogPageTitle") ?? (stationCfg.PageTitlePrefix + " 模拟量回路");
+                        Page analogPage = FindProjectPage(project, "/" + analogCounter) ??
+                            CreatePage(project, stationCfg.Plant, stationCfg.Location, analogCounter, analogTitle, frame: stationCfg.Frame);
+                        RecordPage(analogPage, createdOrder, createdSet);
+
+                        for (int a = 0; a < analogList.Count; a++)
+                        {
+                            var chDict = analogList[a] as IDictionary<string, object>;
+                            if (chDict == null) continue;
+                            var analogCfg = ParseAnalogChannelConfig(chDict, stationCfg, a, defaults);
+                            AddAnalogChannelLoop(analogPage, analogCfg);
+                        }
+                    }
+                }
+            }
+
+            private static void ExecutePanelsStage(
+                Project project,
+                IDictionary<string, object> root,
+                ProjectDefaults defaults,
+                List<string> createdOrder,
+                HashSet<string> createdSet)
+            {
+                object rawPanels = GetRaw(root, "panels");
+                var list = rawPanels as IList;
+                if (list != null)
+                {
+                    for (int i = 0; i < list.Count; i++)
+                    {
+                        var panelDict = list[i] as IDictionary<string, object>;
+                        if (panelDict == null || !GetBool(panelDict, "enabled", true)) continue;
+                        var res = BuildCabinetPanels(project, ParseCabinetPanelOptions(panelDict, defaults));
+                        RecordPanelPages(res, createdOrder, createdSet);
+                    }
+                    return;
+                }
+
+                IDictionary<string, object> singlePanel = rawPanels as IDictionary<string, object>;
+                var panelRes = BuildCabinetPanels(project, ParseCabinetPanelOptions(singlePanel, defaults));
+                RecordPanelPages(panelRes, createdOrder, createdSet);
+            }
+
+            private static void RecordPanelPages(
+                CabinetPanelResult res,
+                List<string> createdOrder,
+                HashSet<string> createdSet)
+            {
+                if (res == null || res.Pages == null) return;
+                for (int i = 0; i < res.Pages.Count; i++)
+                {
+                    if (res.Pages[i] == null) continue;
+                    if (res.Pages[i].Page != null)
+                        RecordPage(res.Pages[i].Page, createdOrder, createdSet);
+                    else if (!String.IsNullOrWhiteSpace(res.Pages[i].PageName))
+                        RecordPageName(res.Pages[i].PageName, createdOrder, createdSet);
+                }
+            }
+
+            // -----------------------------------------------------------------
+            // Config Parsers (JSON -> Exact DSL Config Classes)
+            // -----------------------------------------------------------------
+
+            private static OverviewAndRoutingConfig ParseOverviewConfig(
+                IDictionary<string, object> d,
+                ProjectDefaults defaults)
+            {
+                var cfg = new OverviewAndRoutingConfig
+                {
+                    Plant = GetString(d, "plant") ?? defaults.Plant,
+                    Location = (GetString(d, "location") ?? defaults.Location).Trim().TrimStart('+'),
+                    Frame = GetString(d, "frame") ?? defaults.Frame,
+                    BottomLeft = GetPoint(d, "bottomLeft", defaults.BottomLeft),
+                    TopRight = GetPoint(d, "topRight", defaults.TopRight),
+                    GridMm = GetPositiveDouble(d, "gridMm", defaults.GridMm),
+                    MechanicalDxfPath = ResolveRelativePath(GetString(d, "mechanicalDxfPath"), defaults.BaseDirectory),
+                    MechanicalTitle = GetString(d, "mechanicalTitle") ?? "设备机械布置总图",
+                    MechanicalScaleNote = GetString(d, "mechanicalScaleNote"),
+                    DxfEvidence = GetString(d, "dxfEvidence"),
+                    RoutingTitle = GetString(d, "routingTitle") ?? "设备分布与动力弱电走线总览",
+                    IncludeLegend = GetBool(d, "includeLegend", true)
+                };
+
+                IList blocks = GetList(d, "blocks");
+                if (blocks != null)
+                {
+                    var list = new List<OverviewBlockSpec>();
+                    for (int i = 0; i < blocks.Count; i++)
+                    {
+                        var b = blocks[i] as IDictionary<string, object>;
+                        if (b == null) continue;
+                        list.Add(new OverviewBlockSpec
+                        {
+                            Id = GetString(b, "id"),
+                            Label = GetString(b, "label"),
+                            Category = GetString(b, "category"),
+                            GridX = GetDouble(b, "gridX", 0.0),
+                            GridY = GetDouble(b, "gridY", 0.0),
+                            WidthMm = GetDouble(b, "widthMm", 0.0),
+                            HeightMm = GetDouble(b, "heightMm", 0.0),
+                            Note = GetString(b, "note"),
+                            DashedBoundary = GetBool(b, "dashedBoundary", false)
+                        });
+                    }
+                    cfg.Blocks = list.ToArray();
+                }
+
+                IList routes = GetList(d, "routes");
+                if (routes != null)
+                {
+                    var list = new List<RoutingSegmentSpec>();
+                    for (int i = 0; i < routes.Count; i++)
+                    {
+                        var r = routes[i] as IDictionary<string, object>;
+                        if (r == null) continue;
+                        list.Add(new RoutingSegmentSpec
+                        {
+                            FromBlockId = GetString(r, "fromBlockId"),
+                            ToBlockId = GetString(r, "toBlockId"),
+                            Kind = GetString(r, "kind"),
+                            Label = GetString(r, "label"),
+                            CableTag = GetString(r, "cableTag"),
+                            Waypoints = GetPointArray(r, "waypoints")
+                        });
+                    }
+                    cfg.Routes = list.ToArray();
+                }
+
+                return cfg;
+            }
+
+            private static MainAcInletConfig ParseMainAcInletConfig(
+                IDictionary<string, object> d,
+                string plant,
+                string loc,
+                string fieldLoc,
+                ProjectDefaults defaults)
+            {
+                var cfg = new MainAcInletConfig
+                {
+                    BottomLeft = GetPoint(d, "bottomLeft", defaults.BottomLeft),
+                    TopRight = GetPoint(d, "topRight", defaults.TopRight),
+                    GridMm = GetPositiveDouble(d, "gridMm", defaults.GridMm),
+                    System = ParseEnum(GetString(d, "system"), AcInletSystem.ThreePhaseFiveWire),
+                    BreakerPoles = GetInt(d, "breakerPoles", 0),
+                    UpstreamTag = QualifyTag(GetString(d, "upstreamTag"), plant, fieldLoc),
+                    UpstreamDescription = GetString(d, "upstreamDescription") ?? "上游配电接口",
+                    UpstreamPart = GetString(d, "upstreamPart"),
+                    UpstreamPins = GetStringArray(d, "upstreamPins"),
+                    CableTag = QualifyTag(GetString(d, "cableTag"), plant, loc),
+                    CableType = GetString(d, "cableType"),
+                    CableLength = GetString(d, "cableLength"),
+                    CablePart = GetString(d, "cablePart"),
+                    CableCores = GetStringArray(d, "cableCores"),
+                    CoreMap = defaults.CoreMap,
+                    StripTag = QualifyTag(GetString(d, "stripTag"), plant, loc),
+                    StripDescription = GetString(d, "stripDescription") ?? "总进线端子排",
+                    Terminals = GetStringArray(d, "terminals"),
+                    FeedTerminalPart = GetString(d, "feedTerminalPart"),
+                    NeutralTerminalPart = GetString(d, "neutralTerminalPart"),
+                    EarthTerminalPart = GetString(d, "earthTerminalPart"),
+                    BreakerTag = QualifyTag(GetString(d, "breakerTag"), plant, loc),
+                    BreakerPart = GetString(d, "breakerPart"),
+                    BreakerDescription = GetString(d, "breakerDescription") ?? "总进线断路器",
+                    BreakerPins = GetStringArray(d, "breakerPins"),
+                    OutgoingNets = GetStringArray(d, "outgoingNets"),
+                    WireColors = GetStringArray(d, "wireColors"),
+                    StarSourceNets = GetStringArray(d, "starSourceNets"),
+                    IncludeWarningBox = GetBool(d, "includeWarningBox", true),
+                    WarningText = GetString(d, "warningText") ?? "进线侧带电\n检修前隔离上游电源并验电",
+                    PinEvidence = GetString(d, "pinEvidence")
+                };
+
+                IDictionary<string, object> spdDict = GetDict(d, "spd");
+                if (spdDict != null)
+                {
+                    cfg.Spd = new MainAcSpdConfig
+                    {
+                        Tag = QualifyTag(GetString(spdDict, "tag"), plant, loc),
+                        PartNumber = GetString(spdDict, "partNumber"),
+                        Description = GetString(spdDict, "description") ?? "浪涌保护器 SPD",
+                        InputPins = GetStringArray(spdDict, "inputPins"),
+                        EarthPin = GetString(spdDict, "earthPin"),
+                        BackupBreakerTag = QualifyTag(GetString(spdDict, "backupBreakerTag"), plant, loc),
+                        BackupBreakerPart = GetString(spdDict, "backupBreakerPart"),
+                        BackupBreakerDescription = GetString(spdDict, "backupBreakerDescription") ?? "SPD 后备保护",
+                        BackupBreakerPoles = GetInt(spdDict, "backupBreakerPoles", 0),
+                        BackupBreakerPins = GetStringArray(spdDict, "backupBreakerPins")
+                    };
+                }
+                return cfg;
+            }
+
+            private static AcFeederCombConfig ParseAcFeederConfig(
+                IDictionary<string, object> d,
+                ProjectDefaults defaults)
+            {
+                string plant = GetString(d, "plant") ?? defaults.Plant;
+                string loc = (GetString(d, "location") ?? defaults.Location).Trim().TrimStart('+');
+
+                var cfg = new AcFeederCombConfig
+                {
+                    Plant = plant,
+                    Location = loc,
+                    Frame = GetString(d, "frame") ?? defaults.Frame,
+                    StartPageCounter = GetInt(d, "startPageCounter", GetInt(d, "startPageNumber", 11)),
+                    PageStep = GetInt(d, "pageStep", 1),
+                    TitlePrefix = GetString(d, "titlePrefix") ?? "交流馈线分配",
+                    BottomLeft = GetPoint(d, "bottomLeft", defaults.BottomLeft),
+                    TopRight = GetPoint(d, "topRight", defaults.TopRight),
+                    GridMm = GetPositiveDouble(d, "gridMm", defaults.GridMm),
+                    BusNets = GetStringArray(d, "busNets"),
+                    BusColors = GetStringArray(d, "busColors"),
+                    ContinueBusRight = GetBool(d, "continueBusRight", false),
+                    MinBranchPitchMm = GetDouble(d, "minBranchPitchMm", 0.0),
+                    MaxBranchPitchMm = GetPositiveDouble(d, "maxBranchPitchMm", 80.0),
+                    MaxBranchesPerPage = GetInt(d, "maxBranchesPerPage", 0),
+                    PinEvidence = GetString(d, "pinEvidence")
+                };
+
+                IList branches = GetList(d, "branches");
+                var list = new List<AcFeederBranch>();
+                if (branches != null)
+                {
+                    for (int i = 0; i < branches.Count; i++)
+                    {
+                        var b = branches[i] as IDictionary<string, object>;
+                        if (b == null) continue;
+                        list.Add(new AcFeederBranch
+                        {
+                            BreakerTag = QualifyTag(GetString(b, "breakerTag"), plant, loc),
+                            Poles = GetInt(b, "poles", 2),
+                            BreakerPart = GetString(b, "breakerPart"),
+                            Description = GetString(b, "description"),
+                            BreakerPins = GetStringArray(b, "breakerPins"),
+                            SourceNets = GetStringArray(b, "sourceNets"),
+                            OutgoingNets = GetStringArray(b, "outgoingNets"),
+                            OutgoingColors = GetStringArray(b, "outgoingColors"),
+                            StarSourceNets = GetStringArray(b, "starSourceNets"),
+                            IncludeNeutralBypass = GetBool(b, "includeNeutralBypass", false),
+                            NeutralSourceNet = GetString(b, "neutralSourceNet"),
+                            NeutralOutgoingNet = GetString(b, "neutralOutgoingNet"),
+                            IncludePe = GetBool(b, "includePe", false),
+                            PeSourceNet = GetString(b, "peSourceNet"),
+                            PeOutgoingNet = GetString(b, "peOutgoingNet"),
+                            Spare = GetBool(b, "spare", false)
+                        });
+                    }
+                }
+                cfg.Branches = list.ToArray();
+                return cfg;
+            }
+
+            private static Power24VTreeConfig ParsePower24VTreeConfig(
+                IDictionary<string, object> d,
+                ProjectDefaults defaults)
+            {
+                string plant = GetString(d, "plant") ?? defaults.Plant;
+                var cfg = new Power24VTreeConfig
+                {
+                    Plant = plant,
+                    Frame = GetString(d, "frame") ?? defaults.Frame,
+                    StartPageNumber = GetInt(d, "startPageNumber", 20),
+                    BottomLeft = GetPoint(d, "bottomLeft", defaults.BottomLeft),
+                    TopRight = GetPoint(d, "topRight", defaults.TopRight),
+                    GridMm = GetPositiveDouble(d, "gridMm", defaults.GridMm)
+                };
+
+                IList supplies = GetList(d, "supplies");
+                var supplyList = new List<Power24VSupplyUnitConfig>();
+                if (supplies != null)
+                {
+                    for (int i = 0; i < supplies.Count; i++)
+                    {
+                        var s = supplies[i] as IDictionary<string, object>;
+                        if (s == null) continue;
+                        string loc = (GetString(s, "location") ?? defaults.Location).Trim().TrimStart('+');
+                        int group = GetInt(s, "group", i + 1);
+                        IDictionary<string, object> combDict = GetDict(s, "comb") ?? s;
+
+                        var unit = new Power24VSupplyUnitConfig
+                        {
+                            PageNumber = GetInt(s, "pageNumber", 0),
+                            Location = loc,
+                            Title = GetString(s, "title") ?? "控制电源与直流分配",
+                            Group = group,
+                            FeedTerminalPart = GetString(s, "feedTerminalPart"),
+                            NeutralTerminalPart = GetString(s, "neutralTerminalPart"),
+                            EarthTerminalPart = GetString(s, "earthTerminalPart"),
+                            StripDescription = GetString(s, "stripDescription"),
+                            Comb = ParsePower24VCombConfig(combDict, plant, loc, group, defaults)
+                        };
+
+                        IList subList = GetList(s, "subDistributions");
+                        if (subList != null && subList.Count > 0)
+                        {
+                            var subs = new List<Power24VSubDistributionSpec>();
+                            for (int j = 0; j < subList.Count; j++)
+                            {
+                                var sub = subList[j] as IDictionary<string, object>;
+                                if (sub == null) continue;
+                                string targetLoc = (GetString(sub, "targetLocation") ?? loc).Trim().TrimStart('+');
+                                var spec = new Power24VSubDistributionSpec
+                                {
+                                    ParentBranchNumber = GetInt(sub, "parentBranchNumber", 1),
+                                    PageNumber = GetInt(sub, "pageNumber", 0),
+                                    TargetLocation = targetLoc,
+                                    SubStripTag = QualifyTag(GetString(sub, "subStripTag"), plant, targetLoc),
+                                    SubPageTitle = GetString(sub, "subPageTitle"),
+                                    FeedTerminalPart = GetString(sub, "feedTerminalPart") ?? unit.FeedTerminalPart,
+                                    StripDescription = GetString(sub, "stripDescription"),
+                                    PositiveColor = GetString(sub, "positiveColor") ?? "BU",
+                                    ReturnColor = GetString(sub, "returnColor") ?? "BU",
+                                    Note = GetString(sub, "note")
+                                };
+                                IList sbItems = GetList(sub, "subBranches");
+                                var sbs = new List<Power24VSubBranchSpec>();
+                                if (sbItems != null)
+                                {
+                                    for (int k = 0; k < sbItems.Count; k++)
+                                    {
+                                        var sb = sbItems[k] as IDictionary<string, object>;
+                                        if (sb == null) continue;
+                                        sbs.Add(new Power24VSubBranchSpec
+                                        {
+                                            SubNumber = GetInt(sb, "subNumber", k + 1),
+                                            ReturnTerminal = GetString(sb, "returnTerminal"),
+                                            PositiveTerminal = GetString(sb, "positiveTerminal"),
+                                            Destination = GetString(sb, "destination"),
+                                            Spare = GetBool(sb, "spare", false),
+                                            PositiveTargets = GetInt(sb, "positiveTargets", 1),
+                                            ReturnTargets = GetInt(sb, "returnTargets", 1)
+                                        });
+                                    }
+                                }
+                                spec.SubBranches = sbs.ToArray();
+                                subs.Add(spec);
+                            }
+                            unit.SubDistributions = subs.ToArray();
+                        }
+
+                        supplyList.Add(unit);
+                    }
+                }
+                cfg.Supplies = supplyList.ToArray();
+                return cfg;
+            }
+
+            private static Power24VCombConfig ParsePower24VCombConfig(
+                IDictionary<string, object> d,
+                string plant,
+                string loc,
+                int defaultGroup,
+                ProjectDefaults defaults)
+            {
+                var comb = new Power24VCombConfig
+                {
+                    BottomLeft = GetPoint(d, "bottomLeft", defaults.BottomLeft),
+                    TopRight = GetPoint(d, "topRight", defaults.TopRight),
+                    GridMm = GetPositiveDouble(d, "gridMm", defaults.GridMm),
+                    Group = GetInt(d, "group", defaultGroup),
+                    AcBreakerTag = QualifyTag(GetString(d, "acBreakerTag"), plant, loc),
+                    SupplyTag = QualifyTag(GetString(d, "supplyTag"), plant, loc),
+                    DcBreakerTag = QualifyTag(GetString(d, "dcBreakerTag"), plant, loc),
+                    StripTag = QualifyTag(GetString(d, "stripTag"), plant, loc),
+                    AcBreakerPart = GetString(d, "acBreakerPart"),
+                    SupplyPart = GetString(d, "supplyPart"),
+                    DcBreakerPart = GetString(d, "dcBreakerPart"),
+                    AcNetworks = GetStringArray(d, "acNetworks"),
+                    AcSupplyPins = GetStringArray(d, "acSupplyPins"),
+                    AcBreakerPins = GetStringArray(d, "acBreakerPins"),
+                    DcBreakerPins = GetStringArray(d, "dcBreakerPins"),
+                    EarthNetwork = GetString(d, "earthNetwork"),
+                    EarthPin = GetString(d, "earthPin"),
+                    ReturnPin = GetString(d, "returnPin"),
+                    PositivePin = GetString(d, "positivePin"),
+                    ClassII = GetBool(d, "classII", false),
+                    PinEvidence = GetString(d, "pinEvidence"),
+                    Note = GetString(d, "note") ?? "左 0 V / 右 +24 V",
+                    ReturnColor = GetString(d, "returnColor") ?? "BU",
+                    PositiveColor = GetString(d, "positiveColor") ?? "BU"
+                };
+
+                IList branches = GetList(d, "branches");
+                var list = new List<PowerCombBranch>();
+                if (branches != null)
+                {
+                    for (int i = 0; i < branches.Count; i++)
+                    {
+                        var b = branches[i] as IDictionary<string, object>;
+                        if (b == null) continue;
+                        list.Add(new PowerCombBranch
+                        {
+                            Number = GetInt(b, "number", i + 1),
+                            ReturnTerminal = GetString(b, "returnTerminal"),
+                            PositiveTerminal = GetString(b, "positiveTerminal"),
+                            Destination = GetString(b, "destination"),
+                            Spare = GetBool(b, "spare", false),
+                            ReturnTargets = GetInt(b, "returnTargets", 1),
+                            PositiveTargets = GetInt(b, "positiveTargets", 1)
+                        });
+                    }
+                }
+                comb.Branches = list.ToArray();
+                return comb;
+            }
+
+            private static CabinetUtilityBatchConfig ParseCabinetUtilityBatchConfig(
+                IDictionary<string, object> d,
+                ProjectDefaults defaults)
+            {
+                string plant = GetString(d, "plant") ?? defaults.Plant;
+                var batch = new CabinetUtilityBatchConfig
+                {
+                    Plant = plant,
+                    Frame = GetString(d, "frame") ?? defaults.Frame,
+                    StartPageNumber = GetInt(d, "startPageNumber", 30),
+                    BottomLeft = GetPoint(d, "bottomLeft", defaults.BottomLeft),
+                    TopRight = GetPoint(d, "topRight", defaults.TopRight),
+                    GridMm = GetPositiveDouble(d, "gridMm", defaults.GridMm)
+                };
+
+                IList pages = GetList(d, "pages");
+                var list = new List<CabinetUtilityPageSpec>();
+                if (pages != null)
+                {
+                    for (int i = 0; i < pages.Count; i++)
+                    {
+                        var p = pages[i] as IDictionary<string, object>;
+                        if (p == null) continue;
+                        string loc = (GetString(p, "location") ?? defaults.Location).Trim().TrimStart('+');
+                        IDictionary<string, object> u = GetDict(p, "utility") ?? p;
+                        list.Add(new CabinetUtilityPageSpec
+                        {
+                            PageNumber = GetInt(p, "pageNumber", 0),
+                            Location = loc,
+                            Title = GetString(p, "title") ?? "柜内辅助及维护电源",
+                            Utility = ParseCabinetUtilityConfig(u, plant, loc, defaults)
+                        });
+                    }
+                }
+                batch.Pages = list.ToArray();
+                return batch;
+            }
+
+            private static CabinetUtilityConfig ParseCabinetUtilityConfig(
+                IDictionary<string, object> u,
+                string plant,
+                string loc,
+                ProjectDefaults defaults)
+            {
+                return new CabinetUtilityConfig
+                {
+                    BottomLeft = GetPoint(u, "bottomLeft", defaults.BottomLeft),
+                    TopRight = GetPoint(u, "topRight", defaults.TopRight),
+                    GridMm = GetPositiveDouble(u, "gridMm", defaults.GridMm),
+                    IncomingPhaseNet = GetString(u, "incomingPhaseNet") ?? "1L1",
+                    IncomingNeutralNet = GetString(u, "incomingNeutralNet") ?? "N",
+                    EarthNet = GetString(u, "earthNet") ?? "PE",
+                    MainBreakerTag = QualifyTag(GetString(u, "mainBreakerTag"), plant, loc),
+                    MainBreakerPart = GetString(u, "mainBreakerPart"),
+                    MainBreakerPoles = GetInt(u, "mainBreakerPoles", 2),
+                    MainBreakerPins = GetStringArray(u, "mainBreakerPins"),
+                    MainBreakerDescription = GetString(u, "mainBreakerDescription") ?? "辅助总断路器",
+                    StripTag = QualifyTag(GetString(u, "stripTag"), plant, loc),
+                    StripDescription = GetString(u, "stripDescription") ?? "柜内辅助端子排",
+                    FeedTerminalPart = GetString(u, "feedTerminalPart"),
+                    NeutralTerminalPart = GetString(u, "neutralTerminalPart"),
+                    EarthTerminalPart = GetString(u, "earthTerminalPart"),
+                    HasTransformer = GetBool(u, "hasTransformer", false),
+                    TransformerTag = QualifyTag(GetString(u, "transformerTag"), plant, loc),
+                    TransformerPart = GetString(u, "transformerPart"),
+                    TransformerDescription = GetString(u, "transformerDescription") ?? "控制变压器",
+                    PrimaryPins = GetStringArray(u, "primaryPins"),
+                    SecondaryPins = GetStringArray(u, "secondaryPins"),
+                    PrimaryFeedNets = GetStringArray(u, "primaryFeedNets"),
+                    SecondaryPhaseNet = GetString(u, "secondaryPhaseNet"),
+                    SecondaryNeutralNet = GetString(u, "secondaryNeutralNet"),
+                    HasCabinetLight = GetBool(u, "hasCabinetLight", false),
+                    LightBreakerTag = QualifyTag(GetString(u, "lightBreakerTag"), plant, loc),
+                    LightBreakerPart = GetString(u, "lightBreakerPart"),
+                    LightBreakerPoles = GetInt(u, "lightBreakerPoles", 1),
+                    LightBreakerPins = GetStringArray(u, "lightBreakerPins"),
+                    DoorSwitchTag = QualifyTag(GetString(u, "doorSwitchTag"), plant, loc),
+                    DoorSwitchPart = GetString(u, "doorSwitchPart"),
+                    DoorSwitchPins = GetStringArray(u, "doorSwitchPins"),
+                    DoorSwitchNormallyClosed = GetBool(u, "doorSwitchNormallyClosed", true),
+                    LightTag = QualifyTag(GetString(u, "lightTag"), plant, loc),
+                    LightPart = GetString(u, "lightPart"),
+                    LightPins = GetStringArray(u, "lightPins"),
+                    LightDescription = GetString(u, "lightDescription") ?? "柜内照明灯",
+                    HasServiceSocket = GetBool(u, "hasServiceSocket", false),
+                    SocketBreakerTag = QualifyTag(GetString(u, "socketBreakerTag"), plant, loc),
+                    SocketBreakerPart = GetString(u, "socketBreakerPart"),
+                    SocketBreakerPoles = GetInt(u, "socketBreakerPoles", 1),
+                    SocketBreakerPins = GetStringArray(u, "socketBreakerPins"),
+                    SocketTag = QualifyTag(GetString(u, "socketTag"), plant, loc),
+                    SocketPart = GetString(u, "socketPart"),
+                    SocketPins = GetStringArray(u, "socketPins"),
+                    SocketDescription = GetString(u, "socketDescription") ?? "维护插座",
+                    HasCoolingFan = GetBool(u, "hasCoolingFan", false),
+                    FanBreakerTag = QualifyTag(GetString(u, "fanBreakerTag"), plant, loc),
+                    FanBreakerPart = GetString(u, "fanBreakerPart"),
+                    FanBreakerPoles = GetInt(u, "fanBreakerPoles", 1),
+                    FanBreakerPins = GetStringArray(u, "fanBreakerPins"),
+                    FanThermostatTag = QualifyTag(GetString(u, "fanThermostatTag"), plant, loc),
+                    FanThermostatPart = GetString(u, "fanThermostatPart"),
+                    FanThermostatPins = GetStringArray(u, "fanThermostatPins"),
+                    FanThermostatNormallyClosed = GetBool(u, "fanThermostatNormallyClosed", false),
+                    FanTag = QualifyTag(GetString(u, "fanTag"), plant, loc),
+                    FanPart = GetString(u, "fanPart"),
+                    FanPins = GetStringArray(u, "fanPins"),
+                    FanDescription = GetString(u, "fanDescription") ?? "柜体散热风扇",
+                    HasCabinetHeater = GetBool(u, "hasCabinetHeater", false),
+                    HeaterBreakerTag = QualifyTag(GetString(u, "heaterBreakerTag"), plant, loc),
+                    HeaterBreakerPart = GetString(u, "heaterBreakerPart"),
+                    HeaterBreakerPoles = GetInt(u, "heaterBreakerPoles", 1),
+                    HeaterBreakerPins = GetStringArray(u, "heaterBreakerPins"),
+                    HeaterThermostatTag = QualifyTag(GetString(u, "heaterThermostatTag"), plant, loc),
+                    HeaterThermostatPart = GetString(u, "heaterThermostatPart"),
+                    HeaterThermostatPins = GetStringArray(u, "heaterThermostatPins"),
+                    HeaterThermostatNormallyClosed = GetBool(u, "heaterThermostatNormallyClosed", true),
+                    HeaterTag = QualifyTag(GetString(u, "heaterTag"), plant, loc),
+                    HeaterPart = GetString(u, "heaterPart"),
+                    HeaterPins = GetStringArray(u, "heaterPins"),
+                    HeaterDescription = GetString(u, "heaterDescription") ?? "柜内防凝露加热器",
+                    PinEvidence = GetString(u, "pinEvidence")
+                };
+            }
+
+            private static DriveBatchConfig ParseDriveBatchConfig(
+                IDictionary<string, object> d,
+                ProjectDefaults defaults,
+                string batchFeedPart,
+                string batchEarthPart,
+                string batchStripDesc,
+                List<Tuple<string, string, string>> entryTerminalMeta)
+            {
+                string plant = GetString(d, "plant") ?? defaults.Plant;
+                string loc = (GetString(d, "location") ?? defaults.Location).Trim().TrimStart('+');
+                string fieldLoc = (GetString(d, "fieldLocation") ?? defaults.FieldLocation).Trim().TrimStart('+');
+
+                var cfg = new DriveBatchConfig
+                {
+                    Plant = plant,
+                    Location = loc,
+                    Frame = GetString(d, "frame") ?? defaults.Frame,
+                    StartPageCounter = GetInt(d, "startPageCounter", GetInt(d, "startPageNumber", 50)),
+                    PageStep = GetInt(d, "pageStep", 1),
+                    BottomLeft = GetPoint(d, "bottomLeft", defaults.BottomLeft),
+                    TopRight = GetPoint(d, "topRight", defaults.TopRight),
+                    GridMm = GetPositiveDouble(d, "gridMm", defaults.GridMm),
+                    MaxDirectOnLinePerPage = GetInt(d, "maxDirectOnLinePerPage", 3),
+                    MaxReversingPerPage = GetInt(d, "maxReversingPerPage", 2),
+                    DirectOnLineMinPitchMm = GetPositiveDouble(d, "directOnLineMinPitchMm", 80.0),
+                    DirectOnLineMaxPitchMm = GetPositiveDouble(d, "directOnLineMaxPitchMm", 124.0),
+                    ReversingMinPitchMm = GetPositiveDouble(d, "reversingMinPitchMm", 120.0),
+                    ReversingMaxPitchMm = GetPositiveDouble(d, "reversingMaxPitchMm", 180.0),
+                    GroupByKind = GetBool(d, "groupByKind", true)
+                };
+
+                IList entries = GetList(d, "entries");
+                var list = new List<DriveBatchEntry>();
+                if (entries != null)
+                {
+                    for (int i = 0; i < entries.Count; i++)
+                    {
+                        var e = entries[i] as IDictionary<string, object>;
+                        if (e == null) continue;
+                        DriveKind kind = ParseEnum(GetString(e, "kind"), DriveKind.DirectOnLine);
+                        var entry = new DriveBatchEntry
+                        {
+                            Kind = kind,
+                            Label = GetString(e, "label")
+                        };
+
+                        string entryFeed = GetString(e, "feedTerminalPart") ?? batchFeedPart;
+                        string entryEarth = GetString(e, "earthTerminalPart") ?? batchEarthPart;
+                        string entryStripDesc = GetString(e, "stripDescription") ?? batchStripDesc;
+
+                        switch (kind)
+                        {
+                            case DriveKind.DirectOnLine:
+                                IDictionary<string, object> dol = GetDict(e, "directOnLine") ?? e;
+                                entryFeed = GetString(dol, "feedTerminalPart") ?? entryFeed;
+                                entryEarth = GetString(dol, "earthTerminalPart") ?? entryEarth;
+                                entryStripDesc = GetString(dol, "stripDescription") ?? entryStripDesc;
+                                entry.DirectOnLine = ParseMotorStarterConfig(dol, plant, loc, fieldLoc, defaults);
+                                break;
+                            case DriveKind.Reversing:
+                                entry.Reversing = ParseReversingStarterConfig(GetDict(e, "reversing") ?? e, plant, loc, fieldLoc, defaults);
+                                break;
+                            case DriveKind.StarDelta:
+                                entry.StarDelta = ParseStarDeltaStarterConfig(GetDict(e, "starDelta") ?? e, plant, loc, fieldLoc, defaults);
+                                break;
+                            case DriveKind.Vfd:
+                                entry.Vfd = ParseVfdDriveConfig(GetDict(e, "vfd") ?? e, plant, loc, fieldLoc, defaults);
+                                break;
+                            case DriveKind.Servo:
+                                entry.Servo = ParseServoDriveConfig(GetDict(e, "servo") ?? e, plant, loc, fieldLoc, defaults);
+                                break;
+                        }
+
+                        entryTerminalMeta.Add(Tuple.Create(entryFeed, entryEarth, entryStripDesc));
+                        list.Add(entry);
+                    }
+                }
+                cfg.Entries = list.ToArray();
+                return cfg;
+            }
+
+            private static MotorStarterColumnConfig ParseMotorStarterConfig(
+                IDictionary<string, object> d,
+                string plant,
+                string loc,
+                string fieldLoc,
+                ProjectDefaults defaults)
+            {
+                return new MotorStarterColumnConfig
+                {
+                    Origin = GetPoint(d, "origin", new PointD(0.0, 0.0)),
+                    BreakerTag = QualifyTag(GetString(d, "breakerTag"), plant, loc),
+                    ContactorTag = QualifyTag(GetString(d, "contactorTag"), plant, loc),
+                    StripTag = QualifyTag(GetString(d, "stripTag"), plant, loc),
+                    CableTag = QualifyTag(GetString(d, "cableTag"), plant, loc),
+                    MotorTag = QualifyTag(GetString(d, "motorTag"), plant, fieldLoc),
+                    BreakerPart = GetString(d, "breakerPart"),
+                    ContactorPart = GetString(d, "contactorPart"),
+                    MotorPart = GetString(d, "motorPart"),
+                    CablePart = GetString(d, "cablePart"),
+                    CableType = GetString(d, "cableType"),
+                    CableLength = GetString(d, "cableLength"),
+                    PinEvidence = GetString(d, "pinEvidence"),
+                    ProtectionDescription = GetString(d, "protectionDescription"),
+                    MotorDescription = GetString(d, "motorDescription"),
+                    Incoming = GetStringArray(d, "incoming"),
+                    Terminals = GetStringArray(d, "terminals"),
+                    Cores = GetStringArray(d, "cores"),
+                    BreakerPins = GetStringArray(d, "breakerPins"),
+                    MainContactPins = GetStringArray(d, "mainContactPins"),
+                    MotorPins = GetStringArray(d, "motorPins") ?? new[] { "U", "V", "W", "PE" },
+                    CoilPins = GetStringArray(d, "coilPins") ?? new[] { "A1", "A2" },
+                    CoilCommand = GetString(d, "coilCommand"),
+                    CoilReturn = GetString(d, "coilReturn"),
+                    CoreMap = defaults.CoreMap
+                };
+            }
+
+            private static ReversingStarterConfig ParseReversingStarterConfig(
+                IDictionary<string, object> d,
+                string plant,
+                string loc,
+                string fieldLoc,
+                ProjectDefaults defaults)
+            {
+                return new ReversingStarterConfig
+                {
+                    Origin = GetPoint(d, "origin", new PointD(0.0, 0.0)),
+                    GridMm = GetPositiveDouble(d, "gridMm", defaults.GridMm),
+                    BreakerTag = QualifyTag(GetString(d, "breakerTag"), plant, loc),
+                    BreakerPart = GetString(d, "breakerPart"),
+                    ProtectionDescription = GetString(d, "protectionDescription") ?? "正反转电机保护",
+                    ForwardContactorTag = QualifyTag(GetString(d, "forwardContactorTag"), plant, loc),
+                    ForwardContactorPart = GetString(d, "forwardContactorPart"),
+                    ReverseContactorTag = QualifyTag(GetString(d, "reverseContactorTag"), plant, loc),
+                    ReverseContactorPart = GetString(d, "reverseContactorPart"),
+                    StripTag = QualifyTag(GetString(d, "stripTag"), plant, loc),
+                    CableTag = QualifyTag(GetString(d, "cableTag"), plant, loc),
+                    CablePart = GetString(d, "cablePart"),
+                    CableType = GetString(d, "cableType"),
+                    CableLength = GetString(d, "cableLength"),
+                    MotorTag = QualifyTag(GetString(d, "motorTag"), plant, fieldLoc),
+                    MotorPart = GetString(d, "motorPart"),
+                    MotorDescription = GetString(d, "motorDescription"),
+                    Incoming = GetStringArray(d, "incoming"),
+                    BreakerPins = GetStringArray(d, "breakerPins"),
+                    ForwardMainPins = GetStringArray(d, "forwardMainPins"),
+                    ReverseMainPins = GetStringArray(d, "reverseMainPins"),
+                    ForwardCoilPins = GetStringArray(d, "forwardCoilPins") ?? new[] { "A1", "A2" },
+                    ReverseCoilPins = GetStringArray(d, "reverseCoilPins") ?? new[] { "A1", "A2" },
+                    ForwardInterlockPins = GetStringArray(d, "forwardInterlockPins") ?? new[] { "21", "22" },
+                    ReverseInterlockPins = GetStringArray(d, "reverseInterlockPins") ?? new[] { "21", "22" },
+                    ForwardCommandNet = GetString(d, "forwardCommandNet"),
+                    ReverseCommandNet = GetString(d, "reverseCommandNet"),
+                    CoilReturnNet = GetString(d, "coilReturnNet"),
+                    Terminals = GetStringArray(d, "terminals"),
+                    Cores = GetStringArray(d, "cores"),
+                    MotorPins = GetStringArray(d, "motorPins") ?? new[] { "U", "V", "W", "PE" },
+                    CoreMap = defaults.CoreMap,
+                    PinEvidence = GetString(d, "pinEvidence")
+                };
+            }
+
+            private static StarDeltaStarterConfig ParseStarDeltaStarterConfig(
+                IDictionary<string, object> d,
+                string plant,
+                string loc,
+                string fieldLoc,
+                ProjectDefaults defaults)
+            {
+                return new StarDeltaStarterConfig
+                {
+                    BottomLeft = GetPoint(d, "bottomLeft", defaults.BottomLeft),
+                    TopRight = GetPoint(d, "topRight", defaults.TopRight),
+                    GridMm = GetPositiveDouble(d, "gridMm", defaults.GridMm),
+                    BreakerTag = QualifyTag(GetString(d, "breakerTag"), plant, loc),
+                    BreakerPart = GetString(d, "breakerPart"),
+                    ProtectionDescription = GetString(d, "protectionDescription") ?? "星三角降压启动保护",
+                    MainContactorTag = QualifyTag(GetString(d, "mainContactorTag"), plant, loc),
+                    MainContactorPart = GetString(d, "mainContactorPart"),
+                    DeltaContactorTag = QualifyTag(GetString(d, "deltaContactorTag"), plant, loc),
+                    DeltaContactorPart = GetString(d, "deltaContactorPart"),
+                    StarContactorTag = QualifyTag(GetString(d, "starContactorTag"), plant, loc),
+                    StarContactorPart = GetString(d, "starContactorPart"),
+                    TimerTag = QualifyTag(GetString(d, "timerTag"), plant, loc),
+                    TimerPart = GetString(d, "timerPart"),
+                    TimerDescription = GetString(d, "timerDescription") ?? "星三角时间继电器",
+                    StripTag = QualifyTag(GetString(d, "stripTag"), plant, loc),
+                    CableTag = QualifyTag(GetString(d, "cableTag"), plant, loc),
+                    CablePart = GetString(d, "cablePart"),
+                    CableType = GetString(d, "cableType"),
+                    CableLength = GetString(d, "cableLength"),
+                    MotorTag = QualifyTag(GetString(d, "motorTag"), plant, fieldLoc),
+                    MotorPart = GetString(d, "motorPart"),
+                    MotorDescription = GetString(d, "motorDescription"),
+                    Incoming = GetStringArray(d, "incoming"),
+                    BreakerPins = GetStringArray(d, "breakerPins"),
+                    MainContactorPins = GetStringArray(d, "mainContactorPins"),
+                    DeltaContactorPins = GetStringArray(d, "deltaContactorPins"),
+                    StarContactorPins = GetStringArray(d, "starContactorPins"),
+                    MainCoilPins = GetStringArray(d, "mainCoilPins") ?? new[] { "A1", "A2" },
+                    DeltaCoilPins = GetStringArray(d, "deltaCoilPins") ?? new[] { "A1", "A2" },
+                    StarCoilPins = GetStringArray(d, "starCoilPins") ?? new[] { "A1", "A2" },
+                    TimerCoilPins = GetStringArray(d, "timerCoilPins") ?? new[] { "A1", "A2" },
+                    TimerStarPins = GetStringArray(d, "timerStarPins") ?? new[] { "15", "16" },
+                    TimerDeltaPins = GetStringArray(d, "timerDeltaPins") ?? new[] { "25", "28" },
+                    StarInterlockPins = GetStringArray(d, "starInterlockPins") ?? new[] { "21", "22" },
+                    DeltaInterlockPins = GetStringArray(d, "deltaInterlockPins") ?? new[] { "21", "22" },
+                    StartCommandNet = GetString(d, "startCommandNet"),
+                    CoilReturnNet = GetString(d, "coilReturnNet"),
+                    Terminals = GetStringArray(d, "terminals"),
+                    Cores = GetStringArray(d, "cores"),
+                    MotorPrimaryPins = GetStringArray(d, "motorPrimaryPins") ?? new[] { "U1", "V1", "W1" },
+                    MotorSecondaryPins = GetStringArray(d, "motorSecondaryPins") ?? new[] { "W2", "U2", "V2" },
+                    MotorEarthPin = GetString(d, "motorEarthPin") ?? "PE",
+                    CoreMap = defaults.CoreMap,
+                    PinEvidence = GetString(d, "pinEvidence")
+                };
+            }
+
+            private static VfdDriveConfig ParseVfdDriveConfig(
+                IDictionary<string, object> d,
+                string plant,
+                string loc,
+                string fieldLoc,
+                ProjectDefaults defaults)
+            {
+                var cfg = new VfdDriveConfig
+                {
+                    BottomLeft = GetPoint(d, "bottomLeft", defaults.BottomLeft),
+                    TopRight = GetPoint(d, "topRight", defaults.TopRight),
+                    GridMm = GetPositiveDouble(d, "gridMm", defaults.GridMm),
+                    PowerSupply = ParseEnum(GetString(d, "powerSupply"), DrivePowerSupplyKind.ThreePhase),
+                    DriveTag = QualifyTag(GetString(d, "driveTag"), plant, loc),
+                    DrivePart = GetString(d, "drivePart"),
+                    DriveDescription = GetString(d, "driveDescription") ?? "变频器",
+                    BreakerTag = QualifyTag(GetString(d, "breakerTag"), plant, loc),
+                    BreakerPart = GetString(d, "breakerPart"),
+                    BreakerDescription = GetString(d, "breakerDescription") ?? "变频器主开关",
+                    BreakerPins = GetStringArray(d, "breakerPins"),
+                    ContactorTag = QualifyTag(GetString(d, "contactorTag"), plant, loc),
+                    ContactorPart = GetString(d, "contactorPart"),
+                    ContactorMainPins = GetStringArray(d, "contactorMainPins"),
+                    ContactorCoilPins = GetStringArray(d, "contactorCoilPins") ?? new[] { "A1", "A2" },
+                    ContactorCoilCommandNet = GetString(d, "contactorCoilCommandNet"),
+                    ContactorCoilReturnNet = GetString(d, "contactorCoilReturnNet"),
+                    PowerIncomingNets = GetStringArray(d, "powerIncomingNets"),
+                    EarthIncomingNet = GetString(d, "earthIncomingNet") ?? "PE",
+                    PowerInputPins = GetStringArray(d, "powerInputPins"),
+                    InputEarthPin = GetString(d, "inputEarthPin"),
+                    PowerOutputPins = GetStringArray(d, "powerOutputPins") ?? new[] { "U", "V", "W", "PE" },
+                    ControlPins = ParseVfdControlPins(GetList(d, "controlPins")),
+                    NetworkPorts = ParseDriveNetworkPorts(GetList(d, "networkPorts"), plant, loc),
+                    StripTag = QualifyTag(GetString(d, "stripTag"), plant, loc),
+                    Terminals = GetStringArray(d, "terminals"),
+                    FeedTerminalPart = GetString(d, "feedTerminalPart"),
+                    EarthTerminalPart = GetString(d, "earthTerminalPart"),
+                    CableTag = QualifyTag(GetString(d, "cableTag"), plant, loc),
+                    CableType = GetString(d, "cableType"),
+                    CableLength = GetString(d, "cableLength"),
+                    CablePart = GetString(d, "cablePart"),
+                    CableCores = GetStringArray(d, "cableCores"),
+                    ShieldedMotorCable = GetBool(d, "shieldedMotorCable", true),
+                    CoreMap = defaults.CoreMap,
+                    MotorTag = QualifyTag(GetString(d, "motorTag"), plant, fieldLoc),
+                    MotorPart = GetString(d, "motorPart"),
+                    MotorDescription = GetString(d, "motorDescription") ?? "三相异步电机",
+                    MotorPins = GetStringArray(d, "motorPins") ?? new[] { "U", "V", "W", "PE" },
+                    PowerPinPitchMm = GetPositiveDouble(d, "powerPinPitchMm", 8.0),
+                    ControlPinPitchMm = GetPositiveDouble(d, "controlPinPitchMm", 12.0),
+                    SectionGapMm = GetPositiveDouble(d, "sectionGapMm", 16.0),
+                    SidePaddingMm = GetPositiveDouble(d, "sidePaddingMm", 8.0),
+                    MinBoxWidthMm = GetPositiveDouble(d, "minBoxWidthMm", 40.0),
+                    BoxHeightMm = GetPositiveDouble(d, "boxHeightMm", 24.0),
+                    PinEvidence = GetString(d, "pinEvidence")
+                };
+
+                IDictionary<string, object> br = GetDict(d, "brakeResistor");
+                if (br != null)
+                {
+                    cfg.BrakeResistor = new VfdBrakeResistorConfig
+                    {
+                        Tag = QualifyTag(GetString(br, "tag"), plant, loc),
+                        PartNumber = GetString(br, "partNumber"),
+                        Description = GetString(br, "description") ?? "制动电阻",
+                        DrivePins = GetStringArray(br, "drivePins"),
+                        ResistorPins = GetStringArray(br, "resistorPins")
+                    };
+                }
+                return cfg;
+            }
+
+            private static ServoDriveConfig ParseServoDriveConfig(
+                IDictionary<string, object> d,
+                string plant,
+                string loc,
+                string fieldLoc,
+                ProjectDefaults defaults)
+            {
+                var cfg = new ServoDriveConfig
+                {
+                    BottomLeft = GetPoint(d, "bottomLeft", defaults.BottomLeft),
+                    TopRight = GetPoint(d, "topRight", defaults.TopRight),
+                    GridMm = GetPositiveDouble(d, "gridMm", defaults.GridMm),
+                    PowerSupply = ParseEnum(GetString(d, "powerSupply"), DrivePowerSupplyKind.ThreePhase),
+                    DriveTag = QualifyTag(GetString(d, "driveTag"), plant, loc),
+                    DrivePart = GetString(d, "drivePart"),
+                    DriveDescription = GetString(d, "driveDescription") ?? "伺服驱动器",
+                    BreakerTag = QualifyTag(GetString(d, "breakerTag"), plant, loc),
+                    BreakerPart = GetString(d, "breakerPart"),
+                    BreakerDescription = GetString(d, "breakerDescription") ?? "伺服动力断路器",
+                    BreakerPins = GetStringArray(d, "breakerPins"),
+                    PowerIncomingNets = GetStringArray(d, "powerIncomingNets"),
+                    EarthIncomingNet = GetString(d, "earthIncomingNet") ?? "PE",
+                    PowerInputPins = GetStringArray(d, "powerInputPins"),
+                    InputEarthPin = GetString(d, "inputEarthPin"),
+                    ControlPowerNets = GetStringArray(d, "controlPowerNets"),
+                    ControlPowerPins = GetStringArray(d, "controlPowerPins"),
+                    ControlBreakerTag = QualifyTag(GetString(d, "controlBreakerTag"), plant, loc),
+                    ControlBreakerPart = GetString(d, "controlBreakerPart"),
+                    ControlBreakerPins = GetStringArray(d, "controlBreakerPins"),
+                    MotorOutputPins = GetStringArray(d, "motorOutputPins") ?? new[] { "U", "V", "W", "PE" },
+                    MotorTag = QualifyTag(GetString(d, "motorTag"), plant, fieldLoc),
+                    MotorPart = GetString(d, "motorPart"),
+                    MotorDescription = GetString(d, "motorDescription") ?? "伺服电机",
+                    MotorPins = GetStringArray(d, "motorPins") ?? new[] { "U", "V", "W", "PE" },
+                    PowerCableTag = QualifyTag(GetString(d, "powerCableTag"), plant, loc),
+                    PowerCableType = GetString(d, "powerCableType"),
+                    PowerCableLength = GetString(d, "powerCableLength"),
+                    PowerCablePart = GetString(d, "powerCablePart"),
+                    PowerCableCores = GetStringArray(d, "powerCableCores"),
+                    CoreMap = defaults.CoreMap,
+                    NetworkPorts = ParseDriveNetworkPorts(GetList(d, "networkPorts"), plant, loc),
+                    AuxControlPins = ParseVfdControlPins(GetList(d, "auxControlPins")),
+                    PowerPinPitchMm = GetPositiveDouble(d, "powerPinPitchMm", 8.0),
+                    ControlPinPitchMm = GetPositiveDouble(d, "controlPinPitchMm", 12.0),
+                    SectionGapMm = GetPositiveDouble(d, "sectionGapMm", 16.0),
+                    SidePaddingMm = GetPositiveDouble(d, "sidePaddingMm", 8.0),
+                    MinBoxWidthMm = GetPositiveDouble(d, "minBoxWidthMm", 48.0),
+                    BoxHeightMm = GetPositiveDouble(d, "boxHeightMm", 24.0),
+                    PinEvidence = GetString(d, "pinEvidence")
+                };
+
+                IDictionary<string, object> brake = GetDict(d, "brake");
+                if (brake != null)
+                {
+                    cfg.Brake = new ServoBrakeConfig
+                    {
+                        RelayTag = QualifyTag(GetString(brake, "relayTag"), plant, loc),
+                        RelayPart = GetString(brake, "relayPart"),
+                        RelayDescription = GetString(brake, "relayDescription") ?? "抱闸中间继电器",
+                        DriveBrakeCommandPins = GetStringArray(brake, "driveBrakeCommandPins"),
+                        CoilCommandNet = GetString(brake, "coilCommandNet"),
+                        CoilReturnNet = GetString(brake, "coilReturnNet"),
+                        RelayCoilPins = GetStringArray(brake, "relayCoilPins") ?? new[] { "A1", "A2" },
+                        RelayContactPins = GetStringArray(brake, "relayContactPins") ?? new[] { "13", "14" },
+                        BrakeSupplyNet = GetString(brake, "brakeSupplyNet"),
+                        BrakeReturnNet = GetString(brake, "brakeReturnNet"),
+                        BrakeCoilTag = QualifyTag(GetString(brake, "brakeCoilTag"), plant, fieldLoc),
+                        BrakeDescription = GetString(brake, "brakeDescription") ?? "伺服抱闸",
+                        MotorBrakePins = GetStringArray(brake, "motorBrakePins"),
+                        CompositePowerCable = GetBool(brake, "compositePowerCable", false),
+                        BrakeCableTag = QualifyTag(GetString(brake, "brakeCableTag"), plant, loc),
+                        BrakeCableType = GetString(brake, "brakeCableType"),
+                        BrakeCableLength = GetString(brake, "brakeCableLength"),
+                        BrakeCablePart = GetString(brake, "brakeCablePart"),
+                        BrakeCableCores = GetStringArray(brake, "brakeCableCores")
+                    };
+                }
+
+                IDictionary<string, object> enc = GetDict(d, "encoder");
+                if (enc != null)
+                {
+                    cfg.Encoder = new ServoEncoderConfig
+                    {
+                        CableTag = QualifyTag(GetString(enc, "cableTag"), plant, loc),
+                        CableType = GetString(enc, "cableType"),
+                        CableLength = GetString(enc, "cableLength"),
+                        CablePart = GetString(enc, "cablePart"),
+                        WireCount = GetInt(enc, "wireCount", 0),
+                        DrivePins = GetStringArray(enc, "drivePins"),
+                        MotorEncoderPins = GetStringArray(enc, "motorEncoderPins"),
+                        CoreIds = GetStringArray(enc, "coreIds"),
+                        EncoderTag = QualifyTag(GetString(enc, "encoderTag"), plant, fieldLoc),
+                        EncoderPart = GetString(enc, "encoderPart"),
+                        EncoderDescription = GetString(enc, "encoderDescription") ?? "伺服编码器",
+                        UseStrandHarness = GetBool(enc, "useStrandHarness", true)
+                    };
+                }
+
+                IDictionary<string, object> sto = GetDict(d, "sto");
+                if (sto != null)
+                {
+                    cfg.Sto = new ServoStoConfig
+                    {
+                        Channel1Pin = GetString(sto, "channel1Pin"),
+                        Channel1Net = GetString(sto, "channel1Net"),
+                        Channel2Pin = GetString(sto, "channel2Pin"),
+                        Channel2Net = GetString(sto, "channel2Net"),
+                        CommonPins = GetStringArray(sto, "commonPins") ?? new string[0],
+                        CommonNets = GetStringArray(sto, "commonNets") ?? new string[0],
+                        Side = ParseEnum(GetString(sto, "side"), PinEdgeSide.Top)
+                    };
+                }
+
+                return cfg;
+            }
+
+            private static VfdControlPin[] ParseVfdControlPins(IList items)
+            {
+                if (items == null) return new VfdControlPin[0];
+                var list = new List<VfdControlPin>();
+                for (int i = 0; i < items.Count; i++)
+                {
+                    var p = items[i] as IDictionary<string, object>;
+                    if (p == null) continue;
+                    list.Add(new VfdControlPin
+                    {
+                        Pin = GetString(p, "pin"),
+                        SignalNet = GetString(p, "signalNet"),
+                        Description = GetString(p, "description"),
+                        Side = ParseEnum(GetString(p, "side"), PinEdgeSide.Top),
+                        WireColor = GetString(p, "wireColor"),
+                        IsStarSource = GetBool(p, "isStarSource", false)
+                    });
+                }
+                return list.ToArray();
+            }
+
+            private static DriveNetworkPort[] ParseDriveNetworkPorts(IList items, string plant, string loc)
+            {
+                if (items == null) return new DriveNetworkPort[0];
+                var list = new List<DriveNetworkPort>();
+                for (int i = 0; i < items.Count; i++)
+                {
+                    var p = items[i] as IDictionary<string, object>;
+                    if (p == null) continue;
+                    list.Add(new DriveNetworkPort
+                    {
+                        PortPin = GetString(p, "portPin"),
+                        PeerNet = GetString(p, "peerNet"),
+                        CableTag = QualifyTag(GetString(p, "cableTag"), plant, loc),
+                        CableType = GetString(p, "cableType"),
+                        Description = GetString(p, "description"),
+                        Side = ParseEnum(GetString(p, "side"), PinEdgeSide.Bottom),
+                        IsStarSource = GetBool(p, "isStarSource", false)
+                    });
+                }
+                return list.ToArray();
+            }
+
+            private static MultiPinHarnessBatchConfig ParseHarnessBatchConfig(
+                IDictionary<string, object> d,
+                ProjectDefaults defaults)
+            {
+                string plant = GetString(d, "plant") ?? defaults.Plant;
+                var batch = new MultiPinHarnessBatchConfig
+                {
+                    Plant = plant,
+                    Frame = GetString(d, "frame") ?? defaults.Frame,
+                    StartPageNumber = GetInt(d, "startPageNumber", 90),
+                    BottomLeft = GetPoint(d, "bottomLeft", defaults.BottomLeft),
+                    TopRight = GetPoint(d, "topRight", defaults.TopRight),
+                    GridMm = GetPositiveDouble(d, "gridMm", defaults.GridMm)
+                };
+
+                IList pages = GetList(d, "pages");
+                var list = new List<MultiPinHarnessPageSpec>();
+                if (pages != null)
+                {
+                    for (int i = 0; i < pages.Count; i++)
+                    {
+                        var p = pages[i] as IDictionary<string, object>;
+                        if (p == null) continue;
+                        string loc = (GetString(p, "location") ?? defaults.Location).Trim().TrimStart('+');
+                        string fieldLoc = (GetString(p, "fieldLocation") ?? defaults.FieldLocation).Trim().TrimStart('+');
+                        IDictionary<string, object> h = GetDict(p, "harness") ?? p;
+                        list.Add(new MultiPinHarnessPageSpec
+                        {
+                            PageNumber = GetInt(p, "pageNumber", 0),
+                            Location = loc,
+                            Title = GetString(p, "title") ?? "多芯插接件与预制线束",
+                            Harness = ParseHarnessConfig(h, plant, loc, fieldLoc, defaults)
+                        });
+                    }
+                }
+                batch.Pages = list.ToArray();
+                return batch;
+            }
+
+            private static MultiPinHarnessConfig ParseHarnessConfig(
+                IDictionary<string, object> h,
+                string plant,
+                string loc,
+                string fieldLoc,
+                ProjectDefaults defaults)
+            {
+                var cfg = new MultiPinHarnessConfig
+                {
+                    BottomLeft = GetPoint(h, "bottomLeft", defaults.BottomLeft),
+                    TopRight = GetPoint(h, "topRight", defaults.TopRight),
+                    GridMm = GetPositiveDouble(h, "gridMm", defaults.GridMm),
+                    SourceDeviceTag = QualifyTag(GetString(h, "sourceDeviceTag"), plant, loc),
+                    SourceDevicePart = GetString(h, "sourceDevicePart"),
+                    SourceDeviceDescription = GetString(h, "sourceDeviceDescription"),
+                    SourceConnectorTag = QualifyTag(GetString(h, "sourceConnectorTag"), plant, loc),
+                    SourceConnectorPart = GetString(h, "sourceConnectorPart"),
+                    TargetDeviceTag = QualifyTag(GetString(h, "targetDeviceTag"), plant, fieldLoc),
+                    TargetDevicePart = GetString(h, "targetDevicePart"),
+                    TargetDeviceDescription = GetString(h, "targetDeviceDescription"),
+                    TargetConnectorTag = QualifyTag(GetString(h, "targetConnectorTag"), plant, fieldLoc),
+                    TargetConnectorPart = GetString(h, "targetConnectorPart"),
+                    CableTag = QualifyTag(GetString(h, "cableTag"), plant, loc),
+                    CableType = GetString(h, "cableType"),
+                    CableLength = GetString(h, "cableLength"),
+                    CablePartNumber = GetString(h, "cablePartNumber"),
+                    CableDescription = GetString(h, "cableDescription"),
+                    WireCount = GetInt(h, "wireCount", 0),
+                    CoreMap = defaults.CoreMap,
+                    IncludeShield = GetBool(h, "includeShield", false),
+                    ShieldEarthNet = GetString(h, "shieldEarthNet") ?? "PE",
+                    UseCoreIdInDesignation = GetBool(h, "useCoreIdInDesignation", false),
+                    PinEvidence = GetString(h, "pinEvidence")
+                };
+
+                IList strands = GetList(h, "strands");
+                var list = new List<HarnessStrandSpec>();
+                if (strands != null)
+                {
+                    for (int i = 0; i < strands.Count; i++)
+                    {
+                        var s = strands[i] as IDictionary<string, object>;
+                        if (s == null) continue;
+                        list.Add(new HarnessStrandSpec
+                        {
+                            SourcePin = GetString(s, "sourcePin"),
+                            TargetPin = GetString(s, "targetPin"),
+                            SignalName = GetString(s, "signalName"),
+                            CoreId = GetString(s, "coreId"),
+                            CoreColor = GetString(s, "coreColor"),
+                            WireCrossSection = GetString(s, "wireCrossSection"),
+                            IsShield = GetBool(s, "isShield", false),
+                            IsProtectiveEarth = GetBool(s, "isProtectiveEarth", false)
+                        });
+                    }
+                }
+                cfg.Strands = list.ToArray();
+                return cfg;
+            }
+
+            private static PlcRackHardwareConfig ParsePlcRackConfig(
+                IDictionary<string, object> d,
+                ProjectDefaults defaults)
+            {
+                string plant = GetString(d, "plant") ?? defaults.Plant;
+                var cfg = new PlcRackHardwareConfig
+                {
+                    Plant = plant,
+                    Frame = GetString(d, "frame") ?? defaults.Frame,
+                    StartPageNumber = GetInt(d, "startPageNumber", 100),
+                    BottomLeft = GetPoint(d, "bottomLeft", defaults.BottomLeft),
+                    TopRight = GetPoint(d, "topRight", defaults.TopRight),
+                    GridMm = GetPositiveDouble(d, "gridMm", defaults.GridMm),
+                    MaxSlotsPerPage = GetInt(d, "maxSlotsPerPage", 10),
+                    PageType = ParseEnum(GetString(d, "pageType"), DocumentType.Overview)
+                };
+
+                IList stations = GetList(d, "stations");
+                var stList = new List<PlcRackStationSpec>();
+                if (stations != null)
+                {
+                    for (int i = 0; i < stations.Count; i++)
+                    {
+                        var s = stations[i] as IDictionary<string, object>;
+                        if (s == null) continue;
+                        string loc = (GetString(s, "location") ?? defaults.Location).Trim().TrimStart('+');
+                        int pageNum;
+                        var st = new PlcRackStationSpec
+                        {
+                            StationName = GetString(s, "stationName"),
+                            Location = loc,
+                            IpAddress = GetString(s, "ipAddress"),
+                            RackTitle = GetString(s, "rackTitle"),
+                            PageNumber = TryGetInt(s, "pageNumber", out pageNum) ? (int?)pageNum : null,
+                            IncludeExpansionReserveSlot = GetBool(s, "includeExpansionReserveSlot", true),
+                            ExpansionNote = GetString(s, "expansionNote") ?? "I/O 扩展预留槽位"
+                        };
+
+                        IList slots = GetList(s, "slots");
+                        var slotList = new List<RackSlotSpec>();
+                        if (slots != null)
+                        {
+                            for (int j = 0; j < slots.Count; j++)
+                            {
+                                var sl = slots[j] as IDictionary<string, object>;
+                                if (sl == null) continue;
+                                slotList.Add(new RackSlotSpec
+                                {
+                                    SlotNumber = GetInt(sl, "slotNumber", j + 1),
+                                    ModuleTag = QualifyTag(GetString(sl, "moduleTag"), plant, loc),
+                                    ModuleType = GetString(sl, "moduleType"),
+                                    PartNumber = GetString(sl, "partNumber"),
+                                    ArticleVariant = GetString(sl, "articleVariant") ?? "1",
+                                    Description = GetString(sl, "description"),
+                                    AddressRange = GetString(sl, "addressRange"),
+                                    BaseUnitKind = ParseEnum(GetString(sl, "baseUnitKind"), RackBaseUnitKind.None),
+                                    BaseUnitPart = GetString(sl, "baseUnitPart"),
+                                    WidthWeight = GetPositiveDouble(sl, "widthWeight", 1.0),
+                                    SupplyNet = GetString(sl, "supplyNet"),
+                                    ZeroNet = GetString(sl, "zeroNet"),
+                                    IsSpare = GetBool(sl, "isSpare", false),
+                                    IsMainFunction = GetBool(sl, "isMainFunction", false)
+                                });
+                            }
+                        }
+                        st.Slots = slotList.ToArray();
+                        stList.Add(st);
+                    }
+                }
+                cfg.Stations = stList.ToArray();
+                return cfg;
+            }
+
+            private static MultiCabinetNetworkConfig ParseMultiCabinetNetworkConfig(
+                Project project,
+                IDictionary<string, object> d,
+                ProjectDefaults defaults)
+            {
+                string plant = GetString(d, "plant") ?? defaults.Plant;
+                var cfg = new MultiCabinetNetworkConfig
+                {
+                    Plant = plant,
+                    Frame = GetString(d, "frame") ?? defaults.Frame,
+                    StartPageNumber = GetInt(d, "startPageNumber", 105),
+                    BottomLeft = GetPoint(d, "bottomLeft", defaults.BottomLeft),
+                    TopRight = GetPoint(d, "topRight", defaults.TopRight),
+                    GridMm = GetPositiveDouble(d, "gridMm", defaults.GridMm),
+                    CoreMap = defaults.CoreMap
+                };
+
+                IList cabinets = GetList(d, "cabinets");
+                var cabList = new List<CabinetSwitchPageSpec>();
+                if (cabinets != null)
+                {
+                    for (int i = 0; i < cabinets.Count; i++)
+                    {
+                        var c = cabinets[i] as IDictionary<string, object>;
+                        if (c == null) continue;
+                        string loc = (GetString(c, "location") ?? defaults.Location).Trim().TrimStart('+');
+                        int pageNum;
+                        IDictionary<string, object> swDict = GetDict(c, "switchConfig") ?? c;
+                        cabList.Add(new CabinetSwitchPageSpec
+                        {
+                            Location = loc,
+                            PageNumber = TryGetInt(c, "pageNumber", out pageNum) ? (int?)pageNum : null,
+                            Title = GetString(c, "title"),
+                            SwitchConfig = ParseSwitchTopologyConfig(project, swDict, plant, loc, defaults)
+                        });
+                    }
+                }
+                cfg.Cabinets = cabList.ToArray();
+
+                IList trunks = GetList(d, "trunks");
+                var trunkList = new List<CrossCabinetTrunkSpec>();
+                if (trunks != null)
+                {
+                    for (int i = 0; i < trunks.Count; i++)
+                    {
+                        var t = trunks[i] as IDictionary<string, object>;
+                        if (t == null) continue;
+                        string srcCab = (GetString(t, "sourceCabinet") ?? defaults.Location).Trim().TrimStart('+');
+                        string dstCab = (GetString(t, "targetCabinet") ?? defaults.Location).Trim().TrimStart('+');
+                        trunkList.Add(new CrossCabinetTrunkSpec
+                        {
+                            TrunkNetName = GetString(t, "trunkNetName"),
+                            SourceCabinet = srcCab,
+                            SourceSwitchTag = QualifyTag(GetString(t, "sourceSwitchTag"), plant, srcCab),
+                            SourcePort = GetString(t, "sourcePort"),
+                            TargetCabinet = dstCab,
+                            TargetSwitchTag = QualifyTag(GetString(t, "targetSwitchTag"), plant, dstCab),
+                            TargetPort = GetString(t, "targetPort"),
+                            Medium = ParseEnum(GetString(t, "medium"), BackboneMedium.CopperEthernet),
+                            CableTag = QualifyTag(GetString(t, "cableTag"), plant, srcCab),
+                            CableType = GetString(t, "cableType"),
+                            CableLength = GetString(t, "cableLength"),
+                            CablePartNumber = GetString(t, "cablePartNumber"),
+                            CableArticleVariant = GetString(t, "cableArticleVariant") ?? "1",
+                            CableWireCount = GetInt(t, "cableWireCount", 0),
+                            CableDescription = GetString(t, "cableDescription"),
+                            SourceConverter = ParseFiberConverter(GetDict(t, "sourceConverter"), plant, srcCab),
+                            TargetConverter = ParseFiberConverter(GetDict(t, "targetConverter"), plant, dstCab),
+                            CoreMap = defaults.CoreMap
+                        });
+                    }
+                }
+                cfg.Trunks = trunkList.ToArray();
+                return cfg;
+            }
+
+            private static FiberConverterSpec ParseFiberConverter(
+                IDictionary<string, object> d,
+                string plant,
+                string loc)
+            {
+                if (d == null) return null;
+                return new FiberConverterSpec
+                {
+                    DeviceTag = QualifyTag(GetString(d, "deviceTag"), plant, loc),
+                    PartNumber = GetString(d, "partNumber"),
+                    ArticleVariant = GetString(d, "articleVariant") ?? "1",
+                    Description = GetString(d, "description"),
+                    SideLabel = GetString(d, "sideLabel"),
+                    CopperPort = GetString(d, "copperPort") ?? "RJ45",
+                    FiberPort = GetString(d, "fiberPort") ?? "SC",
+                    SupplyNet = GetString(d, "supplyNet"),
+                    ZeroNet = GetString(d, "zeroNet"),
+                    EarthNet = GetString(d, "earthNet")
+                };
+            }
+
+            private static SwitchTopologyConfig ParseSwitchTopologyConfig(
+                Project project,
+                IDictionary<string, object> d,
+                string plant,
+                string loc,
+                ProjectDefaults defaults)
+            {
+                int prefVar;
+                PointD bl, tr;
+                SwitchPortDistribution dist;
+                string distText = GetString(d, "fallbackPortDistribution");
+
+                var cfg = new SwitchTopologyConfig
+                {
+                    SwitchTag = QualifyTag(GetString(d, "switchTag"), plant, loc),
+                    SwitchDescription = GetString(d, "switchDescription") ?? "工业以太网交换机",
+                    SwitchModelCaption = GetString(d, "switchModelCaption"),
+                    SwitchPartNumber = GetString(d, "switchPartNumber"),
+                    SwitchArticleVariant = GetString(d, "switchArticleVariant") ?? "1",
+                    PreferredMacroVariant = TryGetInt(d, "preferredMacroVariant", out prefVar) ? (int?)prefVar : null,
+                    FallbackMacroPath = ResolveAssetPath(GetString(d, "fallbackMacroPath"), defaults),
+                    FallbackAnchorsJsonPath = ResolveAssetPath(GetString(d, "fallbackAnchorsJsonPath"), defaults),
+                    AreaBottomLeft = TryGetPoint(d, "areaBottomLeft", out bl) ? (PointD?)bl : null,
+                    AreaTopRight = TryGetPoint(d, "areaTopRight", out tr) ? (PointD?)tr : null,
+                    GridMm = GetDouble(d, "gridMm", 0.0),
+                    CoreMap = defaults.CoreMap,
+                    FallbackPortDistribution = (distText != null && TryParseEnum<SwitchPortDistribution>(distText, out dist))
+                        ? (SwitchPortDistribution?)dist : null,
+                    FallbackPowerDirection = ParseEnum(GetString(d, "fallbackPowerDirection"), PinBase.Directions.Down)
+                };
+
+                IList feeds = GetList(d, "powerFeeds");
+                if (feeds != null)
+                {
+                    for (int i = 0; i < feeds.Count; i++)
+                    {
+                        var f = feeds[i] as IDictionary<string, object>;
+                        if (f == null) continue;
+                        cfg.PowerFeeds.Add(new SwitchPowerFeedSpec
+                        {
+                            PinName = GetString(f, "pinName"),
+                            RoleLabel = GetString(f, "roleLabel"),
+                            NetName = GetString(f, "netName"),
+                            IsStarSource = GetBool(f, "isStarSource", false)
+                        });
+                    }
+                }
+
+                IList links = GetList(d, "links");
+                if (links != null)
+                {
+                    for (int i = 0; i < links.Count; i++)
+                    {
+                        var l = links[i] as IDictionary<string, object>;
+                        if (l == null) continue;
+                        PointD ovPt;
+                        string ovPageRef = GetString(l, "overviewPage");
+                        cfg.Links.Add(new SwitchStationLinkSpec
+                        {
+                            SwitchPort = GetString(l, "switchPort"),
+                            PeerTag = QualifyTag(GetString(l, "peerTag"), plant, loc),
+                            PeerDescription = GetString(l, "peerDescription"),
+                            PeerPartNumber = GetString(l, "peerPartNumber"),
+                            PeerArticleVariant = GetString(l, "peerArticleVariant") ?? "1",
+                            PeerPort = GetString(l, "peerPort"),
+                            IpAddress = GetString(l, "ipAddress"),
+                            PeerNote = GetString(l, "peerNote"),
+                            CableTag = QualifyTag(GetString(l, "cableTag"), plant, loc),
+                            CableType = GetString(l, "cableType") ?? "IE TP Cat 6A",
+                            CableLength = GetString(l, "cableLength") ?? "3",
+                            CableWireCount = GetInt(l, "cableWireCount", 8),
+                            CableDescription = GetString(l, "cableDescription") ?? "PROFINET",
+                            CableCoreId = GetString(l, "cableCoreId") ?? "ETH",
+                            CablePartNumber = GetString(l, "cablePartNumber"),
+                            CableArticleVariant = GetString(l, "cableArticleVariant") ?? "1",
+                            OverviewPage = !String.IsNullOrWhiteSpace(ovPageRef) ? FindProjectPage(project, ovPageRef) : null,
+                            OverviewPoint = TryGetPoint(l, "overviewPoint", out ovPt) ? (PointD?)ovPt : null,
+                            IsPeerMainFunction = GetBool(l, "isPeerMainFunction", false)
+                        });
+                    }
+                }
+
+                return cfg;
+            }
+
+            private static PlcStationConfig ParsePlcStationConfig(
+                IDictionary<string, object> d,
+                ProjectDefaults defaults,
+                int defaultStartPage)
+            {
+                string plant = GetString(d, "plant") ?? defaults.Plant;
+                string loc = (GetString(d, "location") ?? defaults.Location).Trim().TrimStart('+');
+                string fieldLoc = (GetString(d, "fieldLocation") ?? defaults.FieldLocation).Trim().TrimStart('+');
+
+                var cfg = new PlcStationConfig
+                {
+                    Plant = plant,
+                    Location = loc,
+                    FieldLocation = fieldLoc,
+                    Frame = GetString(d, "frame") ?? defaults.Frame,
+                    StartPageNumber = GetInt(d, "startPageNumber", defaultStartPage),
+                    PageTitlePrefix = GetString(d, "pageTitlePrefix") ?? "PLC I/O",
+                    PlcTag = QualifyTag(GetString(d, "plcTag"), plant, loc),
+                    PlcDescription = GetString(d, "plcDescription"),
+                    PlcPartNumber = GetString(d, "plcPartNumber"),
+                    PlcArticleVariant = GetString(d, "plcArticleVariant") ?? "1",
+                    StripTag = QualifyTag(GetString(d, "stripTag"), plant, loc),
+                    StripDescription = GetString(d, "stripDescription"),
+                    TerminalPartNumber = GetString(d, "terminalPartNumber"),
+                    CableTagPrefix = QualifyTag(GetString(d, "cableTagPrefix"), plant, loc),
+                    CableType = GetString(d, "cableType"),
+                    CableLength = GetString(d, "cableLength"),
+                    CablePartNumber = GetString(d, "cablePartNumber"),
+                    CoreMap = defaults.CoreMap,
+                    MaxChannelsPerSide = GetInt(d, "maxChannelsPerSide", 8),
+                    GridMm = GetPositiveDouble(d, "gridMm", defaults.GridMm),
+                    AreaLeft = GetDouble(d, "areaLeft", 40.0),
+                    AreaRight = GetDouble(d, "areaRight", 400.0),
+                    AreaBottom = GetDouble(d, "areaBottom", 44.0),
+                    AreaTop = GetDouble(d, "areaTop", 276.0),
+                    MinColumnPitchMm = GetPositiveDouble(d, "minColumnPitchMm", 20.0),
+                    MaxColumnPitchMm = GetPositiveDouble(d, "maxColumnPitchMm", 40.0),
+                    PowerPinPitchMm = GetPositiveDouble(d, "powerPinPitchMm", 16.0),
+                    BoxBottomY = GetDouble(d, "boxBottomY", 132.0),
+                    BoxTopY = GetDouble(d, "boxTopY", 168.0),
+                    RepeatPowerPinsOnAllPages = GetBool(d, "repeatPowerPinsOnAllPages", false)
+                };
+
+                IList pwr = GetList(d, "powerPins");
+                var pwrList = new List<PlcPowerPinSpec>();
+                if (pwr != null)
+                {
+                    for (int i = 0; i < pwr.Count; i++)
+                    {
+                        var p = pwr[i] as IDictionary<string, object>;
+                        if (p == null) continue;
+                        pwrList.Add(new PlcPowerPinSpec
+                        {
+                            Plug = GetString(p, "plug"),
+                            Pin = GetString(p, "pin"),
+                            Label = GetString(p, "label"),
+                            NetName = GetString(p, "netName"),
+                            UpperSide = GetBool(p, "upperSide", false),
+                            Group = (short)GetInt(p, "group", 2),
+                            Kind = (short)GetInt(p, "kind", 5)
+                        });
+                    }
+                }
+                cfg.PowerPins = pwrList.ToArray();
+
+                IList chs = GetList(d, "channels");
+                var chList = new List<PlcChannelSpec>();
+                if (chs != null)
+                {
+                    for (int i = 0; i < chs.Count; i++)
+                    {
+                        var c = chs[i] as IDictionary<string, object>;
+                        if (c == null) continue;
+                        PlcFieldDeviceKind fk = ParseEnum(GetString(c, "fieldKind"), PlcFieldDeviceKind.CrossPageOnly);
+                        string defaultDevLoc = (fk == PlcFieldDeviceKind.RelayCoil) ? loc : fieldLoc;
+                        AnalogSignalKind ak;
+                        string akText = GetString(c, "analogKind");
+                        chList.Add(new PlcChannelSpec
+                        {
+                            Role = ParseEnum(GetString(c, "role"), PlcChannelRole.DigitalInput),
+                            Plug = GetString(c, "plug"),
+                            Pin = GetString(c, "pin"),
+                            Address = GetString(c, "address"),
+                            Description = GetString(c, "description"),
+                            FieldKind = fk,
+                            FieldDeviceTag = QualifyTag(GetString(c, "fieldDeviceTag"), plant, defaultDevLoc),
+                            FieldPartNumber = GetString(c, "fieldPartNumber"),
+                            FieldPins = GetStringArray(c, "fieldPins"),
+                            TerminalNumber = GetString(c, "terminalNumber"),
+                            WireNumber = GetString(c, "wireNumber"),
+                            CommonNet = GetString(c, "commonNet"),
+                            OutputContactPageNet = GetString(c, "outputContactPageNet"),
+                            RelayContactTargetNet = GetString(c, "relayContactTargetNet"),
+                            AnalogKind = (akText != null && TryParseEnum<AnalogSignalKind>(akText, out ak))
+                                ? (AnalogSignalKind?)ak : null,
+                            CableGroup = GetString(c, "cableGroup"),
+                            FieldBoxCaption = GetString(c, "fieldBoxCaption"),
+                            SecondPin = GetString(c, "secondPin"),
+                            ThirdPin = GetString(c, "thirdPin"),
+                            ExtraTerminalNumbers = GetStringArray(c, "extraTerminalNumbers"),
+                            ShieldTerminal = GetString(c, "shieldTerminal"),
+                            ShieldEarthNet = GetString(c, "shieldEarthNet"),
+                            SensorPositiveNet = GetString(c, "sensorPositiveNet"),
+                            SensorZeroNet = GetString(c, "sensorZeroNet"),
+                            RelayContactPins = GetStringArray(c, "relayContactPins"),
+                            FieldPartVariant = GetString(c, "fieldPartVariant") ?? "1"
+                        });
+                    }
+                }
+                cfg.Channels = chList.ToArray();
+                return cfg;
+            }
+
+            private static AnalogChannelConfig ParseAnalogChannelConfig(
+                IDictionary<string, object> d,
+                PlcStationConfig station,
+                int index,
+                ProjectDefaults defaults)
+            {
+                string plant = station.Plant;
+                string loc = station.Location;
+                string fieldLoc = station.FieldLocation;
+                PointD defaultOrigin = new PointD(80.0 + index * 72.0, 120.0);
+
+                var cfg = new AnalogChannelConfig
+                {
+                    Origin = GetPoint(d, "origin", defaultOrigin),
+                    DeviceTag = QualifyTag(GetString(d, "deviceTag"), plant, fieldLoc),
+                    Description = GetString(d, "description"),
+                    PartNumber = GetString(d, "partNumber"),
+                    SignalKind = ParseEnum(GetString(d, "signalKind"), AnalogSignalKind.TwoWire4To20mA),
+                    PlcTag = QualifyTag(GetString(d, "plcTag"), plant, loc) ?? station.PlcTag,
+                    PlcPlug = GetString(d, "plcPlug"),
+                    PlcPositivePin = GetString(d, "plcPositivePin"),
+                    PlcNegativePin = GetString(d, "plcNegativePin"),
+                    PlcThirdPin = GetString(d, "plcThirdPin"),
+                    Address = GetString(d, "address"),
+                    StripTag = QualifyTag(GetString(d, "stripTag"), plant, loc) ?? station.StripTag,
+                    TerminalNumbers = GetStringArray(d, "terminalNumbers"),
+                    ShieldTerminal = GetString(d, "shieldTerminal"),
+                    SupplyNet = GetString(d, "supplyNet"),
+                    ReturnNet = GetString(d, "returnNet"),
+                    FieldLocation = GetString(d, "fieldLocation") ?? fieldLoc,
+                    DevicePins = GetStringArray(d, "devicePins"),
+                    ShieldEarthNet = GetString(d, "shieldEarthNet") ?? "PE",
+                    UseCrossPageInterruptions = GetBool(d, "useCrossPageInterruptions", false),
+                    PositiveSignalNet = GetString(d, "positiveSignalNet"),
+                    NegativeSignalNet = GetString(d, "negativeSignalNet"),
+                    ThirdSignalNet = GetString(d, "thirdSignalNet"),
+                    ArticleVariant = GetString(d, "articleVariant") ?? "1",
+                    GridMm = GetPositiveDouble(d, "gridMm", defaults.GridMm),
+                    LanePitchMm = GetPositiveDouble(d, "lanePitchMm", 12.0)
+                };
+
+                IDictionary<string, object> cable = GetDict(d, "cable");
+                if (cable != null)
+                    cfg.Cable = ParseFieldCableConfig(cable, plant, loc, defaults);
+                return cfg;
+            }
+
+            private static FieldCableConfig ParseFieldCableConfig(
+                IDictionary<string, object> c,
+                string plant,
+                string loc,
+                ProjectDefaults defaults)
+            {
+                if (c == null) return null;
+                double len;
+                return new FieldCableConfig
+                {
+                    Tag = QualifyTag(GetString(c, "tag"), plant, loc),
+                    Type = GetString(c, "type"),
+                    PartNumber = GetString(c, "partNumber"),
+                    LengthMeters = TryGetDouble(c, "lengthMeters", out len) && len > 0.0 ? (double?)len : null,
+                    WireCount = GetInt(c, "wireCount", 2),
+                    CoreIds = GetStringArray(c, "coreIds"),
+                    CoreMap = defaults.CoreMap
+                };
+            }
+
+            private static FieldMechanismBatchConfig ParseFieldMechanismBatchConfig(
+                IDictionary<string, object> d,
+                ProjectDefaults defaults)
+            {
+                string plant = GetString(d, "plant") ?? defaults.Plant;
+                string loc = (GetString(d, "location") ?? defaults.Location).Trim().TrimStart('+');
+                string fieldLoc = (GetString(d, "fieldLocation") ?? defaults.FieldLocation).Trim().TrimStart('+');
+
+                var cfg = new FieldMechanismBatchConfig
+                {
+                    Plant = plant,
+                    Location = loc,
+                    FieldLocation = fieldLoc,
+                    Frame = GetString(d, "frame") ?? defaults.Frame,
+                    StartPageNumber = GetInt(d, "startPageNumber", 200),
+                    PageStep = GetInt(d, "pageStep", 1),
+                    PageTitlePrefix = GetString(d, "pageTitlePrefix") ?? "现场机构与检测回路",
+                    StripTagPrefix = QualifyTag(GetString(d, "stripTagPrefix"), plant, loc),
+                    FeedTerminalPart = GetString(d, "feedTerminalPart"),
+                    NeutralTerminalPart = GetString(d, "neutralTerminalPart"),
+                    EarthTerminalPart = GetString(d, "earthTerminalPart"),
+                    BottomLeft = GetPoint(d, "bottomLeft", defaults.BottomLeft),
+                    TopRight = GetPoint(d, "topRight", defaults.TopRight),
+                    GridMm = GetPositiveDouble(d, "gridMm", defaults.GridMm),
+                    MaxColumnsPerPage = GetInt(d, "maxColumnsPerPage", 4),
+                    CoreMap = defaults.CoreMap
+                };
+
+                IList entries = GetList(d, "entries");
+                var list = new List<FieldMechanismEntry>();
+                if (entries != null)
+                {
+                    for (int i = 0; i < entries.Count; i++)
+                    {
+                        var e = entries[i] as IDictionary<string, object>;
+                        if (e == null) continue;
+                        FieldMechanismKind kind = ParseEnum(GetString(e, "kind"), FieldMechanismKind.DoubleCoilCylinder);
+                        var item = new FieldMechanismEntry
+                        {
+                            Kind = kind,
+                            Label = GetString(e, "label")
+                        };
+                        switch (kind)
+                        {
+                            case FieldMechanismKind.DoubleCoilCylinder:
+                                item.DoubleCoilCylinder = ParseDoubleCoilCylinder(GetDict(e, "doubleCoilCylinder") ?? e, plant, loc, fieldLoc);
+                                break;
+                            case FieldMechanismKind.SingleCoilValve:
+                                item.SingleCoilValve = ParseSingleCoilValveMechanism(GetDict(e, "singleCoilValve") ?? e, plant, loc, fieldLoc, defaults);
+                                break;
+                            case FieldMechanismKind.SensorCluster:
+                                item.SensorCluster = ParseSensorCluster(GetDict(e, "sensorCluster") ?? e, plant, loc, fieldLoc);
+                                break;
+                            case FieldMechanismKind.HeaterZone:
+                                item.HeaterZone = ParseHeaterZone(GetDict(e, "heaterZone") ?? e, plant, loc, fieldLoc);
+                                break;
+                        }
+                        list.Add(item);
+                    }
+                }
+                cfg.Entries = list.ToArray();
+                return cfg;
+            }
+
+            private static DoubleCoilCylinderConfig ParseDoubleCoilCylinder(
+                IDictionary<string, object> d,
+                string plant,
+                string loc,
+                string fieldLoc)
+            {
+                return new DoubleCoilCylinderConfig
+                {
+                    StationName = GetString(d, "stationName"),
+                    ValveTag = QualifyTag(GetString(d, "valveTag"), plant, fieldLoc),
+                    ValvePartNumber = GetString(d, "valvePartNumber"),
+                    ValveDescription = GetString(d, "valveDescription"),
+                    ExtendCoilLabel = GetString(d, "extendCoilLabel") ?? "动点/伸出",
+                    RetractCoilLabel = GetString(d, "retractCoilLabel") ?? "原点/缩回",
+                    ExtendDoNet = GetString(d, "extendDoNet"),
+                    RetractDoNet = GetString(d, "retractDoNet"),
+                    CommonNet = GetString(d, "commonNet"),
+                    OutputSide = ParseEnum(GetString(d, "outputSide"), FieldOutputSide.HighSide),
+                    ExtendCoilPins = GetStringArray(d, "extendCoilPins") ?? new[] { "A1", "A2" },
+                    RetractCoilPins = GetStringArray(d, "retractCoilPins") ?? new[] { "B1", "B2" },
+                    ExtendTerminals = GetStringArray(d, "extendTerminals"),
+                    RetractTerminals = GetStringArray(d, "retractTerminals"),
+                    CableTag = QualifyTag(GetString(d, "cableTag"), plant, loc),
+                    CableType = GetString(d, "cableType"),
+                    CableLength = GetString(d, "cableLength"),
+                    CablePartNumber = GetString(d, "cablePartNumber"),
+                    ValveCores = GetStringArray(d, "valveCores"),
+                    ExtendSensorTag = QualifyTag(GetString(d, "extendSensorTag"), plant, fieldLoc),
+                    ExtendSensorPart = GetString(d, "extendSensorPart"),
+                    ExtendSensorDiNet = GetString(d, "extendSensorDiNet"),
+                    ExtendSensorPins = GetStringArray(d, "extendSensorPins") ?? new[] { "1", "4", "3" },
+                    ExtendSensorTerminals = GetStringArray(d, "extendSensorTerminals"),
+                    RetractSensorTag = QualifyTag(GetString(d, "retractSensorTag"), plant, fieldLoc),
+                    RetractSensorPart = GetString(d, "retractSensorPart"),
+                    RetractSensorDiNet = GetString(d, "retractSensorDiNet"),
+                    RetractSensorPins = GetStringArray(d, "retractSensorPins") ?? new[] { "1", "4", "3" },
+                    RetractSensorTerminals = GetStringArray(d, "retractSensorTerminals"),
+                    SensorOutput = ParseEnum(GetString(d, "sensorOutput"), SensorOutput.Pnp),
+                    SensorPositiveNet = GetString(d, "sensorPositiveNet"),
+                    SensorZeroNet = GetString(d, "sensorZeroNet"),
+                    SensorCableTag = QualifyTag(GetString(d, "sensorCableTag"), plant, loc),
+                    SensorCableType = GetString(d, "sensorCableType"),
+                    SensorCableLength = GetString(d, "sensorCableLength"),
+                    SensorCablePart = GetString(d, "sensorCablePart"),
+                    SensorCableCores = GetStringArray(d, "sensorCableCores"),
+                    SensorNativePinIndices = GetIntArray(d, "sensorNativePinIndices") ?? new[] { 0, 1, 2 },
+                    SensorMagnetic = GetBool(d, "sensorMagnetic", true),
+                    SensorVariant = GetInt(d, "sensorVariant", 6),
+                    StripTag = QualifyTag(GetString(d, "stripTag"), plant, loc),
+                    PinEvidence = GetString(d, "pinEvidence")
+                };
+            }
+
+            private static SingleCoilValveMechanismConfig ParseSingleCoilValveMechanism(
+                IDictionary<string, object> d,
+                string plant,
+                string loc,
+                string fieldLoc,
+                ProjectDefaults defaults)
+            {
+                var cfg = new SingleCoilValveMechanismConfig
+                {
+                    StationName = GetString(d, "stationName"),
+                    PinEvidence = GetString(d, "pinEvidence")
+                };
+
+                IDictionary<string, object> v = GetDict(d, "valve");
+                if (v != null)
+                {
+                    var valve = new ValveDoLoopConfig
+                    {
+                        Origin = GetPoint(v, "origin", new PointD(0.0, 0.0)),
+                        DeviceTag = QualifyTag(GetString(v, "deviceTag"), plant, fieldLoc),
+                        Description = GetString(v, "description"),
+                        PartNumber = GetString(v, "partNumber"),
+                        StripTag = QualifyTag(GetString(v, "stripTag"), plant, loc),
+                        DevicePins = GetStringArray(v, "devicePins") ?? new[] { "1", "2" },
+                        TerminalNumbers = GetStringArray(v, "terminalNumbers"),
+                        Cable = ParseFieldCableConfig(GetDict(v, "cable"), plant, loc, defaults),
+                        OutputSide = ParseEnum(GetString(v, "outputSide"), FieldOutputSide.HighSide),
+                        DoNet = GetString(v, "doNet"),
+                        CommonNet = GetString(v, "commonNet")
+                    };
+                    IDictionary<string, object> relay = GetDict(v, "relay");
+                    if (relay != null)
+                    {
+                        valve.Relay = new ValveRelayConfig
+                        {
+                            Tag = QualifyTag(GetString(relay, "tag"), plant, loc),
+                            PartNumber = GetString(relay, "partNumber"),
+                            CoilCommonNet = GetString(relay, "coilCommonNet"),
+                            ValveFeedNet = GetString(relay, "valveFeedNet"),
+                            CoilPins = GetStringArray(relay, "coilPins") ?? new[] { "A1", "A2" },
+                            ContactPins = GetStringArray(relay, "contactPins") ?? new[] { "13", "14" },
+                            NormallyClosed = GetBool(relay, "normallyClosed", false)
+                        };
+                    }
+                    cfg.Valve = valve;
+                }
+
+                IList sensors = GetList(d, "feedbackSensors");
+                if (sensors != null)
+                {
+                    var sList = new List<SensorFeedbackEntry>();
+                    for (int i = 0; i < sensors.Count; i++)
+                    {
+                        var s = sensors[i] as IDictionary<string, object>;
+                        if (s == null) continue;
+                        sList.Add(new SensorFeedbackEntry
+                        {
+                            DeviceTag = QualifyTag(GetString(s, "deviceTag"), plant, fieldLoc),
+                            Description = GetString(s, "description"),
+                            PartNumber = GetString(s, "partNumber"),
+                            Output = ParseEnum(GetString(s, "output"), SensorOutput.Pnp),
+                            Magnetic = GetBool(s, "magnetic", true),
+                            NormallyClosed = GetBool(s, "normallyClosed", false),
+                            Variant = GetInt(s, "variant", 6),
+                            DevicePins = GetStringArray(s, "devicePins") ?? new[] { "1", "4", "3" },
+                            NativePinIndices = GetIntArray(s, "nativePinIndices") ?? new[] { 0, 1, 2 },
+                            TerminalNumbers = GetStringArray(s, "terminalNumbers"),
+                            PositiveNet = GetString(s, "positiveNet"),
+                            DiNet = GetString(s, "diNet"),
+                            ZeroNet = GetString(s, "zeroNet"),
+                            CableTag = QualifyTag(GetString(s, "cableTag"), plant, loc),
+                            CableType = GetString(s, "cableType"),
+                            CableLength = GetString(s, "cableLength"),
+                            CablePartNumber = GetString(s, "cablePartNumber"),
+                            CableCores = GetStringArray(s, "cableCores"),
+                            PinEvidence = GetString(s, "pinEvidence")
+                        });
+                    }
+                    cfg.FeedbackSensors = sList.ToArray();
+                }
+
+                return cfg;
+            }
+
+            private static SensorClusterConfig ParseSensorCluster(
+                IDictionary<string, object> d,
+                string plant,
+                string loc,
+                string fieldLoc)
+            {
+                var cfg = new SensorClusterConfig
+                {
+                    ClusterName = GetString(d, "clusterName"),
+                    PositiveNet = GetString(d, "positiveNet"),
+                    ZeroNet = GetString(d, "zeroNet"),
+                    CableTag = QualifyTag(GetString(d, "cableTag"), plant, loc),
+                    CableType = GetString(d, "cableType"),
+                    CableLength = GetString(d, "cableLength"),
+                    CablePartNumber = GetString(d, "cablePartNumber"),
+                    CableCores = GetStringArray(d, "cableCores"),
+                    StripTag = QualifyTag(GetString(d, "stripTag"), plant, loc)
+                };
+
+                IList items = GetList(d, "sensors");
+                var list = new List<SensorClusterItem>();
+                if (items != null)
+                {
+                    for (int i = 0; i < items.Count; i++)
+                    {
+                        var s = items[i] as IDictionary<string, object>;
+                        if (s == null) continue;
+                        list.Add(new SensorClusterItem
+                        {
+                            DeviceTag = QualifyTag(GetString(s, "deviceTag"), plant, fieldLoc),
+                            Description = GetString(s, "description"),
+                            PartNumber = GetString(s, "partNumber"),
+                            Output = ParseEnum(GetString(s, "output"), SensorOutput.Pnp),
+                            Magnetic = GetBool(s, "magnetic", false),
+                            NormallyClosed = GetBool(s, "normallyClosed", false),
+                            Variant = GetInt(s, "variant", 6),
+                            DevicePins = GetStringArray(s, "devicePins") ?? new[] { "1", "4", "3" },
+                            NativePinIndices = GetIntArray(s, "nativePinIndices") ?? new[] { 0, 1, 2 },
+                            TerminalNumbers = GetStringArray(s, "terminalNumbers"),
+                            DiNet = GetString(s, "diNet"),
+                            PinEvidence = GetString(s, "pinEvidence")
+                        });
+                    }
+                }
+                cfg.Sensors = list.ToArray();
+                return cfg;
+            }
+
+            private static HeaterZoneConfig ParseHeaterZone(
+                IDictionary<string, object> d,
+                string plant,
+                string loc,
+                string fieldLoc)
+            {
+                return new HeaterZoneConfig
+                {
+                    ZoneName = GetString(d, "zoneName"),
+                    BreakerTag = QualifyTag(GetString(d, "breakerTag"), plant, loc),
+                    BreakerPart = GetString(d, "breakerPart"),
+                    BreakerPoles = GetInt(d, "breakerPoles", 1),
+                    BreakerPins = GetStringArray(d, "breakerPins"),
+                    AcFeedNets = GetStringArray(d, "acFeedNets"),
+                    EarthNet = GetString(d, "earthNet") ?? "PE",
+                    SsrTag = QualifyTag(GetString(d, "ssrTag"), plant, loc),
+                    SsrPart = GetString(d, "ssrPart"),
+                    SsrDescription = GetString(d, "ssrDescription") ?? "固态继电器 SSR",
+                    SsrLoadPins = GetStringArray(d, "ssrLoadPins") ?? new[] { "1", "2" },
+                    SsrControlPins = GetStringArray(d, "ssrControlPins") ?? new[] { "3+", "4-" },
+                    ControlDoNet = GetString(d, "controlDoNet"),
+                    ControlReturnNet = GetString(d, "controlReturnNet"),
+                    HeaterTag = QualifyTag(GetString(d, "heaterTag"), plant, fieldLoc),
+                    HeaterPart = GetString(d, "heaterPart"),
+                    HeaterDescription = GetString(d, "heaterDescription") ?? "加热器",
+                    HeaterPins = GetStringArray(d, "heaterPins") ?? new[] { "1", "2", "PE" },
+                    Terminals = GetStringArray(d, "terminals"),
+                    CableTag = QualifyTag(GetString(d, "cableTag"), plant, loc),
+                    CableType = GetString(d, "cableType"),
+                    CableLength = GetString(d, "cableLength"),
+                    CablePartNumber = GetString(d, "cablePartNumber"),
+                    CableCores = GetStringArray(d, "cableCores"),
+                    TempSensorTag = QualifyTag(GetString(d, "tempSensorTag"), plant, fieldLoc),
+                    TempSensorPart = GetString(d, "tempSensorPart"),
+                    TempSensorDescription = GetString(d, "tempSensorDescription"),
+                    TempSensorKind = GetString(d, "tempSensorKind"),
+                    TempSensorPins = GetStringArray(d, "tempSensorPins"),
+                    TempTerminals = GetStringArray(d, "tempTerminals"),
+                    TempSignalNets = GetStringArray(d, "tempSignalNets"),
+                    TempCableTag = QualifyTag(GetString(d, "tempCableTag"), plant, loc),
+                    TempCableType = GetString(d, "tempCableType"),
+                    TempCableLength = GetString(d, "tempCableLength"),
+                    TempCablePart = GetString(d, "tempCablePart"),
+                    TempCableCores = GetStringArray(d, "tempCableCores"),
+                    TempShieldTerminal = GetString(d, "tempShieldTerminal"),
+                    StripTag = QualifyTag(GetString(d, "stripTag"), plant, loc),
+                    PinEvidence = GetString(d, "pinEvidence")
+                };
+            }
+
+            private static SafetySystemConfig ParseSafetyConfig(
+                IDictionary<string, object> d,
+                ProjectDefaults defaults)
+            {
+                string plant = GetString(d, "plant") ?? defaults.Plant;
+                string loc = (GetString(d, "location") ?? defaults.Location).Trim().TrimStart('+');
+                string fieldLoc = (GetString(d, "fieldLocation") ?? defaults.FieldLocation).Trim().TrimStart('+');
+
+                var cfg = new SafetySystemConfig
+                {
+                    Plant = plant,
+                    Location = loc,
+                    FieldLocation = fieldLoc,
+                    Frame = GetString(d, "frame") ?? defaults.Frame,
+                    StartPageNumber = GetInt(d, "startPageNumber", 600),
+                    PageTitlePrefix = GetString(d, "pageTitlePrefix") ?? "安全回路与安全矩阵",
+                    ControllerKind = ParseEnum(GetString(d, "controllerKind"), SafetyControllerKind.SafetyRelay),
+                    ControllerTag = QualifyTag(GetString(d, "controllerTag"), plant, loc),
+                    ControllerPartNumber = GetString(d, "controllerPartNumber"),
+                    ControllerDescription = GetString(d, "controllerDescription"),
+                    SupplyNet = GetString(d, "supplyNet"),
+                    ZeroNet = GetString(d, "zeroNet"),
+                    SupplyPins = GetStringArray(d, "supplyPins") ?? new[] { "A1", "A2" },
+                    StripTagPrefix = QualifyTag(GetString(d, "stripTagPrefix"), plant, loc),
+                    FeedTerminalPart = GetString(d, "feedTerminalPart"),
+                    EarthTerminalPart = GetString(d, "earthTerminalPart"),
+                    ResetButtonTag = QualifyTag(GetString(d, "resetButtonTag"), plant, fieldLoc),
+                    ResetButtonPart = GetString(d, "resetButtonPart"),
+                    ResetButtonPins = GetStringArray(d, "resetButtonPins") ?? new[] { "13", "14" },
+                    ResetLoopPins = GetStringArray(d, "resetLoopPins") ?? new[] { "S33", "S34" },
+                    AuxMonitorPins = GetStringArray(d, "auxMonitorPins"),
+                    AuxMonitorNet = GetString(d, "auxMonitorNet"),
+                    BottomLeft = GetPoint(d, "bottomLeft", new PointD(40.0, 44.0)),
+                    TopRight = GetPoint(d, "topRight", new PointD(400.0, 276.0)),
+                    GridMm = GetPositiveDouble(d, "gridMm", defaults.GridMm),
+                    MaxInputStationsPerPage = GetInt(d, "maxInputStationsPerPage", 4),
+                    MaxOutputZonesPerPage = GetInt(d, "maxOutputZonesPerPage", 2),
+                    CoreMap = defaults.CoreMap,
+                    PinEvidence = GetString(d, "pinEvidence"),
+                    SafetyCategoryNote = GetString(d, "safetyCategoryNote") ?? "PL d / Cat. 3"
+                };
+
+                IList estops = GetList(d, "emergencyStops");
+                if (estops != null)
+                {
+                    var list = new List<SafetyEmergencyStopSpec>();
+                    for (int i = 0; i < estops.Count; i++)
+                    {
+                        var e = estops[i] as IDictionary<string, object>;
+                        if (e == null) continue;
+                        string eLoc = (GetString(e, "location") ?? fieldLoc).Trim().TrimStart('+');
+                        list.Add(new SafetyEmergencyStopSpec
+                        {
+                            DeviceTag = QualifyTag(GetString(e, "deviceTag"), plant, eLoc),
+                            Description = GetString(e, "description"),
+                            PartNumber = GetString(e, "partNumber"),
+                            Location = eLoc,
+                            Channel1Pins = GetStringArray(e, "channel1Pins") ?? new[] { "11", "12" },
+                            Channel2Pins = GetStringArray(e, "channel2Pins") ?? new[] { "21", "22" },
+                            TerminalsCh1 = GetStringArray(e, "terminalsCh1"),
+                            TerminalsCh2 = GetStringArray(e, "terminalsCh2"),
+                            AuxMonitorPins = GetStringArray(e, "auxMonitorPins"),
+                            AuxMonitorDiNet = GetString(e, "auxMonitorDiNet"),
+                            AuxMonitorPositiveNet = GetString(e, "auxMonitorPositiveNet"),
+                            CableTag = QualifyTag(GetString(e, "cableTag"), plant, loc),
+                            CableType = GetString(e, "cableType"),
+                            CablePartNumber = GetString(e, "cablePartNumber")
+                        });
+                    }
+                    cfg.EmergencyStops = list.ToArray();
+                }
+
+                IList doors = GetList(d, "safetyDoors");
+                if (doors != null)
+                {
+                    var list = new List<SafetyDoorSpec>();
+                    for (int i = 0; i < doors.Count; i++)
+                    {
+                        var dr = doors[i] as IDictionary<string, object>;
+                        if (dr == null) continue;
+                        string dLoc = (GetString(dr, "location") ?? fieldLoc).Trim().TrimStart('+');
+                        list.Add(new SafetyDoorSpec
+                        {
+                            DeviceTag = QualifyTag(GetString(dr, "deviceTag"), plant, dLoc),
+                            Description = GetString(dr, "description"),
+                            PartNumber = GetString(dr, "partNumber"),
+                            Location = dLoc,
+                            Channel1Pins = GetStringArray(dr, "channel1Pins") ?? new[] { "11", "12" },
+                            Channel2Pins = GetStringArray(dr, "channel2Pins") ?? new[] { "21", "22" },
+                            TerminalsCh1 = GetStringArray(dr, "terminalsCh1"),
+                            TerminalsCh2 = GetStringArray(dr, "terminalsCh2"),
+                            HasGuardLock = GetBool(dr, "hasGuardLock", false),
+                            LockCoilPins = GetStringArray(dr, "lockCoilPins") ?? new[] { "A1", "A2" },
+                            LockUnlockDoNet = GetString(dr, "lockUnlockDoNet"),
+                            LockCommonNet = GetString(dr, "lockCommonNet"),
+                            LockFeedbackPins = GetStringArray(dr, "lockFeedbackPins"),
+                            LockFeedbackDiNet = GetString(dr, "lockFeedbackDiNet"),
+                            CableTag = QualifyTag(GetString(dr, "cableTag"), plant, loc),
+                            CableType = GetString(dr, "cableType"),
+                            CablePartNumber = GetString(dr, "cablePartNumber")
+                        });
+                    }
+                    cfg.SafetyDoors = list.ToArray();
+                }
+
+                IList curtains = GetList(d, "lightCurtains");
+                if (curtains != null)
+                {
+                    var list = new List<SafetyLightCurtainSpec>();
+                    for (int i = 0; i < curtains.Count; i++)
+                    {
+                        var lc = curtains[i] as IDictionary<string, object>;
+                        if (lc == null) continue;
+                        string lcLoc = (GetString(lc, "location") ?? fieldLoc).Trim().TrimStart('+');
+                        list.Add(new SafetyLightCurtainSpec
+                        {
+                            EmitterTag = QualifyTag(GetString(lc, "emitterTag"), plant, lcLoc),
+                            ReceiverTag = QualifyTag(GetString(lc, "receiverTag"), plant, lcLoc),
+                            Description = GetString(lc, "description"),
+                            EmitterPartNumber = GetString(lc, "emitterPartNumber"),
+                            ReceiverPartNumber = GetString(lc, "receiverPartNumber"),
+                            Location = lcLoc,
+                            SupplyNet = GetString(lc, "supplyNet"),
+                            ZeroNet = GetString(lc, "zeroNet"),
+                            EarthNet = GetString(lc, "earthNet"),
+                            EmitterSupplyPins = GetStringArray(lc, "emitterSupplyPins") ?? new[] { "1", "3" },
+                            ReceiverSupplyPins = GetStringArray(lc, "receiverSupplyPins") ?? new[] { "1", "3" },
+                            Ossd1Pin = GetString(lc, "ossd1Pin") ?? "OSSD1",
+                            Ossd2Pin = GetString(lc, "ossd2Pin") ?? "OSSD2",
+                            Ossd1Net = GetString(lc, "ossd1Net"),
+                            Ossd2Net = GetString(lc, "ossd2Net"),
+                            PinEvidence = GetString(lc, "pinEvidence"),
+                            CableTag = QualifyTag(GetString(lc, "cableTag"), plant, loc),
+                            CableType = GetString(lc, "cableType"),
+                            CablePartNumber = GetString(lc, "cablePartNumber")
+                        });
+                    }
+                    cfg.LightCurtains = list.ToArray();
+                }
+
+                IList edms = GetList(d, "edmContacts");
+                if (edms != null)
+                {
+                    var list = new List<SafetyEdmContactSpec>();
+                    for (int i = 0; i < edms.Count; i++)
+                    {
+                        var edm = edms[i] as IDictionary<string, object>;
+                        if (edm == null) continue;
+                        list.Add(new SafetyEdmContactSpec
+                        {
+                            ContactorTag = QualifyTag(GetString(edm, "contactorTag"), plant, loc),
+                            Description = GetString(edm, "description"),
+                            Pins = GetStringArray(edm, "pins") ?? new[] { "21", "22" }
+                        });
+                    }
+                    cfg.EdmContacts = list.ToArray();
+                }
+
+                IList zones = GetList(d, "outputZones");
+                if (zones != null)
+                {
+                    var list = new List<SafetyOutputZoneSpec>();
+                    for (int i = 0; i < zones.Count; i++)
+                    {
+                        var z = zones[i] as IDictionary<string, object>;
+                        if (z == null) continue;
+                        list.Add(new SafetyOutputZoneSpec
+                        {
+                            ZoneName = GetString(z, "zoneName"),
+                            Channel1OutputPins = GetStringArray(z, "channel1OutputPins") ?? new[] { "13", "14" },
+                            Channel2OutputPins = GetStringArray(z, "channel2OutputPins") ?? new[] { "23", "24" },
+                            OutputFeed1Net = GetString(z, "outputFeed1Net"),
+                            OutputFeed2Net = GetString(z, "outputFeed2Net"),
+                            Sto1Net = GetString(z, "sto1Net"),
+                            Sto2Net = GetString(z, "sto2Net"),
+                            TargetCount = GetInt(z, "targetCount", 1),
+                            TargetDescriptions = GetStringArray(z, "targetDescriptions"),
+                            Contactor1Tag = QualifyTag(GetString(z, "contactor1Tag"), plant, loc),
+                            Contactor1Part = GetString(z, "contactor1Part"),
+                            Contactor2Tag = QualifyTag(GetString(z, "contactor2Tag"), plant, loc),
+                            Contactor2Part = GetString(z, "contactor2Part"),
+                            CoilReturnNet = GetString(z, "coilReturnNet")
+                        });
+                    }
+                    cfg.OutputZones = list.ToArray();
+                }
+
+                IList plcCh = GetList(d, "plcChannels");
+                if (plcCh != null)
+                {
+                    var list = new List<SafetyPlcChannelSpec>();
+                    for (int i = 0; i < plcCh.Count; i++)
+                    {
+                        var ch = plcCh[i] as IDictionary<string, object>;
+                        if (ch == null) continue;
+                        list.Add(new SafetyPlcChannelSpec
+                        {
+                            ChannelName = GetString(ch, "channelName"),
+                            Plug = GetString(ch, "plug"),
+                            PinCh1 = GetString(ch, "pinCh1"),
+                            PinCh2 = GetString(ch, "pinCh2"),
+                            AddressCh1 = GetString(ch, "addressCh1"),
+                            AddressCh2 = GetString(ch, "addressCh2"),
+                            TestPulsePin1 = GetString(ch, "testPulsePin1"),
+                            TestPulsePin2 = GetString(ch, "testPulsePin2"),
+                            IsOutput = GetBool(ch, "isOutput", false),
+                            NetCh1 = GetString(ch, "netCh1"),
+                            NetCh2 = GetString(ch, "netCh2"),
+                            Description = GetString(ch, "description")
+                        });
+                    }
+                    cfg.PlcChannels = list.ToArray();
+                }
+
+                return cfg;
+            }
+
+            private static OperatorDoorConfig ParseOperatorDoorConfig(
+                IDictionary<string, object> d,
+                ProjectDefaults defaults)
+            {
+                string plant = GetString(d, "plant") ?? defaults.Plant;
+                string cabLoc = (GetString(d, "cabinetLocation") ?? GetString(d, "location") ?? defaults.Location).Trim().TrimStart('+');
+                string doorLoc = (GetString(d, "doorLocation") ?? cabLoc).Trim().TrimStart('+');
+
+                var cfg = new OperatorDoorConfig
+                {
+                    Plant = plant,
+                    CabinetLocation = cabLoc,
+                    DoorLocation = doorLoc,
+                    Frame = GetString(d, "frame") ?? defaults.Frame,
+                    LegendForm = GetString(d, "legendForm") ?? "STANDARD_PANEL_4COL",
+                    SchematicStartPage = GetInt(d, "schematicStartPage", 700),
+                    SchematicTitlePrefix = GetString(d, "schematicTitlePrefix") ?? "柜门操作与显示回路",
+                    DoorLayoutPage = GetInt(d, "doorLayoutPage", 805),
+                    DoorLayoutTitle = GetString(d, "doorLayoutTitle") ?? "柜门正面布置与开孔图",
+                    DoorWidthMm = GetPositiveDouble(d, "doorWidthMm", 700.0),
+                    DoorHeightMm = GetPositiveDouble(d, "doorHeightMm", 700.0),
+                    DoorMarginMm = GetPositiveDouble(d, "doorMarginMm", 40.0),
+                    HorizontalPitchMm = GetPositiveDouble(d, "horizontalPitchMm", 45.0),
+                    VerticalPitchMm = GetPositiveDouble(d, "verticalPitchMm", 55.0),
+                    DxfOverlayPath = ResolveRelativePath(GetString(d, "dxfOverlayPath"), defaults.BaseDirectory),
+                    DxfOverlayOffset = GetPoint(d, "dxfOverlayOffset", new PointD(0.0, 0.0)),
+                    DxfOverlayScale = GetPositiveDouble(d, "dxfOverlayScale", 1.0),
+                    StripTag = QualifyTag(GetString(d, "stripTag"), plant, cabLoc),
+                    FeedTerminalPart = GetString(d, "feedTerminalPart"),
+                    EarthTerminalPart = GetString(d, "earthTerminalPart"),
+                    DoorCableTag = QualifyTag(GetString(d, "doorCableTag"), plant, cabLoc),
+                    DoorCableType = GetString(d, "doorCableType"),
+                    DoorCableLength = GetString(d, "doorCableLength"),
+                    DoorCablePartNumber = GetString(d, "doorCablePartNumber"),
+                    CoreMap = defaults.CoreMap,
+                    MacroDirectory = ResolveRelativePath(GetString(d, "macroDirectory"), defaults.BaseDirectory) ?? defaults.MacroDirectory,
+                    SchematicBottomLeft = GetPoint(d, "schematicBottomLeft", new PointD(32.0, 44.0)),
+                    SchematicTopRight = GetPoint(d, "schematicTopRight", new PointD(400.0, 276.0)),
+                    GridMm = GetPositiveDouble(d, "gridMm", defaults.GridMm),
+                    MaxSchematicColumnsPerPage = GetInt(d, "maxSchematicColumnsPerPage", 6),
+                    GenerateSchematic = GetBool(d, "generateSchematic", true),
+                    GenerateDoorLayout = GetBool(d, "generateDoorLayout", true)
+                };
+
+                IList devices = GetList(d, "devices");
+                var list = new List<OperatorDoorDeviceSpec>();
+                if (devices != null)
+                {
+                    for (int i = 0; i < devices.Count; i++)
+                    {
+                        var dev = devices[i] as IDictionary<string, object>;
+                        if (dev == null) continue;
+                        var spec = new OperatorDoorDeviceSpec
+                        {
+                            DeviceTag = QualifyTag(GetString(dev, "deviceTag"), plant, doorLoc),
+                            Kind = ParseEnum(GetString(dev, "kind"), OperatorDeviceKind.PushButtonNO),
+                            Description = GetString(dev, "description"),
+                            PartNumber = GetString(dev, "partNumber"),
+                            ArticleVariant = GetString(dev, "articleVariant") ?? "1",
+                            FaceWidthMm = GetDouble(dev, "faceWidthMm", 0.0),
+                            FaceHeightMm = GetDouble(dev, "faceHeightMm", 0.0),
+                            CutoutWidthMm = GetDouble(dev, "cutoutWidthMm", 0.0),
+                            CutoutHeightMm = GetDouble(dev, "cutoutHeightMm", 0.0),
+                            RowGroup = GetInt(dev, "rowGroup", -1),
+                            PositiveNet = GetString(dev, "positiveNet"),
+                            ZeroNet = GetString(dev, "zeroNet"),
+                            EarthNet = GetString(dev, "earthNet"),
+                            DiNet = GetString(dev, "diNet"),
+                            SecondDiNet = GetString(dev, "secondDiNet"),
+                            ContactPins = GetStringArray(dev, "contactPins"),
+                            SecondContactPins = GetStringArray(dev, "secondContactPins"),
+                            LampDoNet = GetString(dev, "lampDoNet"),
+                            LampPins = GetStringArray(dev, "lampPins") ?? new[] { "X1", "X2" },
+                            LampColor = GetString(dev, "lampColor"),
+                            TierNets = GetStringArray(dev, "tierNets"),
+                            TierLabels = GetStringArray(dev, "tierLabels"),
+                            TierPins = GetStringArray(dev, "tierPins"),
+                            CommonPin = GetString(dev, "commonPin"),
+                            SupplyPins = GetStringArray(dev, "supplyPins"),
+                            EarthPin = GetString(dev, "earthPin") ?? "PE",
+                            SupplyBreakerTag = QualifyTag(GetString(dev, "supplyBreakerTag"), plant, cabLoc),
+                            SupplyBreakerPart = GetString(dev, "supplyBreakerPart"),
+                            IpAddress = GetString(dev, "ipAddress"),
+                            Terminals = GetStringArray(dev, "terminals"),
+                            PinEvidence = GetString(dev, "pinEvidence")
+                        };
+                        string shapeText = GetString(dev, "cutoutShape");
+                        DoorCutoutShape shape;
+                        if (shapeText != null && TryParseEnum<DoorCutoutShape>(shapeText, out shape))
+                            spec.CutoutShape = shape;
+                        list.Add(spec);
+                    }
+                }
+                cfg.Devices = list.ToArray();
+                return cfg;
+            }
+
+            private static CabinetPanelOptions ParseCabinetPanelOptions(
+                IDictionary<string, object> d,
+                ProjectDefaults defaults)
+            {
+                var opts = new CabinetPanelOptions
+                {
+                    Frame = GetString(d, "frame") ?? defaults.Frame,
+                    MacroDirectory = ResolveRelativePath(GetString(d, "macroDirectory"), defaults.BaseDirectory) ?? defaults.MacroDirectory
+                };
+                if (d == null) return opts;
+
+                string legendForm = GetString(d, "legendForm");
+                if (!String.IsNullOrWhiteSpace(legendForm)) opts.LegendForm = legendForm;
+                opts.PlateWidthMm = GetPositiveDouble(d, "plateWidthMm", opts.PlateWidthMm);
+                opts.PlateHeightMm = GetPositiveDouble(d, "plateHeightMm", opts.PlateHeightMm);
+                opts.ShellWidthMm = GetPositiveDouble(d, "shellWidthMm", opts.ShellWidthMm);
+                opts.ShellHeightMm = GetPositiveDouble(d, "shellHeightMm", opts.ShellHeightMm);
+                opts.StartPageNumber = GetInt(d, "startPageNumber", opts.StartPageNumber);
+                opts.DuctHeightMm = GetPositiveDouble(d, "ductHeightMm", opts.DuctHeightMm);
+                opts.MinDuctClearanceMm = GetPositiveDouble(d, "minDuctClearanceMm", opts.MinDuctClearanceMm);
+                opts.DeviceGapMm = GetPositiveDouble(d, "deviceGapMm", opts.DeviceGapMm);
+                opts.TerminalStripGapMm = GetPositiveDouble(d, "terminalStripGapMm", opts.TerminalStripGapMm);
+                opts.SideMarginMm = GetPositiveDouble(d, "sideMarginMm", opts.SideMarginMm);
+                opts.TopBottomMarginMm = GetPositiveDouble(d, "topBottomMarginMm", opts.TopBottomMarginMm);
+                opts.MaxLegendRowsPerPage = GetInt(d, "maxLegendRowsPerPage", opts.MaxLegendRowsPerPage);
+                opts.GroupTerminalStrips = GetBool(d, "groupTerminalStrips", opts.GroupTerminalStrips);
+                opts.IncludeIoReserve = GetBool(d, "includeIoReserve", opts.IncludeIoReserve);
+                opts.IoReserveWidthMm = GetDouble(d, "ioReserveWidthMm", opts.IoReserveWidthMm);
+                string[] zones = GetStringArray(d, "zoneLabels");
+                if (zones != null && zones.Length > 0) opts.ZoneLabels = zones;
+                string prefix = GetString(d, "cabinetPrefix");
+                if (!String.IsNullOrWhiteSpace(prefix)) opts.CabinetPrefix = prefix;
+
+                IDictionary<string, object> descObj = GetDict(d, "descriptions");
+                if (descObj != null)
+                {
+                    var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                    foreach (var pair in descObj)
+                    {
+                        string val = pair.Value as string;
+                        if (!String.IsNullOrWhiteSpace(pair.Key) && val != null)
+                            map[pair.Key] = val;
+                    }
+                    opts.Descriptions = map;
+                }
+                return opts;
+            }
+
+            private static FinishProjectOptions ParseFinishOptions(
+                IDictionary<string, object> d,
+                ProjectBlueprintBuildOptions buildOpts,
+                EplanApiToolkit.CableCoreMap coreMap)
+            {
+                var opts = new FinishProjectOptions
+                {
+                    AutoBalanceInterruptions = GetBool(d, "autoBalanceInterruptions", true),
+                    ThrowOnUnpairedInterruptions = GetBool(d, "throwOnUnpairedInterruptions", buildOpts.ThrowOnUnpairedInterruptions),
+                    GenerateConnections = GetBool(d, "generateConnections", true),
+                    GenerateAllConnections = GetBool(d, "generateAllConnections", true),
+                    ApplyPendingCableCrossings = GetBool(d, "applyPendingCableCrossings", true),
+                    ApplyLocationPrefix = GetBool(d, "applyLocationPrefix", true),
+                    NormalizeWireLabelsAndColors = GetBool(d, "normalizeWireLabelsAndColors", true),
+                    CableCores = coreMap
+                };
+                return opts;
+            }
+
+            private static StandardReportsConfig ParseStandardReportsConfig(
+                IDictionary<string, object> d,
+                ProjectDefaults defaults)
+            {
+                var cfg = new StandardReportsConfig
+                {
+                    Plant = GetString(d, "plant") ?? defaults.Plant,
+                    Location = (GetString(d, "location") ?? defaults.Location).Trim().TrimStart('+')
+                };
+                if (d == null) return cfg;
+
+                string mode = GetString(d, "deliveryMode");
+                if (!String.IsNullOrWhiteSpace(mode)) cfg.DeliveryMode = mode;
+                cfg.IncludeTitlePage = GetBool(d, "includeTitlePage", cfg.IncludeTitlePage);
+                cfg.IncludeTableOfContents = GetBool(d, "includeTableOfContents", cfg.IncludeTableOfContents);
+                cfg.IncludePartsSumList = GetBool(d, "includePartsSumList", cfg.IncludePartsSumList);
+                cfg.IncludeConnectionList = GetBool(d, "includeConnectionList", cfg.IncludeConnectionList);
+                cfg.IncludeStructIdentifierOverview = GetBool(d, "includeStructIdentifierOverview", cfg.IncludeStructIdentifierOverview);
+                cfg.AutoDiscoverInstalledForms = GetBool(d, "autoDiscoverInstalledForms", cfg.AutoDiscoverInstalledForms);
+                cfg.ReportBandStart = GetInt(d, "reportBandStart", cfg.ReportBandStart);
+                cfg.StepPerReportType = GetInt(d, "stepPerReportType", cfg.StepPerReportType);
+                cfg.RefreshTableOfContentsLast = GetBool(d, "refreshTableOfContentsLast", cfg.RefreshTableOfContentsLast);
+                cfg.FailOnMissingRequired = GetBool(d, "failOnMissingRequired", cfg.FailOnMissingRequired);
+
+                string[] extraDirs = GetStringArray(d, "additionalFormDirectories");
+                if (extraDirs != null)
+                {
+                    cfg.AdditionalFormDirectories = extraDirs
+                        .Select(dir => ResolveRelativePath(dir, defaults.BaseDirectory))
+                        .Where(dir => !String.IsNullOrWhiteSpace(dir))
+                        .ToArray();
+                }
+
+                IDictionary<string, object> overrides = GetDict(d, "formOverrides");
+                if (overrides != null)
+                {
+                    foreach (var pair in overrides)
+                    {
+                        DocumentType docType;
+                        string formFile = pair.Value as string;
+                        if (TryParseEnum<DocumentType>(pair.Key, out docType) && !String.IsNullOrWhiteSpace(formFile))
+                            cfg.FormOverrides[docType] = formFile.Trim();
+                    }
+                }
+
+                IList specs = GetList(d, "formSpecs");
+                if (specs != null && specs.Count > 0)
+                {
+                    var specList = new List<ReportFormSpec>();
+                    for (int i = 0; i < specs.Count; i++)
+                    {
+                        var sp = specs[i] as IDictionary<string, object>;
+                        if (sp == null) continue;
+                        DocumentType docType;
+                        if (!TryParseEnum<DocumentType>(GetString(sp, "reportType"), out docType)) continue;
+                        specList.Add(new ReportFormSpec(
+                            docType,
+                            GetString(sp, "formFileName"),
+                            GetInt(sp, "startPageCounter", cfg.ReportBandStart + i * cfg.StepPerReportType)));
+                    }
+                    cfg.FormSpecs = specList;
+                }
+
+                return cfg;
+            }
+
+            // -----------------------------------------------------------------
+            // Utility Helpers (JSON, Paths, Tags, Page & Core Counting)
+            // -----------------------------------------------------------------
+
+            private static bool TryParseRootObject(string jsonText, out IDictionary<string, object> root, out string error)
+            {
+                root = null;
+                error = null;
+                var serializer = new JavaScriptSerializer
+                {
+                    MaxJsonLength = Int32.MaxValue,
+                    RecursionLimit = 192
+                };
+                object raw;
+                try
+                {
+                    raw = serializer.DeserializeObject(jsonText);
+                }
+                catch (ArgumentException ex)
+                {
+                    error = "Malformed blueprint JSON: " + ex.Message;
+                    return false;
+                }
+                catch (InvalidOperationException ex)
+                {
+                    error = "Malformed blueprint JSON: " + ex.Message;
+                    return false;
+                }
+                root = raw as IDictionary<string, object>;
+                if (root == null)
+                {
+                    error = "Blueprint JSON root must be an object.";
+                    return false;
+                }
+                return true;
+            }
+
+            private static bool HasKey(IDictionary<string, object> dict, string key)
+            {
+                object dummy;
+                return TryGetCaseInsensitive(dict, key, out dummy);
+            }
+
+            private static bool TryGetCaseInsensitive(IDictionary<string, object> dict, string key, out object value)
+            {
+                value = null;
+                if (dict == null || String.IsNullOrEmpty(key)) return false;
+                if (dict.TryGetValue(key, out value)) return true;
+                foreach (var pair in dict)
+                {
+                    if (String.Equals(pair.Key, key, StringComparison.OrdinalIgnoreCase))
+                    {
+                        value = pair.Value;
+                        return true;
+                    }
+                }
+                return false;
+            }
+
+            private static object GetRaw(IDictionary<string, object> dict, string key)
+            {
+                object value;
+                return TryGetCaseInsensitive(dict, key, out value) ? value : null;
+            }
+
+            private static IDictionary<string, object> GetDict(IDictionary<string, object> dict, string key)
+            {
+                return GetRaw(dict, key) as IDictionary<string, object>;
+            }
+
+            private static IList GetList(IDictionary<string, object> dict, string key)
+            {
+                return GetRaw(dict, key) as IList;
+            }
+
+            private static IList<IDictionary<string, object>> GetDictItems(IDictionary<string, object> root, string key)
+            {
+                var result = new List<IDictionary<string, object>>();
+                object raw = GetRaw(root, key);
+                if (raw == null) return result;
+                var list = raw as IList;
+                if (list != null)
+                {
+                    for (int i = 0; i < list.Count; i++)
+                    {
+                        var item = list[i] as IDictionary<string, object>;
+                        if (item != null && GetBool(item, "enabled", true))
+                            result.Add(item);
+                    }
+                    return result;
+                }
+                var single = raw as IDictionary<string, object>;
+                if (single != null && GetBool(single, "enabled", true))
+                    result.Add(single);
+                return result;
+            }
+
+            private static string GetString(IDictionary<string, object> dict, string key)
+            {
+                object raw = GetRaw(dict, key);
+                if (raw == null) return null;
+                string text = raw as string;
+                if (text == null && (raw is int || raw is long || raw is decimal || raw is double))
+                    text = Convert.ToString(raw, CultureInfo.InvariantCulture);
+                return String.IsNullOrWhiteSpace(text) ? null : text.Trim();
+            }
+
+            private static bool GetBool(IDictionary<string, object> dict, string key, bool fallback)
+            {
+                object raw = GetRaw(dict, key);
+                if (raw == null) return fallback;
+                if (raw is bool) return (bool)raw;
+                string text = raw as string;
+                if (text != null)
+                {
+                    bool parsed;
+                    if (Boolean.TryParse(text.Trim(), out parsed)) return parsed;
+                }
+                return fallback;
+            }
+
+            private static bool TryGetInt(IDictionary<string, object> dict, string key, out int value)
+            {
+                value = 0;
+                object raw = GetRaw(dict, key);
+                if (raw == null || raw is bool) return false;
+                if (raw is int) { value = (int)raw; return true; }
+                if (raw is long) { value = (int)(long)raw; return true; }
+                if (raw is decimal) { value = (int)(decimal)raw; return true; }
+                if (raw is double)
+                {
+                    double d = (double)raw;
+                    if (Double.IsNaN(d) || Double.IsInfinity(d) || Math.Abs(d - Math.Round(d)) > 1e-6) return false;
+                    value = (int)Math.Round(d);
+                    return true;
+                }
+                string text = raw as string;
+                return text != null && Int32.TryParse(text.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out value);
+            }
+
+            private static int GetInt(IDictionary<string, object> dict, string key, int fallback)
+            {
+                int value;
+                return TryGetInt(dict, key, out value) ? value : fallback;
+            }
+
+            private static bool TryGetDouble(IDictionary<string, object> dict, string key, out double value)
+            {
+                value = 0.0;
+                object raw = GetRaw(dict, key);
+                if (raw == null || raw is bool) return false;
+                if (raw is double) { value = (double)raw; return !Double.IsNaN(value) && !Double.IsInfinity(value); }
+                if (raw is int) { value = (int)raw; return true; }
+                if (raw is long) { value = (long)raw; return true; }
+                if (raw is decimal) { value = (double)(decimal)raw; return true; }
+                string text = raw as string;
+                return text != null &&
+                    Double.TryParse(text.Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out value) &&
+                    !Double.IsNaN(value) && !Double.IsInfinity(value);
+            }
+
+            private static double GetDouble(IDictionary<string, object> dict, string key, double fallback)
+            {
+                double value;
+                return TryGetDouble(dict, key, out value) ? value : fallback;
+            }
+
+            private static double GetPositiveDouble(IDictionary<string, object> dict, string key, double fallback)
+            {
+                double value;
+                return TryGetDouble(dict, key, out value) && value > 0.0 ? value : fallback;
+            }
+
+            private static string[] GetStringArray(IDictionary<string, object> dict, string key)
+            {
+                IList list = GetList(dict, key);
+                if (list == null) return null;
+                var result = new string[list.Count];
+                for (int i = 0; i < list.Count; i++)
+                {
+                    object item = list[i];
+                    result[i] = item == null ? "" : Convert.ToString(item, CultureInfo.InvariantCulture).Trim();
+                }
+                return result;
+            }
+
+            private static int[] GetIntArray(IDictionary<string, object> dict, string key)
+            {
+                IList list = GetList(dict, key);
+                if (list == null) return null;
+                var result = new int[list.Count];
+                for (int i = 0; i < list.Count; i++)
+                {
+                    result[i] = Convert.ToInt32(list[i], CultureInfo.InvariantCulture);
+                }
+                return result;
+            }
+
+            private static bool TryParsePointValue(object raw, out PointD point)
+            {
+                point = new PointD(0.0, 0.0);
+                if (raw == null) return false;
+                var list = raw as IList;
+                if (list != null && list.Count == 2)
+                {
+                    double x, y;
+                    if (TryConvertDouble(list[0], out x) && TryConvertDouble(list[1], out y))
+                    {
+                        point = new PointD(x, y);
+                        return true;
+                    }
+                    return false;
+                }
+                var obj = raw as IDictionary<string, object>;
+                if (obj != null)
+                {
+                    double x, y;
+                    if (TryGetDouble(obj, "x", out x) && TryGetDouble(obj, "y", out y))
+                    {
+                        point = new PointD(x, y);
+                        return true;
+                    }
+                }
+                return false;
+            }
+
+            private static bool TryConvertDouble(object raw, out double value)
+            {
+                value = 0.0;
+                if (raw == null || raw is bool) return false;
+                if (raw is double) { value = (double)raw; return !Double.IsNaN(value) && !Double.IsInfinity(value); }
+                if (raw is int) { value = (int)raw; return true; }
+                if (raw is long) { value = (long)raw; return true; }
+                if (raw is decimal) { value = (double)(decimal)raw; return true; }
+                string text = raw as string;
+                return text != null &&
+                    Double.TryParse(text.Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out value) &&
+                    !Double.IsNaN(value) && !Double.IsInfinity(value);
+            }
+
+            private static bool TryGetPoint(IDictionary<string, object> dict, string key, out PointD point)
+            {
+                return TryParsePointValue(GetRaw(dict, key), out point);
+            }
+
+            private static PointD GetPoint(IDictionary<string, object> dict, string key, PointD fallback)
+            {
+                PointD pt;
+                return TryGetPoint(dict, key, out pt) ? pt : fallback;
+            }
+
+            private static PointD[] GetPointArray(IDictionary<string, object> dict, string key)
+            {
+                IList list = GetList(dict, key);
+                if (list == null) return null;
+                var points = new List<PointD>();
+                for (int i = 0; i < list.Count; i++)
+                {
+                    PointD pt;
+                    if (TryParsePointValue(list[i], out pt))
+                        points.Add(pt);
+                }
+                return points.ToArray();
+            }
+
+            private static bool TryParseEnum<TEnum>(string text, out TEnum value) where TEnum : struct
+            {
+                value = default(TEnum);
+                if (String.IsNullOrWhiteSpace(text)) return false;
+                string normalized = text.Trim().Replace("-", "").Replace("_", "").Replace(" ", "");
+                string[] names = Enum.GetNames(typeof(TEnum));
+                for (int i = 0; i < names.Length; i++)
+                {
+                    if (String.Equals(names[i], text.Trim(), StringComparison.OrdinalIgnoreCase) ||
+                        String.Equals(names[i], normalized, StringComparison.OrdinalIgnoreCase))
+                    {
+                        value = (TEnum)Enum.Parse(typeof(TEnum), names[i], true);
+                        return true;
+                    }
+                }
+                return false;
+            }
+
+            private static TEnum ParseEnum<TEnum>(string text, TEnum fallback) where TEnum : struct
+            {
+                TEnum parsed;
+                return TryParseEnum<TEnum>(text, out parsed) ? parsed : fallback;
+            }
+
+            private static string QualifyTag(string tag, string plant, string defaultLocation)
+            {
+                if (String.IsNullOrWhiteSpace(tag)) return null;
+                string trimmed = tag.Trim();
+                if (trimmed.StartsWith("=", StringComparison.Ordinal))
+                    return trimmed;
+                if (trimmed.StartsWith("+", StringComparison.Ordinal))
+                    return "=" + plant + trimmed;
+                if (String.IsNullOrWhiteSpace(plant) || String.IsNullOrWhiteSpace(defaultLocation))
+                    return trimmed;
+                string cleanLoc = defaultLocation.Trim().TrimStart('+');
+                string body = trimmed.StartsWith("-", StringComparison.Ordinal) ? trimmed.Substring(1) : trimmed;
+                return "=" + plant + "+" + cleanLoc + "-" + body;
+            }
+
+            private static string ResolveRelativePath(string path, string baseDirectory)
+            {
+                if (String.IsNullOrWhiteSpace(path)) return null;
+                string trimmed = path.Trim();
+                if (trimmed.StartsWith("$(", StringComparison.Ordinal))
+                    return trimmed;
+                if (Path.IsPathRooted(trimmed))
+                    return Path.GetFullPath(trimmed);
+                if (!String.IsNullOrWhiteSpace(baseDirectory))
+                    return Path.GetFullPath(Path.Combine(baseDirectory, trimmed));
+                return Path.GetFullPath(trimmed);
+            }
+
+            private static string ResolveAssetPath(string path, ProjectDefaults defaults)
+            {
+                if (String.IsNullOrWhiteSpace(path)) return null;
+                string trimmed = path.Trim();
+                if (trimmed.StartsWith("$(", StringComparison.Ordinal) || Path.IsPathRooted(trimmed))
+                    return trimmed;
+                if (!String.IsNullOrWhiteSpace(defaults.MacroDirectory))
+                {
+                    string inMacro = Path.GetFullPath(Path.Combine(defaults.MacroDirectory, trimmed));
+                    if (File.Exists(inMacro)) return inMacro;
+                }
+                return ResolveRelativePath(trimmed, defaults.BaseDirectory);
+            }
+
+            private static Page[] SafeProjectPages(Project project)
+            {
+                if (project == null || project.Pages == null) return new Page[0];
+                return project.Pages.Where(p => p != null && p.IsValid).ToArray();
+            }
+
+            private static Page FindProjectPage(Project project, string pageRef)
+            {
+                if (project == null || String.IsNullOrWhiteSpace(pageRef)) return null;
+                string needle = pageRef.Trim();
+                Page[] pages = SafeProjectPages(project);
+                for (int i = 0; i < pages.Length; i++)
+                {
+                    if (String.Equals(pages[i].Name, needle, StringComparison.OrdinalIgnoreCase))
+                        return pages[i];
+                }
+                string suffix = needle.StartsWith("/", StringComparison.Ordinal) ? needle : "/" + needle;
+                for (int i = 0; i < pages.Length; i++)
+                {
+                    string name = pages[i].Name ?? "";
+                    if (name.EndsWith(suffix, StringComparison.OrdinalIgnoreCase))
+                        return pages[i];
+                }
+                return null;
+            }
+
+            private static void RecordPage(Page page, List<string> order, HashSet<string> seen)
+            {
+                if (page == null || !page.IsValid) return;
+                RecordPageName(page.Name, order, seen);
+            }
+
+            private static void RecordPages(IEnumerable<Page> pages, List<string> order, HashSet<string> seen)
+            {
+                if (pages == null) return;
+                foreach (Page page in pages)
+                    RecordPage(page, order, seen);
+            }
+
+            private static void RecordPageName(string name, List<string> order, HashSet<string> seen)
+            {
+                if (String.IsNullOrWhiteSpace(name)) return;
+                if (seen.Add(name))
+                    order.Add(name);
+            }
+
+            private static int CountCableCores(
+                Project project,
+                EplanApiToolkit.CableCoreMap coreMap,
+                HashSet<string> beforePages)
+            {
+                int mapCount = 0;
+                if (coreMap != null)
+                {
+                    FieldInfo entriesField = typeof(EplanApiToolkit.CableCoreMap).GetField(
+                        "entries",
+                        BindingFlags.Instance | BindingFlags.NonPublic);
+                    if (entriesField != null)
+                    {
+                        var collection = entriesField.GetValue(coreMap) as ICollection;
+                        if (collection != null)
+                            mapCount = collection.Count;
+                    }
+                }
+
+                int cdpCount = 0;
+                Page[] pages = SafeProjectPages(project);
+                for (int i = 0; i < pages.Length; i++)
+                {
+                    Page page = pages[i];
+                    if (beforePages.Contains(page.Name ?? "")) continue;
+                    if (page.Functions == null) continue;
+                    foreach (Function fn in page.Functions)
+                    {
+                        var cdp = fn as ConnectionDefinitionPoint;
+                        if (cdp == null || !cdp.IsValid) continue;
+                        if (!String.IsNullOrWhiteSpace(cdp.Name))
+                            cdpCount++;
+                    }
+                }
+                return Math.Max(mapCount, cdpCount);
+            }
+        }
+    }
+}

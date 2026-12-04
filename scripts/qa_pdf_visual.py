@@ -493,9 +493,10 @@ def jumps(pdf, page, page_xrefs, names):
 
 
 REPORT_TITLE = re.compile(
-    r"(?im)^\s*(?:Table of Contents|Title Page|Cover Sheet|System Overview|Device Overview|"
+    r"(?im)^\s*(?:(?:Table of Contents|Title Page|Cover Sheet|System Overview|Device Overview|"
     r"Parts (?:List|Summary)|Terminal (?:Diagram|Overview)|Cable Overview|PLC Overview|"
-    r"目录|总目录|封面|机械布置|走线总览|设备总览|端子排总览|端子连接图|电缆总览|部件汇总表)\s*$")
+    r"目录|总目录|封面|机械布置|走线总览|设备总览|端子排总览|端子连接图|电缆总览|部件汇总表)\s*$|"
+    r"[^\n]{0,30}(?:机械布置总图|走线总览|设备分布与[^\n]{0,16}总览)\s*$)")
 FULL_PAGE = re.compile(r"(?m)^\s*[=+][^\n]{1,100}?/\s*(\d{1,4})(?:\.\d+)?\s*$")
 PAGE_COUNTER = re.compile(r"(?im)^\s*(?:页号|Page (?:no\.?|number))\s*[:：]?\s*(\d{1,4})(?:\.\d+)?\s*$")
 
@@ -510,8 +511,8 @@ def classify_page(text):
             return "reference"
         if 800 <= counter <= 899:
             return "panel"
-    if re.search(r"(?im)^\s*(?:(?:Mounting Panel|Panel Layout|Cabinet Layout)\b[^\n]*|"
-                 r"[^\n]{0,30}(?:安装板|底板布局|箱柜布局|柜门布置)[^\n]{0,30})\s*$", text):
+    if re.search(r"(?im)^\s*(?:(?:Mounting Panel|Panel Layout|Cabinet Layout|Door Layout)\b[^\n]*|"
+                 r"[^\n]{0,30}(?:安装板|底板布局|箱柜布局|柜门(?:正面)?布置|门板布置)[^\n]{0,30})\s*$", text):
         return "panel"
     return "schematic"
 

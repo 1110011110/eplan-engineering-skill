@@ -1,0 +1,915 @@
+{
+  "schemaVersion": 1,
+  "project": {
+    "plant": "LINE01",
+    "location": "c01",
+    "fieldLocation": "f01",
+    "frame": "STANDARD_IEC_A4_LANDSCAPE",
+    "bottomLeft": [40, 56],
+    "topRight": [402, 268],
+    "gridMm": 4,
+    "articles": [
+      {
+        "partNumber": "PXC.3031212",
+        "variant": "1",
+        "orderNumber": "3031212",
+        "typeNumber": "ST 2,5",
+        "description": "Feed-through spring-cage terminal",
+        "widthMm": 5.2,
+        "heightMm": 48.5,
+        "depthMm": 36.5
+      },
+      {
+        "partNumber": "PXC.3031225",
+        "variant": "1",
+        "orderNumber": "3031225",
+        "typeNumber": "ST 2,5 BU",
+        "description": "Neutral spring-cage terminal",
+        "widthMm": 5.2,
+        "heightMm": 48.5,
+        "depthMm": 36.5
+      },
+      {
+        "partNumber": "PXC.3031238",
+        "variant": "1",
+        "orderNumber": "3031238",
+        "typeNumber": "ST 2,5-PE",
+        "description": "Protective earth terminal",
+        "widthMm": 5.2,
+        "heightMm": 48.5,
+        "depthMm": 36.5
+      },
+      {
+        "partNumber": "SE.A9F74316",
+        "variant": "1",
+        "orderNumber": "A9F74316",
+        "typeNumber": "iC60N 3P C16",
+        "description": "Main AC circuit breaker 3P C16",
+        "widthMm": 54.0,
+        "heightMm": 85.0,
+        "depthMm": 78.5
+      },
+      {
+        "partNumber": "SE.A9F74206",
+        "variant": "1",
+        "orderNumber": "A9F74206",
+        "typeNumber": "iC60N 2P C6",
+        "description": "Control PSU AC input breaker 2P C6",
+        "widthMm": 36.0,
+        "heightMm": 85.0,
+        "depthMm": 78.5
+      },
+      {
+        "partNumber": "SE.A9F74106",
+        "variant": "1",
+        "orderNumber": "A9F74106",
+        "typeNumber": "iC60N 1P C6",
+        "description": "24V DC branch protection breaker 1P C6",
+        "widthMm": 18.0,
+        "heightMm": 85.0,
+        "depthMm": 78.5
+      },
+      {
+        "partNumber": "MWP.NDR-120-24",
+        "variant": "1",
+        "orderNumber": "NDR-120-24",
+        "typeNumber": "NDR-120-24",
+        "description": "24V DC 5A DIN-rail power supply",
+        "widthMm": 40.0,
+        "heightMm": 125.2,
+        "depthMm": 113.5
+      },
+      {
+        "partNumber": "SE.GV2ME07",
+        "variant": "1",
+        "orderNumber": "GV2ME07",
+        "typeNumber": "GV2ME07",
+        "description": "Motor protection circuit breaker 1.6-2.5A",
+        "widthMm": 45.0,
+        "heightMm": 89.0,
+        "depthMm": 78.2
+      },
+      {
+        "partNumber": "SE.LC1D09BD",
+        "variant": "1",
+        "orderNumber": "LC1D09BD",
+        "typeNumber": "LC1D09BD",
+        "description": "3-pole motor contactor 24V DC coil",
+        "widthMm": 45.0,
+        "heightMm": 77.0,
+        "depthMm": 93.0
+      },
+      {
+        "partNumber": "SIE.1LE1043-0DB33-4AA4",
+        "variant": "1",
+        "orderNumber": "1LE1043-0DB33-4AA4",
+        "typeNumber": "1LE1043-0DB33-4AA4",
+        "description": "Three-phase induction motor 0.75 kW"
+      },
+      {
+        "partNumber": "SIE.6ES7288-1ST40-0AA1",
+        "variant": "1",
+        "orderNumber": "6ES7288-1ST40-0AA1",
+        "typeNumber": "CPU ST40 DC/DC/DC",
+        "description": "Station sequence PLC CPU",
+        "widthMm": 125.0,
+        "heightMm": 100.0,
+        "depthMm": 81.0
+      },
+      {
+        "partNumber": "SIE.6GK5008-0BA10-1AB2",
+        "variant": "1",
+        "orderNumber": "6GK5008-0BA10-1AB2",
+        "typeNumber": "SCALANCE XB008",
+        "description": "8-port unmanaged industrial Ethernet switch",
+        "widthMm": 45.0,
+        "heightMm": 100.0,
+        "depthMm": 87.0
+      },
+      {
+        "partNumber": "SE.RXG12BD",
+        "variant": "1",
+        "orderNumber": "RXG12BD",
+        "typeNumber": "RXG12BD",
+        "description": "24V DC interface relay",
+        "widthMm": 15.5,
+        "heightMm": 79.0,
+        "depthMm": 77.0
+      },
+      {
+        "partNumber": "PILZ.774300",
+        "variant": "1",
+        "orderNumber": "774300",
+        "typeNumber": "PNOZ X2.8P",
+        "description": "Dual-channel safety relay 24V DC",
+        "widthMm": 22.5,
+        "heightMm": 94.0,
+        "depthMm": 121.0
+      },
+      {
+        "partNumber": "SE.XB2BA31C",
+        "variant": "1",
+        "orderNumber": "XB2BA31C",
+        "typeNumber": "XB2BA31C",
+        "description": "Flush push button 1NO green"
+      },
+      {
+        "partNumber": "SE.XB2BA42C",
+        "variant": "1",
+        "orderNumber": "XB2BA42C",
+        "typeNumber": "XB2BA42C",
+        "description": "Flush push button 1NC red"
+      },
+      {
+        "partNumber": "SE.XB2BS542C",
+        "variant": "1",
+        "orderNumber": "XB2BS542C",
+        "typeNumber": "XB2BS542C",
+        "description": "Emergency stop mushroom head 2NC"
+      },
+      {
+        "partNumber": "SMC.SY5220-5DZ-01",
+        "variant": "1",
+        "orderNumber": "SY5220-5DZ-01",
+        "typeNumber": "SY5220-5DZ-01",
+        "description": "5/2 double-solenoid pneumatic valve 24V DC"
+      },
+      {
+        "partNumber": "SMC.D-M9P",
+        "variant": "1",
+        "orderNumber": "D-M9P",
+        "typeNumber": "D-M9P",
+        "description": "3-wire PNP magnetic cylinder switch"
+      },
+      {
+        "partNumber": "SIE.6AV2123-2GB03-0AX0",
+        "variant": "1",
+        "orderNumber": "6AV2123-2GB03-0AX0",
+        "typeNumber": "KTP700 Basic PN",
+        "description": "7-inch PROFINET HMI panel"
+      },
+      {
+        "partNumber": "WERMA.64410075",
+        "variant": "1",
+        "orderNumber": "64410075",
+        "typeNumber": "KombiSIGN 71 3-tier",
+        "description": "3-tier LED signal stack light 24V DC"
+      },
+      {
+        "partNumber": "SIE.6XV1870-4BH30",
+        "variant": "1",
+        "orderNumber": "6XV1870-4BH30",
+        "typeNumber": "IE TP Cord Cat 6A 3m",
+        "description": "PROFINET Cat 6A patch cord 3m"
+      },
+      {
+        "partNumber": "LAPP.1119807",
+        "variant": "1",
+        "orderNumber": "1119807",
+        "typeNumber": "OLFLEX CLASSIC 110 7G0.75",
+        "description": "7-core 0.75 mm2 control cable"
+      },
+      {
+        "partNumber": "LINE01.INTERFACE-3P-N-PE",
+        "variant": "1",
+        "orderNumber": "INTERFACE-3P-N-PE",
+        "typeNumber": "3P+N+PE Infeed",
+        "description": "Upstream three-phase 5-wire power interface"
+      },
+      {
+        "partNumber": "LINE01.CABLE-5G2.5-4M",
+        "variant": "1",
+        "orderNumber": "CABLE-5G2.5-4M",
+        "typeNumber": "5G2.5 / 4 m",
+        "description": "Main AC infeed cable 5G2.5"
+      },
+      {
+        "partNumber": "LINE01.CABLE-4G1.5-8M",
+        "variant": "1",
+        "orderNumber": "CABLE-4G1.5-8M",
+        "typeNumber": "4G1.5 / 8 m",
+        "description": "Motor power cable 4G1.5"
+      },
+      {
+        "partNumber": "SIE.6ES7155-6AA01-0BN0",
+        "variant": "1",
+        "orderNumber": "6ES7155-6AA01-0BN0",
+        "typeNumber": "IM 155-6 PN ST",
+        "description": "ET 200SP PROFINET interface module",
+        "widthMm": 50.0,
+        "heightMm": 117.0,
+        "depthMm": 74.0
+      },
+      {
+        "partNumber": "LAPP.1119804",
+        "variant": "1",
+        "orderNumber": "1119804",
+        "typeNumber": "OLFLEX 4G0.75",
+        "description": "4-core valve control cable"
+      },
+      {
+        "partNumber": "LAPP.1119806",
+        "variant": "1",
+        "orderNumber": "1119806",
+        "typeNumber": "OLFLEX 6x0.34",
+        "description": "6-core sensor feedback cable"
+      },
+      {
+        "partNumber": "LAPP.1119812",
+        "variant": "1",
+        "orderNumber": "1119812",
+        "typeNumber": "OLFLEX 12x0.75",
+        "description": "12-core cabinet door harness cable"
+      }
+    ]
+  },
+  "overview": {
+    "plant": "LINE01",
+    "location": "c01",
+    "bottomLeft": [24, 56],
+    "topRight": [396, 268],
+    "routingTitle": "LINE01 设备分布与动力弱电走线总览",
+    "includeLegend": true,
+    "blocks": [
+      {
+        "id": "c01",
+        "label": "+c01 主控制柜",
+        "category": "Cabinet",
+        "gridX": 32,
+        "gridY": 200,
+        "widthMm": 88,
+        "heightMm": 48,
+        "note": "400V AC / 24V DC / PLC / Safety"
+      },
+      {
+        "id": "f01_conv",
+        "label": "+f01 输送与压装工位",
+        "category": "Machine",
+        "gridX": 228,
+        "gridY": 164,
+        "widthMm": 104,
+        "heightMm": 52,
+        "note": "50M1 / 200YV1 / E-Stop"
+      },
+      {
+        "id": "f01_op",
+        "label": "+c01 柜门操作站",
+        "category": "FieldBox",
+        "gridX": 32,
+        "gridY": 96,
+        "widthMm": 88,
+        "heightMm": 40,
+        "note": "HMI 192.0.2.30 / Stack Light"
+      }
+    ],
+    "routes": [
+      {
+        "fromBlockId": "c01",
+        "toBlockId": "f01_conv",
+        "kind": "Power",
+        "label": "4G1.5 输送电机动力",
+        "cableTag": "=LINE01+c01-50W1"
+      },
+      {
+        "fromBlockId": "c01",
+        "toBlockId": "f01_conv",
+        "kind": "Control",
+        "label": "气缸电磁阀与到位传感",
+        "cableTag": "=LINE01+c01-200W1"
+      },
+      {
+        "fromBlockId": "c01",
+        "toBlockId": "f01_op",
+        "kind": "Control",
+        "label": "PROFINET Cat 6A",
+        "cableTag": "=LINE01+c01-105W3"
+      }
+    ]
+  },
+  "acInlets": [
+    {
+      "pageNumber": 10,
+      "location": "c01",
+      "title": "三相五线进线与总开关",
+      "system": "ThreePhaseFiveWire",
+      "upstreamTag": "=LINE01+f01-10X1",
+      "upstreamPart": "LINE01.INTERFACE-3P-N-PE",
+      "upstreamPins": ["L1", "L2", "L3", "N", "PE"],
+      "cableTag": "=LINE01+c01-10W1",
+      "cableType": "5G2.5",
+      "cableLength": "4",
+      "cablePart": "LINE01.CABLE-5G2.5-4M",
+      "cableCores": ["BN", "BK", "GY", "BU", "GNYE"],
+      "stripTag": "=LINE01+c01-10XT1",
+      "stripDescription": "总进线五线端子排",
+      "terminals": ["L1", "L2", "L3", "N", "PE"],
+      "feedTerminalPart": "PXC.3031212",
+      "neutralTerminalPart": "PXC.3031225",
+      "earthTerminalPart": "PXC.3031238",
+      "breakerTag": "=LINE01+c01-10QF1",
+      "breakerPart": "SE.A9F74316",
+      "breakerDescription": "总进线 3P / C16",
+      "outgoingNets": ["1L1", "1L2", "1L3", "N", "PE"],
+      "starSourceNets": ["1L1", "PE"],
+      "warningText": "进线侧带电\n\n检修前隔离上游电源并验电",
+      "pinEvidence": "SE.A9F74316: 1/2, 3/4, 5/6; ST 2,5 L1/L2/L3/N/PE"
+    }
+  ],
+  "dcPowerTree": {
+    "plant": "LINE01",
+    "startPageNumber": 20,
+    "supplies": [
+      {
+        "pageNumber": 20,
+        "location": "c01",
+        "title": "控制电源与直流分配",
+        "group": 1,
+        "feedTerminalPart": "PXC.3031212",
+        "stripDescription": "直流控制电源分配端子排",
+        "comb": {
+          "group": 1,
+          "acBreakerTag": "=LINE01+c01-20QF1",
+          "acBreakerPart": "SE.A9F74206",
+          "supplyTag": "=LINE01+c01-20PS1",
+          "supplyPart": "MWP.NDR-120-24",
+          "dcBreakerTag": "=LINE01+c01-20QF2",
+          "dcBreakerPart": "SE.A9F74106",
+          "stripTag": "=LINE01+c01-20XT1",
+          "acNetworks": ["1L1", "N"],
+          "acSupplyPins": ["L", "N"],
+          "earthNetwork": "PE",
+          "earthPin": "PE",
+          "returnPin": "-V",
+          "positivePin": "+V",
+          "pinEvidence": "MWP.NDR-120-24: L/N/PE, -V/+V",
+          "note": "左 0 V / 右 +24 V",
+          "branches": [
+            {
+              "number": 1,
+              "returnTerminal": "1",
+              "positiveTerminal": "7",
+              "destination": "PLC CPU 与 I/O",
+              "positiveTargets": 2,
+              "returnTargets": 2
+            },
+            {
+              "number": 2,
+              "returnTerminal": "2",
+              "positiveTerminal": "8",
+              "destination": "工业交换机",
+              "positiveTargets": 1,
+              "returnTargets": 1
+            },
+            {
+              "number": 3,
+              "returnTerminal": "3",
+              "positiveTerminal": "9",
+              "destination": "接触器与执行阀",
+              "positiveTargets": 2,
+              "returnTargets": 2
+            },
+            {
+              "number": 4,
+              "returnTerminal": "4",
+              "positiveTerminal": "10",
+              "destination": "安全继电器回路",
+              "positiveTargets": 2,
+              "returnTargets": 1
+            },
+            {
+              "number": 5,
+              "returnTerminal": "5",
+              "positiveTerminal": "11",
+              "destination": "柜门操作与显示",
+              "positiveTargets": 2,
+              "returnTargets": 2
+            },
+            {
+              "number": 6,
+              "returnTerminal": "6",
+              "positiveTerminal": "12",
+              "destination": "备用",
+              "spare": true
+            }
+          ]
+        }
+      }
+    ]
+  },
+  "drives": {
+    "plant": "LINE01",
+    "location": "c01",
+    "startPageCounter": 50,
+    "feedTerminalPart": "PXC.3031212",
+    "earthTerminalPart": "PXC.3031238",
+    "stripDescription": "输送电机出线端子排",
+    "entries": [
+      {
+        "kind": "DirectOnLine",
+        "label": "输送电机",
+        "directOnLine": {
+          "breakerTag": "=LINE01+c01-50QF1",
+          "breakerPart": "SE.GV2ME07",
+          "contactorTag": "=LINE01+c01-50KM1",
+          "contactorPart": "SE.LC1D09BD",
+          "stripTag": "=LINE01+c01-50XT1",
+          "cableTag": "=LINE01+c01-50W1",
+          "cablePart": "LINE01.CABLE-4G1.5-8M",
+          "cableType": "4G1.5",
+          "cableLength": "8",
+          "motorTag": "=LINE01+f01-50M1",
+          "motorPart": "SIE.1LE1043-0DB33-4AA4",
+          "motorDescription": "输送电机 / 0.75 kW / 400 V",
+          "protectionDescription": "GV2ME07 / 1.6-2.5 A",
+          "incoming": ["1L1", "1L2", "1L3", "PE"],
+          "breakerPins": ["1/L1", "2/T1", "3/L2", "4/T2", "5/L3", "6/T3"],
+          "mainContactPins": ["1/L1", "2/T1", "3/L2", "4/T2", "5/L3", "6/T3"],
+          "terminals": ["1", "2", "3", "PE"],
+          "cores": ["1", "2", "3", "GNYE"],
+          "coilCommand": "MOTOR_RUN",
+          "coilReturn": "0V0103",
+          "pinEvidence": "SE.GV2ME07 / SE.LC1D09BD / M3_1"
+        }
+      }
+    ]
+  },
+  "network": {
+    "pageNumber": 105,
+    "location": "c01",
+    "title": "控制网络与现场站接口",
+    "switchTag": "=LINE01+c01-105SW1",
+    "switchDescription": "工业以太网交换机",
+    "switchModelCaption": "SCALANCE XB008",
+    "switchPartNumber": "SIE.6GK5008-0BA10-1AB2",
+    "powerFeeds": [
+      { "pinName": "1", "roleLabel": "PE", "netName": "PE" },
+      { "pinName": "2", "roleLabel": "M", "netName": "0V0102" },
+      { "pinName": "3", "roleLabel": "L+", "netName": "24V0102" }
+    ],
+    "links": [
+      {
+        "switchPort": "P1",
+        "peerTag": "=LINE01+c01-150PLC1",
+        "peerDescription": "工位顺控 CPU",
+        "peerPort": "PROFINET",
+        "ipAddress": "192.0.2.10",
+        "cableTag": "=LINE01+c01-105W1",
+        "cablePartNumber": "SIE.6XV1870-4BH30",
+        "overviewPage": "/150",
+        "isPeerMainFunction": false
+      },
+      {
+        "switchPort": "P5",
+        "peerTag": "=LINE01+f01-105IO1",
+        "peerDescription": "现场远程 I/O 站",
+        "peerPartNumber": "SIE.6ES7155-6AA01-0BN0",
+        "peerPort": "X1 P1 R",
+        "ipAddress": "192.0.2.20",
+        "peerNote": "+f01 现场站接口",
+        "cableTag": "=LINE01+c01-105W2",
+        "cablePartNumber": "SIE.6XV1870-4BH30",
+        "isPeerMainFunction": true
+      },
+      {
+        "switchPort": "P6",
+        "peerTag": "=LINE01+c01-700HMI1",
+        "peerDescription": "7寸操作触摸屏",
+        "peerPort": "X1 P1",
+        "ipAddress": "192.0.2.30",
+        "cableTag": "=LINE01+c01-105W3",
+        "cablePartNumber": "SIE.6XV1870-4BH30",
+        "isPeerMainFunction": false
+      }
+    ]
+  },
+  "plcStations": [
+    {
+      "plant": "LINE01",
+      "location": "c01",
+      "fieldLocation": "f01",
+      "startPageNumber": 150,
+      "pageTitlePrefix": "操作输入与中间继电器输出",
+      "plcTag": "=LINE01+c01-150PLC1",
+      "plcDescription": "工位顺控 CPU",
+      "plcPartNumber": "SIE.6ES7288-1ST40-0AA1",
+      "stripTag": "=LINE01+c01-150XT1",
+      "stripDescription": "PLC 现场输入端子排",
+      "terminalPartNumber": "PXC.3031212",
+      "cableTagPrefix": "=LINE01+c01-150W",
+      "cableType": "7 x 0.75 mm2",
+      "cableLength": "3 m",
+      "cablePartNumber": "LAPP.1119807",
+      "powerPins": [
+        { "plug": "X11", "pin": "18", "label": "CPU L+", "netName": "24V0101", "upperSide": true, "group": 2, "kind": 5 },
+        { "plug": "X12", "pin": "1", "label": "2L+", "netName": "24V0101", "upperSide": true, "group": 2, "kind": 5 },
+        { "plug": "X11", "pin": "19", "label": "CPU M", "netName": "0V0101", "upperSide": false, "group": 2, "kind": 6 },
+        { "plug": "X10", "pin": "1", "label": "1M", "netName": "0V0101", "upperSide": false, "group": 2, "kind": 6 },
+        { "plug": "X12", "pin": "2", "label": "2M", "netName": "0V0101", "upperSide": false, "group": 2, "kind": 6 },
+        { "plug": "X11", "pin": "20", "label": "FE", "netName": "PE", "upperSide": false, "group": 2, "kind": 4 }
+      ],
+      "channels": [
+        {
+          "role": "DigitalInput",
+          "plug": "X10",
+          "pin": "2",
+          "address": "I0.0",
+          "description": "输送启动请求",
+          "fieldKind": "PushButtonNO",
+          "fieldDeviceTag": "=LINE01+f01-150SB1",
+          "fieldPartNumber": "SE.XB2BA31C",
+          "terminalNumber": "1",
+          "wireNumber": "15011",
+          "commonNet": "24V0101",
+          "cableGroup": "操作站输入",
+          "fieldBoxCaption": "操作站按钮"
+        },
+        {
+          "role": "DigitalInput",
+          "plug": "X10",
+          "pin": "3",
+          "address": "I0.1",
+          "description": "输送停止正常",
+          "fieldKind": "PushButtonNC",
+          "fieldDeviceTag": "=LINE01+f01-150SB2",
+          "fieldPartNumber": "SE.XB2BA42C",
+          "terminalNumber": "2",
+          "wireNumber": "15012",
+          "commonNet": "24V0101",
+          "cableGroup": "操作站输入",
+          "fieldBoxCaption": "操作站按钮"
+        },
+        {
+          "role": "DigitalInput",
+          "plug": "X10",
+          "pin": "4",
+          "address": "I0.2",
+          "description": "压装气缸伸出到位",
+          "fieldKind": "CrossPageOnly",
+          "wireNumber": "I0.2",
+          "commonNet": "24V0101"
+        },
+        {
+          "role": "DigitalInput",
+          "plug": "X10",
+          "pin": "5",
+          "address": "I0.3",
+          "description": "压装气缸缩回到位",
+          "fieldKind": "CrossPageOnly",
+          "wireNumber": "I0.3",
+          "commonNet": "24V0101"
+        },
+        {
+          "role": "DigitalInput",
+          "plug": "X10",
+          "pin": "6",
+          "address": "I0.4",
+          "description": "柜门启动按钮输入",
+          "fieldKind": "CrossPageOnly",
+          "wireNumber": "I0.4",
+          "commonNet": "24V0101"
+        },
+        {
+          "role": "DigitalInput",
+          "plug": "X10",
+          "pin": "7",
+          "address": "I0.5",
+          "description": "柜门停止按钮输入",
+          "fieldKind": "CrossPageOnly",
+          "wireNumber": "I0.5",
+          "commonNet": "24V0101"
+        },
+        {
+          "role": "DigitalInput",
+          "plug": "X10",
+          "pin": "8",
+          "address": "I0.6",
+          "description": "安全输出 CH1 监控",
+          "fieldKind": "CrossPageOnly",
+          "wireNumber": "I0.6",
+          "commonNet": "24V0101"
+        },
+        {
+          "role": "DigitalInput",
+          "plug": "X10",
+          "pin": "9",
+          "address": "I0.7",
+          "description": "安全输出 CH2 监控",
+          "fieldKind": "CrossPageOnly",
+          "wireNumber": "I0.7",
+          "commonNet": "24V0101"
+        },
+        {
+          "role": "DigitalOutput",
+          "plug": "X12",
+          "pin": "3",
+          "address": "Q0.0",
+          "description": "输送运行命令",
+          "fieldKind": "RelayCoil",
+          "fieldDeviceTag": "=LINE01+c01-150KA1",
+          "fieldPartNumber": "SE.RXG12BD",
+          "wireNumber": "15021",
+          "commonNet": "0V0101",
+          "outputContactPageNet": "24V0103",
+          "relayContactTargetNet": "MOTOR_RUN"
+        },
+        {
+          "role": "DigitalOutput",
+          "plug": "X12",
+          "pin": "4",
+          "address": "Q0.1",
+          "description": "压装气缸伸出命令",
+          "fieldKind": "CrossPageOnly",
+          "wireNumber": "Q0.1",
+          "commonNet": "0V0101"
+        },
+        {
+          "role": "DigitalOutput",
+          "plug": "X12",
+          "pin": "5",
+          "address": "Q0.2",
+          "description": "压装气缸缩回命令",
+          "fieldKind": "CrossPageOnly",
+          "wireNumber": "Q0.2",
+          "commonNet": "0V0101"
+        },
+        {
+          "role": "DigitalOutput",
+          "plug": "X12",
+          "pin": "6",
+          "address": "Q0.3",
+          "description": "三色灯运行绿灯",
+          "fieldKind": "CrossPageOnly",
+          "wireNumber": "Q0.3",
+          "commonNet": "0V0101"
+        },
+        {
+          "role": "DigitalOutput",
+          "plug": "X12",
+          "pin": "7",
+          "address": "Q0.4",
+          "description": "三色灯待机黄灯",
+          "fieldKind": "CrossPageOnly",
+          "wireNumber": "Q0.4",
+          "commonNet": "0V0101"
+        },
+        {
+          "role": "DigitalOutput",
+          "plug": "X12",
+          "pin": "8",
+          "address": "Q0.5",
+          "description": "三色灯故障红灯",
+          "fieldKind": "CrossPageOnly",
+          "wireNumber": "Q0.5",
+          "commonNet": "0V0101"
+        }
+      ]
+    }
+  ],
+  "fieldMechanisms": {
+    "plant": "LINE01",
+    "location": "c01",
+    "fieldLocation": "f01",
+    "startPageNumber": 200,
+    "pageTitlePrefix": "现场机构与检测回路",
+    "stripTagPrefix": "=LINE01+c01-200XT",
+    "feedTerminalPart": "PXC.3031212",
+    "entries": [
+      {
+        "kind": "DoubleCoilCylinder",
+        "label": "压装工位气缸",
+        "doubleCoilCylinder": {
+          "stationName": "压装工位气缸",
+          "valveTag": "=LINE01+f01-200YV1",
+          "valvePartNumber": "SMC.SY5220-5DZ-01",
+          "valveDescription": "压装双电控电磁阀",
+          "extendDoNet": "Q0.1",
+          "retractDoNet": "Q0.2",
+          "commonNet": "0V0103",
+          "extendTerminals": ["1", "2"],
+          "retractTerminals": ["3", "4"],
+          "cableTag": "=LINE01+c01-200W1",
+          "cablePartNumber": "LAPP.1119804",
+          "cableType": "4 x 0.75 mm2",
+          "cableLength": "5",
+          "valveCores": ["1", "2", "3", "4"],
+          "extendSensorTag": "=LINE01+f01-200BG1",
+          "extendSensorPart": "SMC.D-M9P",
+          "extendSensorDiNet": "I0.2",
+          "extendSensorTerminals": ["5", "6", "7"],
+          "retractSensorTag": "=LINE01+f01-200BG2",
+          "retractSensorPart": "SMC.D-M9P",
+          "retractSensorDiNet": "I0.3",
+          "retractSensorTerminals": ["8", "9", "10"],
+          "sensorPositiveNet": "24V0103",
+          "sensorZeroNet": "0V0103",
+          "sensorCableTag": "=LINE01+c01-200W2",
+          "sensorCablePart": "LAPP.1119806",
+          "sensorCableType": "6 x 0.34 mm2",
+          "sensorCableLength": "5",
+          "sensorCableCores": ["1", "2", "3", "4", "5", "6"],
+          "pinEvidence": "SMC SY5220: A1/A2, B1/B2; D-M9P: 1(+)/4(OUT)/3(0V)"
+        }
+      }
+    ]
+  },
+  "safety": {
+    "plant": "LINE01",
+    "location": "c01",
+    "fieldLocation": "f01",
+    "startPageNumber": 600,
+    "pageTitlePrefix": "急停安全回路与安全输出",
+    "controllerKind": "SafetyRelay",
+    "controllerTag": "=LINE01+c01-600KS1",
+    "controllerPartNumber": "PILZ.774300",
+    "controllerDescription": "双通道急停安全继电器",
+    "supplyNet": "24V0104",
+    "zeroNet": "0V0104",
+    "supplyPins": ["A1", "A2"],
+    "stripTagPrefix": "=LINE01+c01-600XT",
+    "feedTerminalPart": "PXC.3031212",
+    "resetButtonTag": "=LINE01+f01-600SB1",
+    "resetButtonPart": "SE.XB2BA31C",
+    "resetButtonPins": ["13", "14"],
+    "resetLoopPins": ["S33", "S34"],
+    "safetyCategoryNote": "PL d / Cat. 3",
+    "pinEvidence": "PILZ.774300: A1/A2, S11/S12, S21/S22, S33/S34, 13/14, 23/24",
+    "emergencyStops": [
+      {
+        "deviceTag": "=LINE01+f01-600ES1",
+        "description": "工位急停按钮",
+        "partNumber": "SE.XB2BS542C",
+        "channel1Pins": ["11", "12"],
+        "channel2Pins": ["21", "22"],
+        "terminalsCh1": ["1", "2"],
+        "terminalsCh2": ["3", "4"]
+      }
+    ],
+    "edmContacts": [
+      {
+        "contactorTag": "=LINE01+c01-50KM1",
+        "description": "输送接触器 EDM 监控",
+        "pins": ["21", "22"]
+      }
+    ],
+    "outputZones": [
+      {
+        "zoneName": "主动力安全切断",
+        "channel1OutputPins": ["13", "14"],
+        "channel2OutputPins": ["23", "24"],
+        "outputFeed1Net": "24V0104",
+        "outputFeed2Net": "24V0104",
+        "sto1Net": "I0.6",
+        "sto2Net": "I0.7",
+        "targetCount": 1,
+        "targetDescriptions": ["PLC 安全输出状态监控"]
+      }
+    ]
+  },
+  "operatorDoors": [
+    {
+      "plant": "LINE01",
+      "cabinetLocation": "c01",
+      "doorLocation": "c01",
+      "schematicStartPage": 700,
+      "doorLayoutPage": 805,
+      "doorWidthMm": 700,
+      "doorHeightMm": 700,
+      "horizontalPitchMm": 56,
+      "stripTag": "=LINE01+c01-700XT1",
+      "feedTerminalPart": "PXC.3031212",
+      "earthTerminalPart": "PXC.3031238",
+      "doorCableTag": "=LINE01+c01-700W1",
+      "doorCablePartNumber": "LAPP.1119812",
+      "doorCableType": "12 x 0.75 mm2",
+      "doorCableLength": "2",
+      "devices": [
+        {
+          "deviceTag": "=LINE01+c01-700HMI1",
+          "kind": "HmiPanel",
+          "description": "7寸操作触摸屏",
+          "partNumber": "SIE.6AV2123-2GB03-0AX0",
+          "faceWidthMm": 214,
+          "faceHeightMm": 158,
+          "cutoutShape": "Rectangular",
+          "cutoutWidthMm": 197,
+          "cutoutHeightMm": 141,
+          "positiveNet": "24V0105",
+          "zeroNet": "0V0105",
+          "earthNet": "PE",
+          "supplyPins": ["L+", "M"],
+          "earthPin": "PE",
+          "ipAddress": "192.0.2.30",
+          "pinEvidence": "KTP700 Basic PN: L+/M/PE"
+        },
+        {
+          "deviceTag": "=LINE01+c01-700HL1",
+          "kind": "StackLight",
+          "description": "三色状态指示灯",
+          "partNumber": "WERMA.64410075",
+          "faceWidthMm": 70,
+          "faceHeightMm": 70,
+          "cutoutWidthMm": 22.5,
+          "zeroNet": "0V0105",
+          "tierNets": ["Q0.3", "Q0.4", "Q0.5"],
+          "tierLabels": ["运行(绿)", "待机(黄)", "故障(红)"],
+          "tierPins": ["1", "2", "3"],
+          "commonPin": "C",
+          "pinEvidence": "WERMA KombiSIGN 71: 1/2/3/C"
+        },
+        {
+          "deviceTag": "=LINE01+c01-700SB1",
+          "kind": "PushButtonNO",
+          "description": "柜门启动按钮",
+          "partNumber": "SE.XB2BA31C",
+          "faceWidthMm": 30,
+          "faceHeightMm": 30,
+          "cutoutWidthMm": 22.5,
+          "positiveNet": "24V0105",
+          "diNet": "I0.4",
+          "contactPins": ["13", "14"],
+          "pinEvidence": "SE.XB2BA31C: 13/14"
+        },
+        {
+          "deviceTag": "=LINE01+c01-700SB2",
+          "kind": "PushButtonNC",
+          "description": "柜门停止按钮",
+          "partNumber": "SE.XB2BA42C",
+          "faceWidthMm": 30,
+          "faceHeightMm": 30,
+          "cutoutWidthMm": 22.5,
+          "positiveNet": "24V0105",
+          "diNet": "I0.5",
+          "contactPins": ["21", "22"],
+          "pinEvidence": "SE.XB2BA42C: 21/22"
+        }
+      ]
+    }
+  ],
+  "panels": {
+    "frame": "STANDARD_IEC_A4_LANDSCAPE",
+    "startPageNumber": 800,
+    "plateWidthMm": 600,
+    "plateHeightMm": 620,
+    "shellWidthMm": 700,
+    "shellHeightMm": 700,
+    "descriptions": {
+      "10QF1": "总进线断路器",
+      "20QF1": "交流进线保护",
+      "20QF2": "直流支路保护",
+      "20PS1": "24 V 控制电源",
+      "50QF1": "输送电机保护开关",
+      "50KM1": "输送电机接触器",
+      "105SW1": "工业以太网交换机",
+      "150PLC1": "工位顺控 CPU",
+      "600KS1": "急停安全继电器",
+      "10XT1": "总进线五线端子排",
+      "20XT1": "直流控制电源分配端子排",
+      "50XT1": "输送电机出线端子排",
+      "150XT1": "PLC 现场输入端子排"
+    }
+  },
+  "finish": {
+    "autoBalanceInterruptions": true,
+    "throwOnUnpairedInterruptions": false
+  }
+}

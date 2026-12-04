@@ -219,7 +219,9 @@ namespace EplanEngineering.Runtime
             result.Functions.Add(ac);
             int[] inputs, outputs;
             NamePowerBreakerPoles(ac, poles, config.AcBreakerPins, out inputs, out outputs);
-            ArrangeLeftLabels(ac, BlockPin(ac, inputs[0]).X - ac.Location.X - 7, 4);
+            foreach (var pinLabel in ac.PropertyPlacements.Where(p => p.DisplayedProperty.AsInt == 20022).ToArray())
+                pinLabel.Remove();
+            ArrangeLeftLabels(ac, BlockPin(ac, inputs[0]).X - ac.Location.X - 10, 4);
             double lastX = BlockPin(ac, outputs[poles - 1]).X;
             double earthX = lastX + 3 * grid;
             bool hasEarth = !String.IsNullOrWhiteSpace(config.EarthPin);
@@ -257,6 +259,8 @@ namespace EplanEngineering.Runtime
             result.Functions.Add(dc);
             int[] dcInputs, dcOutputs;
             NamePowerBreakerPoles(dc, 1, config.DcBreakerPins, out dcInputs, out dcOutputs);
+            foreach (var pinLabel in dc.PropertyPlacements.Where(p => p.DisplayedProperty.AsInt == 20022).ToArray())
+                pinLabel.Remove();
             var dcInput = BlockPin(dc, dcInputs[0]);
             dc.Location = new PointD(dc.Location.X + plusX - dcInput.X, dc.Location.Y);
             dcInput = BlockPin(dc, dcInputs[0]);
@@ -265,7 +269,7 @@ namespace EplanEngineering.Runtime
                 throw new ArgumentException("The positive-side breaker does not fit between the supply and rail.");
             string group = config.Group.ToString("00", CultureInfo.InvariantCulture);
             // Label the two feed legs once. Individual destinations begin on the field side of the terminals.
-            ArrangeLeftLabels(dc, minusX - dc.Location.X - 5, 4);
+            ArrangeLeftLabels(dc, minusX - dc.Location.X - 9, 7);
             AddWireNumber(page, "0V" + group, new PointD(minusX, (supplyBottom + railY) / 2), config.ReturnColor);
             AddWireNumber(page, "24V" + group, new PointD(plusX, (dcOutput.Y + railY) / 2), config.PositiveColor);
 
@@ -1162,6 +1166,13 @@ namespace EplanEngineering.Runtime
             }
         }
 
+        private static void StripMotorNativePinPlacements(Function function)
+        {
+            if (function == null) return;
+            foreach (var label in function.PropertyPlacements.Where(p => p.DisplayedProperty.AsInt == 20022).ToArray())
+                label.Remove();
+        }
+
         public static CircuitBlockResult AddMotorStarterColumn(Page page, MotorStarterColumnConfig config)
         {
             if (page == null) throw new ArgumentNullException("page");
@@ -1174,9 +1185,11 @@ namespace EplanEngineering.Runtime
                 c.ProtectionDescription, c.BreakerPins, pendingArticle: String.IsNullOrWhiteSpace(c.BreakerPart));
             int[] breakerIn, breakerOut, contactIn, contactOut;
             MotorThreePole(breaker, new PointD(x, y - 28), c.BreakerPins, out breakerIn, out breakerOut);
+            StripMotorNativePinPlacements(breaker);
             var contact = PlaceDevice(page, c.ContactorTag, "IEC_symbol", "SL3", 0, new PointD(x, y - 54),
                 "接触器三极主触点", pins: c.MainContactPins, main: false);
             MotorThreePole(contact, new PointD(x, y - 54), c.MainContactPins, out contactIn, out contactOut);
+            StripMotorNativePinPlacements(contact);
             result.Functions.Add(breaker);
             result.Functions.Add(contact);
             MotorPhaseFan(page, breakerOut.Select(i => BlockPin(breaker, i)).ToArray(),
@@ -1186,6 +1199,7 @@ namespace EplanEngineering.Runtime
             if (String.IsNullOrWhiteSpace(c.MotorPart)) MarkPending(motor, c.MotorDescription, new PointD(6, -4));
             result.Functions.Add(motor);
             for (int i = 0; i < 4; i++) motor.Properties.FUNC_CONNECTIONDESIGNATION[i + 1] = c.MotorPins[i];
+            StripMotorNativePinPlacements(motor);
             SafetyMotorAlign(motor, 0, new PointD(x, y - 131));
             if (motor.Pins.Take(3).Any(pin => pin.Direction != PinBase.Directions.Up))
                 throw new InvalidOperationException("Use an M3_1 variant with upward U/V/W pins.");
@@ -1236,6 +1250,8 @@ namespace EplanEngineering.Runtime
             var cable = AddStrandCable(page, c.CableTag, y - 92, y - 109, trunkX, strands, c.CableType,
                 4, c.CoreMap, c.CablePart, length: c.CableLength, description: c.MotorDescription);
             result.Cables.Add(cable);
+            cable.SwitchLocalPropertyPlacements(true);
+            foreach (var old in cable.PropertyPlacements.ToArray()) old.Remove();
             ArrangeLeftLabels(cable, labelRight - cable.Location.X, y - 97 - cable.Location.Y);
             var newStrands = page.AllPlacements.OfType<StrandConnector>().Where(s =>
                 !existingStrands.Contains(s.ObjectIdentifier.ToString()) &&
@@ -1259,6 +1275,7 @@ namespace EplanEngineering.Runtime
             var coil = AddCoil(page, c.ContactorTag, coilPos, "电机接触器线圈", c.ContactorPart);
             if (String.IsNullOrWhiteSpace(c.ContactorPart)) MarkPending(coil, "电机接触器线圈", new PointD(6, -4));
             SafetyMotorVertical(coil, c.CoilPins, coilPos);
+            StripMotorNativePinPlacements(coil);
             ArrangeLeftLabels(coil, -7, 4);
             result.Functions.Add(coil);
             SafetyMotorReference(page, result, "coil.command", c.CoilCommand, new PointD(coilX, y - 18), true);

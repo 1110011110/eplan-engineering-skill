@@ -85,9 +85,13 @@ python scripts/release_gate.py --project project.elk --plan project-spec.json --
 
 ### 双引擎的输入和验收
 
-先按实际页型对照[九张 R05 高清样页](../examples/r05-reference/README.md)。需要编写 C#、定制跨页回路或用纯文本 Codex CLI 工作时，优先改写[完整六页 C# 构建器](../examples/r05-full-reference-builder.cs) `R05FullReferenceBuilder` 的业务数据。它覆盖 `/10` 进线、`/20` 配电、`/50` 电机直接启动、`/105` 网络、`/150` PLC 和 `/800` 安装板，沿用 `EplanSchematicDsl` 与 `EplanApiLauncher.exe run-builder`。三阀示例仅演示局部写法。
+先按实际页型对照[九张 R05 高清样页](../examples/r05-reference/README.md)，再按工程复杂度选用三条原生生成路径：
 
-标准页批量生成可从 R01 运行 `compile_intake_to_spec.py --layout-mode auto` 和 `EplanApiLauncher.exe generate-pages`。17 页参考 JSON 用于查具体字段或对照回读。两条路径均保留已审页计划、输入、构建版本和生成记录，以独立重开、正式 PDF 与同一 `release_gate.py` 验收。[构建器使用方法](05-eplan-api-playbook.md)
+1. **免 C# 蓝图总编排（`build-project-dsl`，通用/轻量及纯文本模型首选）**：用 [compile_r01_to_blueprint.py](../scripts/compile_r01_to_blueprint.py) 从 R01 生成或基于[项目蓝图模板](../templates/project-blueprint.example.json)编辑纯声明式蓝图 JSON，直接运行 `EplanApiLauncher.exe build-project-dsl project-blueprint.json working.elk blueprint-report.json`。无需编写 C# 5 样板、无需手数星源或手写物料回填，单次调度 `v2.5.0` 全套通用构造器完成回填、全页段出图、自动星源平衡、流式安装板与标准报表。
+2. **标准页规格批量生成（`generate-pages`）**：从 R01 运行 `compile_intake_to_spec.py --layout-mode auto` 编译 `project-spec.json`，再调用 `EplanApiLauncher.exe generate-pages working.elk project-spec.json generation.json` 按页族生成。17 页参考 JSON 用于查具体字段或对照回读。
+3. **定制 C# 5 构建器（`run-builder`）**：需要深度定制拓扑或特殊逻辑时，优先基于[通用构造器六页标杆](../examples/r05-constructor-builder.cs)调用 `EplanSchematicDsl` 的 `v2.4.0`–`v2.5.0` 全套通用构造器（见[构造器与回路积木](07-dsl-circuit-blocks.md)），底层微调时对照[完整六页 C# 构建器](../examples/r05-full-reference-builder.cs) `R05FullReferenceBuilder`（覆盖 `/10` 进线、`/20` 配电、`/50` 电机直接启动、`/105` 网络、`/150` PLC 和 `/800` 安装板），运行 `EplanApiLauncher.exe run-builder BUILDER.cs working.elk report.json`。三阀示例仅演示局部写法。
+
+所有路径均保留已审页计划、输入、构建版本和生成记录，以独立重开、正式 PDF 与同一 `release_gate.py` 验收。[构建器使用方法](05-eplan-api-playbook.md)
 
 ### 原生几何与声明式自动布局
 
@@ -213,7 +217,7 @@ python scripts/inspect_release.py --release-dir release --archive release.zip
 
 打包器从独立快照生成 UTF-8 清单。发现 `.lck` 即阻断，保留 EPLAN 数据库所需的 `.flk`、`.slk`、`.xlk`。总门禁只在自己建立且已关闭的副本内，凭独占读取和 EPLAN 数据库签名排除空闲标记文件。归档采用固定时间和排序。相同内容、版本和清单日期生成相同 ZIP，可用 `SOURCE_DATE_EPOCH` 固定日期。通过后使用 `inspect_release.py --delivery-mode` 核查已打包的原生、视觉和恢复证据。[打包脚本](../scripts/package_release.py) · [发布核验](../scripts/inspect_release.py)
 
-用 `Generate.Connections` 更新连接，按已嵌入工程或批准导入的正式表格和方案调用 `Reports.CreateReportsFromTemplates`。先生成非目录报表，再生成目录。删除或替换旧报表属于重建操作，仅对授权发布副本执行。下列 14 类为完整原生发布基线，实际页数由设计和报告范围决定。
+用 `Generate.Connections` 更新连接，按已嵌入工程或批准导入的正式表格和方案调用 `Reports.CreateReportsFromTemplates`。先生成非目录报表，再生成目录。删除或替换旧报表属于重建操作，仅对授权发布副本执行。在 `build-project-dsl` 蓝图管线或 C# 5 构建器中，可直接调用 `EplanSchematicDsl.EnsureStandardReports(project, config)` 统一托管原生报表：按 `DeliveryMode`（`design-review` 生成封面 `TitlePage`、部件汇总 `PartsSumList` 与目录 `TableOfContents`；`full-release` 额外按工程内实际存在的端子、电缆与 PLC 自动补齐配套报表）自动择优表格、归入 `/900+` 报表段（封面固定第 1 页），并强制压轴刷新目录（`RefreshTableOfContentsLast = true`）且校验缺失项。下列 14 类为完整原生发布基线，实际页数由设计和报告范围决定。
 
 | 原生类型 | 结果 |
 | --- | --- |

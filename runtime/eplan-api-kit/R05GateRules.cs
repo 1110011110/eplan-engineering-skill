@@ -51,8 +51,9 @@ namespace EplanEngineering.Runtime
             "M", "Y", "YV", "YA", "SOL", "SB", "SA", "SE", "HL", "SQ", "BG", "B", "S", "H"
         };
         private static readonly HashSet<string> ModulePrefixes = new HashSet<string>(StringComparer.OrdinalIgnoreCase) {
-            "PS", "SD", "UF", "VFD", "PLC", "IM", "IO", "SW", "GW", "HMI", "KAS",
-            "R", "RB", "BR", "XS", "XP", "XJ", "XD", "XE", "A", "IPC", "FC"
+            "PS", "SD", "UF", "VFD", "VF", "INV", "PLC", "IM", "IO", "SW", "GW", "HMI", "KAS",
+            "R", "RB", "BR", "XS", "XP", "XJ", "XD", "XE", "A", "IPC", "FC",
+            "PT", "TT", "LT", "FT", "BP", "BT", "BL", "BF"
         };
         // Only the published R05 drawings keep these legacy pin interfaces. Each digest binds the
         // full tag, page, exact part and complete saved pin-to-peer topology. A plan cannot add to this set.

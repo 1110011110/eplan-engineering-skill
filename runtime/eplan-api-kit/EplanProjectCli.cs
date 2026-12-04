@@ -25,6 +25,15 @@ namespace EplanEngineering.Runtime
             string command = arguments[0];
             if (command == "run-builder")
                 return RunBuilder(platformBin, variantBin, arguments);
+            if (command == "build-project-dsl")
+            {
+                int dslExit = 2;
+                bool handled = false;
+                BuildProjectDslHook(platformBin, variantBin, arguments, ref dslExit, ref handled);
+                if (!handled)
+                    throw new NotSupportedException("The build-project-dsl orchestrator module is not compiled in this assembly.");
+                return dslExit;
+            }
             if (!new[] { "inspect", "audit", "probe-panel", "export-pdf", "verify-all", "create-seed",
                 "verify-panel-form", "generate-pages", "build-reports", "render-dxf", "create-2d-macro",
                 "probe-geometry", "sync-articles" }.Contains(command))
@@ -388,6 +397,8 @@ namespace EplanEngineering.Runtime
                         return !pinSet.Contains(PinKey(item.item, 0));
                     if (symbol == "X2_NB" && item.item.Pins.Length >= 2 && item.nativeBridges.GetValueOrDefault() > 0)
                         return !pinSet.Contains(PinKey(item.item, 0)) || !pinSet.Contains(PinKey(item.item, 1));
+                    if (item.item.Pins.Any(pin => pin.PinPotential == Eplan.EplApi.Base.Enums.PinPotentialType.SH))
+                        return item.internalCount + item.externalCount == 0;
                     return item.internalCount == 0 || item.externalCount == 0;
                 })
                 .Select(item => new { device = Device(item.item), item.internalCount, item.externalCount, item.nativeBridges }).ToArray();
@@ -561,5 +572,8 @@ namespace EplanEngineering.Runtime
             return new { objectId = Id(endpoint), index, pin, page = endpoint.Page.Name, kind = endpoint.GetType().Name,
                 name = function != null ? function.Name : interruption != null ? interruption.Name : null };
         }
+
+        static partial void BuildProjectDslHook(string platformBin, string variantBin, string[] arguments,
+            ref int exitCode, ref bool handled);
     }
 }

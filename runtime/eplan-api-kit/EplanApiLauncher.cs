@@ -33,6 +33,8 @@ internal static class EplanApiLauncher
             Console.WriteLine("          run-builder BUILDER.cs WORKING.elk REPORT.json [--args VALUE]");
             Console.WriteLine("            Run trusted C# with one public static void Build(Project project, string args).");
             Console.WriteLine("            Call EplanProjectCli.HydrateProjectArticles from Build before article placement.");
+            Console.WriteLine("          build-project-dsl BLUEPRINT.json WORKING.elk REPORT.json [--resolved-parts FILE.json] [--macro-dir DIR] [--no-backup]");
+            Console.WriteLine("            Build a full native project from a schemaVersion=1 JSON blueprint without custom C#.");
             Console.WriteLine("Custom workers expose public static int Run(string platformBin, string variantBin, string[] arguments).");
             return 0;
         }

@@ -67,6 +67,12 @@ if ($LASTEXITCODE) { throw "PDF export failed" }
 
 在 `builder.json` 核对六页已保存并只读重开，再翻阅六页 PDF。沿 /150 的两只辅助触点追到 /50 的 A1/A2，双向点开 /105 与 /150 的两个通信对端；最后用 /800 的项号逐件核对器件和端子。
 
+## 精简通用构造器版六页标杆（v2.4.0）
+
+若只需维护业务配置而不想维护底层坐标与安装板样板代码，优先改写 [六页通用构造器标杆](../r05-constructor-builder.cs)（184 行纯声明式 C# 5 配置）。它与上方 `R05FullReferenceBuilder` 共用同一套种子与参考宏准备步骤（仅需将 `run-builder` 参数换为 `examples/r05-constructor-builder.cs`），直接调用 `AddMainAcInlet`、`AddPower24VComb`、`BuildDrivePages`、`AddEthernetSwitchTopology`、`BuildPlcPages`、`BuildCabinetPanels` 与 `FinishProject` 输出同等 6 页 `LINE01` 工程（`/10`、`/20`、`/50`、`/105`、`/150`、`/800`）。
+
+在 EPLAN 2027.0.3.27481 上经独立只读重开与双重验证：回读 67 条原理图连接、5 根原生主电缆（15 条电缆芯归属全部命中）、31 个详细 `PANP` 器件（0 裸框，最小内部图元 20）对应 14 行四列嵌入式清单、`verify-all` 退出码 `0`、EPLAN 原厂工程检查 `0 Error`、PyMuPDF 矢量核查 4 条线槽与器件轮廓 `0` 相交、`qa_pdf_visual.py` 全 6 页 `0` 视觉问题。同类构造器亦经菲尼克斯窄高单侧 8 口交换机（22.5×140 mm + 顶供电）、品牌无关变频器、10 路 DI 自动分页与 4–20 mA 二线制屏蔽模拟量回路的 9 页跨品牌换件实测，全程免改构造器源码并达成原厂 `0 Error` 与安装板 `0` 撞槽。
+
 ## 从空白基础工程复现 17 页规格
 
 在已安装 EPLAN 2027 的授权工作站，从技能根运行下列 PowerShell 命令。将 `$case` 指向新的隔离目录。安装目录的 `runtime/local-bin/EplanApiLauncher.exe` 也可作为入口。程序将生成项目专用部件记录、详细外形、工程图框与嵌入式表单。

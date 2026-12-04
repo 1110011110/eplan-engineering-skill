@@ -8,7 +8,7 @@
 
 ## 工作流
 
-旧图重绘先审源图清单。全新设计从 R01 开始，可先核定资料或按草案出审图版。标准页可从规格批量生成；定制回路可从下表六页 C# 标杆改写业务数据。两条路径共用发布门禁。
+旧图重绘先审源图清单。全新设计从 R01 开始，可先核定资料或按草案出审图版。通用或纯文本模型推荐通过 `v2.5.0` 免 C# 声明式蓝图（`compile_r01_to_blueprint.py` + `build-project-dsl`）直接调度全链路品牌无关通用构造器；也可从规格批量生成标准页（`generate-pages`），或基于 184 行六页通用构造器标杆与底层六页 C# 标杆深度定制（`run-builder`）。各路径共用同一套发布门禁。
 
 ~~~mermaid
 flowchart LR
@@ -24,9 +24,9 @@ flowchart LR
 | 能力 | 可用入口 |
 | --- | --- |
 | 默认页段、位置代号、配电、PLC、束线、安装板和制图覆盖 | [默认规则 JSON](rules/default-drawing-rules.json) · [制图规范](references/01-drawing-standards.md) |
-| 15 表 R01 输入、一致性检查及正式记录门禁 | [Excel 输入规范](references/02-excel-intake-schema.md) |
+| 15 表 R01 输入、旧图 PDF 预提取、40 组常见品牌针脚预设及正式记录门禁 | [Excel 输入规范](references/02-excel-intake-schema.md) · [旧图 PDF 预提取器](scripts/extract_legacy_pdf.py) · [品牌针脚预设库](catalog/brand-pinout-presets.json) |
 | 只读查本机部件库并检查安装板宏是否含断链图片，再查官方 Data Portal，两处均无可用宏时生成纯矢量 `RT=6` `.ema` | [三级部件解析器](scripts/resolve_parts.py) · [查号与入库流程](references/03-dataportal-sync.md) |
-| 六页 C# 标杆覆盖 `/10` 总进线、`/20` 配电、`/50` 电机直启、`/105` 网络、`/150` I/O、`/800` 安装板 | [R05FullReferenceBuilder](examples/r05-full-reference-builder.cs) · [复现步骤与九张参考图](examples/r05-reference/README.md) |
+| `v2.5.0` 全链路品牌无关通用构造器（自动星源平衡与一键物料回填、进线/辅助电源/24V 配电树、跨柜成对馈电、驱动、PLC 机架与 `/100` 全机 IP 表、跨柜光纤骨干、PLC 自动分页/模拟量、现场机构与 6 类混排现场回路、1–24 温区加热、通用多芯束线、双通道安全、柜门一表双出、自动流式安装板、多语种自动表格发现与标准报表）与免 C# 蓝图总编排（`build-project-dsl`） | [免 C# 蓝图模板](templates/project-blueprint.example.json) · [R01 蓝图编译器](scripts/compile_r01_to_blueprint.py) · [184 行通用构造器标杆](examples/r05-constructor-builder.cs) · [R05FullReferenceBuilder](examples/r05-full-reference-builder.cs) · [构造器指南](references/07-dsl-circuit-blocks.md) · [九张参考图](examples/r05-reference/README.md) |
 | 原生工程、设计审图、自动报表、备份恢复与验收 | [原生验收](references/04-native-workflow-and-qa.md) · [API 实战手册](references/05-eplan-api-playbook.md) |
 
 ## 在 Windows 安装
@@ -71,14 +71,17 @@ python scripts/preflight_env.py --config "$PWD/engineering-config.local.json"
 ## 脚本示例
 
 ~~~powershell
+python scripts/extract_legacy_pdf.py legacy.pdf --output-dir extracted
 python scripts/generate_intake_template.py --output intake.xlsx
 python scripts/resolve_parts.py --workbook intake.xlsx --output resolved-parts.json --region cn --macro-out-dir macros_2d --fallback-procedural
 python scripts/partscheck_match.py --model NDR-120-24 --brand MW --check-2d --concurrency 6 --cache-file ../part-metadata.local.json --cache-ttl-hours 24
 python scripts/query_catalog.py --brand INO --category harness
 python scripts/inspect_intake.py --workbook intake.xlsx --check-refs --strict
 python scripts/compile_intake_to_spec.py --workbook intake.xlsx --output project-spec.json
+python scripts/compile_r01_to_blueprint.py --workbook intake.xlsx --output project-blueprint.json
 .\runtime\local-bin\EplanApiLauncher.exe create-seed approved-master.zw1 working --keep-pages '=DEMO+c01/1'
 .\runtime\local-bin\EplanApiLauncher.exe probe-geometry working/approved-master.elk geometry.json
+.\runtime\local-bin\EplanApiLauncher.exe build-project-dsl project-blueprint.json working/approved-master.elk blueprint-report.json
 .\runtime\local-bin\EplanApiLauncher.exe generate-pages working/approved-master.elk project-spec.json generation.json --pages '=DEMO+c01/20'
 .\runtime\local-bin\EplanApiLauncher.exe verify-all working/approved-master.elk verification
 python scripts/qa_pdf_visual.py verification/project.pdf --output verification/visual.json
@@ -108,7 +111,7 @@ python scripts/privacy_audit.py --root .
 
 ## 纯文本模型出图
 
-纯文本模型可直接改写六页 C# 标杆，或用 `--layout-mode auto` 编译已审核的标准页拓扑。先验代表页，扩展后逐页核对 `verify-all` 的原生几何、`qa_pdf_visual.py --redline-dir` 的红框坐标和原厂检查明细。修复后重导并复验。[自动布局输入及验收](references/04-native-workflow-and-qa.md#原生几何与声明式自动布局)
+纯文本及通用大模型优先使用 `v2.5.0` 免 C# 声明式蓝图（`compile_r01_to_blueprint.py` + `build-project-dsl`，免手写 C# 5 样板与星源计数），也可直接改写通用构造器 C# 标杆或用 `--layout-mode auto` 编译已审核的标准页拓扑。先验代表页，扩展后逐页核对 `verify-all` 的原生几何、`qa_pdf_visual.py --redline-dir` 的红框坐标和原厂检查明细。修复后重导并复验。[自动布局输入及验收](references/04-native-workflow-and-qa.md#原生几何与声明式自动布局)
 
 ## 自定义
 

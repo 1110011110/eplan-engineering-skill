@@ -157,6 +157,21 @@ namespace EplanEngineering.Runtime
                     continue;
                 }
                 string designation = ReadOptional(() => connection.Properties.CONNECTION_DESIGNATION);
+                var defPoints = connection.ConnectionDefPoints.Where(item => scope == null || scope.Equals(item.Page)).ToArray();
+                if (designation.Length == 0)
+                {
+                    foreach (var dp in defPoints)
+                    {
+                        string candidate = ReadOptional(() => dp.Properties.CONNECTION_DESIGNATION);
+                        if (candidate.Length == 0)
+                            candidate = ReadOptional(() => dp.Properties.CDP_CON_DESIGNATION);
+                        if (candidate.Length > 0)
+                        {
+                            designation = candidate;
+                            break;
+                        }
+                    }
+                }
                 string color = colorForIndividualWire == null ? DefaultWireColor(designation) : colorForIndividualWire(connection);
                 if (!String.IsNullOrEmpty(color))
                 {
@@ -164,11 +179,23 @@ namespace EplanEngineering.Runtime
                     connection.Properties.CONNECTION_WIRETYPE = "ZR-RV";
                     updated++;
                 }
-                foreach (var point in connection.ConnectionDefPoints.Where(item => scope == null || scope.Equals(item.Page)))
+                foreach (var point in defPoints)
                 {
                     string label = ReadOptional(() => point.Properties.CDP_CON_DESIGNATION);
                     if (label.Length == 0)
                         label = ReadOptional(() => point.Properties.CONNECTION_DESIGNATION);
+                    if (label.Length > 0 && designation.Length > 0 &&
+                        !String.Equals(label, designation, StringComparison.Ordinal))
+                    {
+                        point.Properties.CONNECTION_DESIGNATION = designation;
+                        label = designation;
+                    }
+                    if (!String.IsNullOrEmpty(color))
+                    {
+                        string ptColor = ReadOptional(() => point.Properties.CONNECTION_WIRENUMBER);
+                        if (ptColor.Length > 0 && !String.Equals(ptColor, color, StringComparison.OrdinalIgnoreCase))
+                            point.Properties.CONNECTION_WIRENUMBER = color;
+                    }
                     if (label.Length == 0 && !point.PropertyPlacements.Any(item => item.IsVisible && item.DisplayedProperty.AsInt == 31011))
                     {
                         point.SymbolVariant = Variant(project, "CDPNG", 0);

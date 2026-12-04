@@ -33,6 +33,7 @@ class BootstrapTests(unittest.TestCase):
         self.assertTrue(plan["ready"])
         self.assertEqual(plan["method"], "prebuilt")
         self.assertIn(bootstrap.BRIDGE, plan["assets"])
+        self.assertIn("build-project-dsl", plan["projectCommands"])
 
     def test_failed_manifest_cannot_fall_through_to_an_install(self):
         inventory = {

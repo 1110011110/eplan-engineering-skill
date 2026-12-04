@@ -107,7 +107,8 @@ def plan_install(args, root: Path = SKILL_ROOT) -> dict:
         "registerScript": str(destination / "RegisterDataPortalBridge.cs") if year == "2027" else None,
         "smokeCommand": [str(destination / "EplanApiLauncher.exe"), "--help"],
         "projectCommands": ["create-seed", "generate-pages", "verify-all", "verify-panel-form",
-                            "build-reports", "render-dxf", "create-2d-macro", "run-builder"],
+                            "build-reports", "render-dxf", "create-2d-macro", "run-builder",
+                            "build-project-dsl"],
         "blockers": blockers,
     }
 

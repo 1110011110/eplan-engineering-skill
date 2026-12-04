@@ -59,7 +59,7 @@ namespace EplanEngineering.Runtime
                 using (var transaction = new TransactionManager().CreateTransaction())
                 {
                     foreach (var panel in pages.Where(page => page.PageType == DocumentType.PanelLayout &&
-                        IsMountingPlatePage(page.Name)))
+                        (IsMountingPlatePage(page.Name) || page.Functions.Any(f => f.IsValid && Symbol(f) == "PAN"))))
                         EplanStandardGenerators.FitEmbeddedPanelLegends(panel);
                     transaction.Commit();
                 }
@@ -122,11 +122,12 @@ namespace EplanEngineering.Runtime
                 foreach (var item in functions.Where(item => IsDeliveryDesignPage(item.Page) && RequiresCabinetLayout(item)))
                 {
                     string cabinet = NativeCabinet(item.Name);
-                    if (cabinet.Length != 0)
+                    if (cabinet.Length != 0 && !IsFieldLocation(cabinet))
                         cabinetIds.Add(cabinet);
                 }
 
-            var panels = pages.Where(page => page.PageType == DocumentType.PanelLayout && IsMountingPlatePage(page.Name))
+            var panels = pages.Where(page => page.PageType == DocumentType.PanelLayout &&
+                    (IsMountingPlatePage(page.Name) || page.Functions.Any(f => f.IsValid && Symbol(f) == "PAN")))
                 .GroupBy(page => NativeCabinet(page.Name), StringComparer.OrdinalIgnoreCase)
                 .ToDictionary(group => group.Key, group => group.ToArray(), StringComparer.OrdinalIgnoreCase);
             cabinetIds.UnionWith(panels.Keys);
@@ -217,6 +218,12 @@ namespace EplanEngineering.Runtime
         {
             return value != null && new[] { "柜内", "in-cabinet", "inside", "panel", "cabinet" }
                 .Contains(value.Trim(), StringComparer.OrdinalIgnoreCase);
+        }
+
+        private static bool IsFieldLocation(string location)
+        {
+            return !String.IsNullOrWhiteSpace(location) &&
+                Regex.IsMatch(location.Trim(), @"^[fe]\d+$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
         }
 
         private static string NativeCabinet(string name)
