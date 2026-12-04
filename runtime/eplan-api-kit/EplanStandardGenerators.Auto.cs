@@ -3,6 +3,8 @@ using System.Collections.Generic;
 using System.Linq;
 using Eplan.EplApi.Base;
 using Eplan.EplApi.DataModel;
+using Eplan.EplApi.DataModel.EObjects;
+using G = Eplan.EplApi.DataModel.Graphics;
 
 namespace EplanEngineering.Runtime
 {
@@ -65,6 +67,8 @@ namespace EplanEngineering.Runtime
             var rows = Table(spec, "placements").ToDictionary(row => Required(row, "id"), StringComparer.Ordinal);
             if (rows.Values.Any(row => Has(row, "x") || Has(row, "y") || Has(row, "box")))
                 throw new ArgumentException("24 VDC auto placements cannot contain manual x, y or box geometry.");
+            foreach (string id in rows.Where(p => IsTerminalStripDefinitionRow(p.Value)).Select(p => p.Key).ToArray())
+                rows.Remove(id); // Pinless strip headers are attached to the first physical terminal after placement.
             var topology = Object(spec, "powerTopology");
             var minus = Object(topology, "sourceReturn");
             var plus = Object(topology, "sourcePositive");
@@ -488,32 +492,26 @@ namespace EplanEngineering.Runtime
         private static void StaggerBreakerInfeed(Drawing drawing,
             IDictionary<string, IDictionary<string, object>> rows, IDictionary<string, PointD> anchors, PowerArea area)
         {
-            var topology = Object(drawing.Spec.Value, "circuitTopology");
-            var infeed = Table(topology, "routes").Select(route => new
+            // Phase poles can go to different single-pole breakers; N and PE often bypass them.
+            // Use the actual parallel symbol row instead of relying on a shared three-pole destination.
+            if (drawing.Spec.Section != "acPowerPages" && drawing.Spec.Section != "powerPages" &&
+                !rows.Values.Any(r => Name(r, "symbol") == "FA3" || Name(r, "symbol") == "Q_3LI" ||
+                                      Name(r, "role") == "breaker")) return;
+            var bands = anchors.Keys.Where(id => IsInterruptionRow(rows[id]))
+                .GroupBy(id => anchors[id].Y).Where(group => group.Count() >= 3).ToArray();
+            foreach (var band in bands)
             {
-                Source = Required(Object(route, "from"), "id"),
-                Breaker = Required(Object(route, "to"), "id")
-            }).Concat(Table(Object(drawing.Spec.Value, "powerTopology"), "inputFeeds").Select(feed => new
-            {
-                Source = Required(Object(feed, "source"), "id"),
-                Breaker = Required(Object(feed, "breakerInput"), "id")
-            }));
-
-            foreach (var group in infeed.GroupBy(route => route.Breaker))
-            {
-                IDictionary<string, object> breaker;
-                if (!rows.TryGetValue(group.Key, out breaker))
-                    continue;
-                string symbol = Name(breaker, "symbol");
-                if (symbol != "FA3" && symbol != "Q_3LI" && Name(breaker, "role") != "breaker")
-                    continue;
-                string[] phaseIds = group.Select(route => route.Source).Distinct(StringComparer.Ordinal).ToArray();
-                if (phaseIds.Length != 3 || phaseIds.Any(id => !anchors.ContainsKey(id) || Name(rows[id], "role") != "interruption"))
-                    continue;
-                var points = FitBreakerInfeedRows(phaseIds.Select(id => anchors[id]).ToArray(), area);
-                for (int phase = 0; phase < phaseIds.Length; phase++)
-                    anchors[phaseIds[phase]] = points[phase];
+                string[] ids = band.ToArray();
+                var fitted = FitBreakerInfeedRows(ids.Select(id => anchors[id]).ToArray(), area);
+                for (int i = 0; i < ids.Length; i++)
+                    anchors[ids[i]] = fitted[i];
             }
+        }
+
+        private static bool IsInterruptionRow(IDictionary<string, object> row)
+        {
+            string symbol = Name(row, "symbol");
+            return Name(row, "role") == "interruption" || symbol == "BP" || symbol == "BPIN";
         }
 
         private static PointD[] FitBreakerInfeedRows(PointD[] points, PowerArea area)
@@ -550,7 +548,7 @@ namespace EplanEngineering.Runtime
         private static void PlacePowerRows(Drawing drawing, IDictionary<string, IDictionary<string, object>> rows,
             IDictionary<string, PointD> anchors, PowerArea area, bool pointsDown, bool mixedDirections = false)
         {
-            if (pointsDown && anchors.Keys.Count(id => Name(rows[id], "role") == "interruption") >= 3)
+            if (pointsDown && anchors.Keys.Count(id => IsInterruptionRow(rows[id])) >= 3)
                 StaggerBreakerInfeed(drawing, rows, anchors, area);
             foreach (var anchor in anchors)
             {
@@ -580,6 +578,106 @@ namespace EplanEngineering.Runtime
                 }
                 Place(drawing, row);
                 MarkPendingAutoDevice(drawing, anchor.Key, row);
+            }
+        }
+
+        private static PointD TerminalStripLabelAnchor(PointD first, double grid)
+        {
+            // Right-justification keeps the location/tag to the left even when the designation is long.
+            double clearance = Math.Max(6, Math.Min(12, 2 * grid));
+            return new PointD(first.X - clearance, first.Y + 3.2);
+        }
+
+        private static bool IsTerminalStripDefinitionRow(IDictionary<string, object> row)
+        {
+            string symbol = Name(row, "symbol");
+            return symbol == "TDEF" || symbol == "XDP" || Name(row, "role") == "terminalStrip";
+        }
+
+        private static void PlaceDeclaredStripDefinitions(Drawing drawing, IDictionary<string, Terminal> firstByStrip)
+        {
+            if (Name(drawing.Spec.Value, "layoutMode") != "auto") return;
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var row in Table(drawing.Spec.Value, "placements").Where(IsTerminalStripDefinitionRow))
+            {
+                string id = Required(row, "id"), deviceId = Name(row, "deviceId");
+                var device = deviceId.Length == 0 ? row : Device(drawing, deviceId);
+                string tag = First(row, "tag", "name");
+                if (tag.Length == 0) tag = Required(device, "tag", "deviceTag");
+                string full = drawing.Tag(tag);
+                Terminal first;
+                if (!firstByStrip.TryGetValue(full, out first) || !seen.Add(full))
+                    throw new ArgumentException("A declared terminal-strip definition needs one real matching strip on this page: " + full);
+                string symbol = Name(row, "symbol"), library = Name(row, "library");
+                if (symbol.Length == 0) symbol = "TDEF";
+                if (symbol != "TDEF" && symbol != "XDP")
+                    throw new ArgumentException("A terminal-strip definition needs its native TDEF or XDP symbol: " + id);
+                var strip = SymbolReference.Create(Variant(drawing, library.Length == 0 ? "SPECIAL" : library,
+                    symbol, Integer(row, "variant", 0)), drawing.Page) as TerminalStrip;
+                if (strip == null || strip.Pins.Length != 0)
+                    throw new ArgumentException("The selected terminal-strip definition must be a native pinless strip: " + id);
+                strip.Location = TerminalStripLabelAnchor(first.Location, drawing.Page.GridSize);
+                strip.Name = full;
+                string description = First(row, "description", "functionText");
+                if (description.Length != 0) strip.Properties.FUNC_TEXT = Text(description);
+                // Native TDEF is a definition; keep parts on the actual terminal unless explicitly assigned here.
+                if (First(device, "partNumber", "partNr", "model").Length != 0)
+                    ConfigureDevice(drawing, strip, row, device, id, deviceId.Length != 0);
+                else if (Boolean(row, "fixedLabels", false) || Object(row, "tagLabel").Count != 0)
+                    FixedDeviceLabels(strip, row);
+                drawing.Functions.Add(id, strip);
+            }
+        }
+
+        private static void FitTerminalStripLabels(Drawing drawing)
+        {
+            var terminals = drawing.Page.AllPlacements.OfType<Terminal>().Where(t => t.IsValid && t.IsPlaced &&
+                CableTerminalRules.IsStripTerminal(t.FunctionCategory.ToString()));
+            var groups = terminals.GroupBy(t => (string)t.Properties.FUNC_FULLDEVICETAG)
+                .Where(g => !String.IsNullOrEmpty(g.Key)).ToArray();
+            var firstByStrip = groups.ToDictionary(g => g.Key, g => g.OrderBy(t => {
+                int number;
+                return Int32.TryParse(t.Properties.FUNC_PINORTERMINALNUMBER.ToString(), out number) ? number : Int32.MaxValue;
+            }).ThenBy(t => t.Location.X).ThenByDescending(t => t.Location.Y).First(), StringComparer.Ordinal);
+            PlaceDeclaredStripDefinitions(drawing, firstByStrip);
+            if (groups.Length == 0) return;
+            var rows = Table(drawing.Spec.Value, "placements").Where(r => drawing.Functions.ContainsKey(Name(r, "id")))
+                .ToLookup(r => Id(drawing.Functions[Name(r, "id")]));
+            var strips = drawing.Page.AllPlacements.OfType<Function>().Where(f => f.IsValid && f.IsPlaced &&
+                (f is TerminalStrip || f.SymbolVariant.SymbolName == "XDP" || f.SymbolVariant.SymbolName == "TDEF"))
+                .ToLookup(f => f.Name);
+            foreach (var group in groups)
+            {
+                var first = firstByStrip[group.Key];
+                var definitions = strips[group.Key].ToArray();
+                // A strip may be owned on another sheet. Show the real DT on this sheet's first
+                // terminal without creating a second physical strip definition or changing its name.
+                Function host = definitions.Length == 0 ? (Function)first : definitions[0];
+                var anchor = TerminalStripLabelAnchor(first.Location, drawing.Page.GridSize);
+                foreach (var item in group.Cast<Function>().Concat(definitions))
+                {
+                    var declared = rows[Id(item)].ToArray();
+                    if (declared.Any(r => Object(r, "tagLabel").Count != 0)) continue;
+                    bool definition = !(item is Terminal) || definitions.Contains(item);
+                    // A pinless header owns no wire. Relocate its glyph as well as its caption,
+                    // including legacy sheets which placed the definition in the first column.
+                    if (definition && item.Pins.Length == 0)
+                        item.Location = anchor;
+                    if (!item.UseLocalPropertyPlacements) item.SwitchLocalPropertyPlacements(true);
+                    foreach (var prop in item.PropertyPlacements.ToArray())
+                    {
+                        int id = prop.DisplayedProperty.AsInt;
+                        // Preserve terminal numbers, pin designations, article assignments and function text.
+                        if (id == 20010 || id == 20006 || id == 20005 || id == 20009 ||
+                            (definition && (id == 1120 || id == 1220 || id == 20058)))
+                            prop.Remove();
+                    }
+                    if (!item.Equals(host)) continue;
+                    // Read-only full DT excludes the terminal number; it cannot collapse to an inherited "=".
+                    EplanApiToolkit.AppendProperty(item, Property(20006),
+                        new PointD(anchor.X - item.Location.X, anchor.Y - item.Location.Y), 1.7,
+                        G.TextBase.JustificationType.BottomRight);
+                }
             }
         }
 

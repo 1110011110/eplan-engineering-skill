@@ -1,0 +1,85 @@
+"""Public workflow contracts shared by the skill entry point and its reference guides."""
+from pathlib import Path
+import re
+import shlex
+import unittest
+
+
+ROOT = Path(__file__).resolve().parents[1]
+SKILL = "SKILL.md"
+PARTS = "references/03-dataportal-sync.md"
+WORKFLOW = "references/04-native-workflow-and-qa.md"
+BUILDER = "examples/r05-full-reference-builder.cs"
+RESOLVER = "scripts/resolve_parts.py"
+
+
+def read(document):
+    return (ROOT / document).read_text(encoding="utf-8")
+
+
+def linked_paths(document):
+    # Check which tool the document routes to. privacy_audit checks whether each link resolves.
+    return {(ROOT / document).parent.joinpath(target).resolve()
+            for target in re.findall(r"\]\(([^()\s#]+)(?:#[^()\s]+)?\)", read(document))
+            if "://" not in target}
+
+
+def sections(document):
+    return [re.sub(r"[\s`*]+", "", section)
+            for section in re.split(r"(?m)^#{1,6}\s+", read(document))]
+
+
+class SkillWorkflowContractTests(unittest.TestCase):
+    def assert_in_one_section(self, document, *patterns):
+        self.assertTrue(any(all(re.search(pattern, section, flags=re.I) for pattern in patterns)
+                            for section in sections(document)),
+                        f"{document} must explain these together: {patterns}")
+
+    def test_parts_resolution_order_and_closed_result(self):
+        for document in (SKILL, PARTS):
+            with self.subTest(document=document):
+                self.assertIn(ROOT / RESOLVER, linked_paths(document))
+                self.assert_in_one_section(document, r"resolve_parts\.py", "(?:唯一|第一|统一)(?:解析)?入口",
+                                           r"\.alk", r"\.adb",
+                                           r"local_db.*dataportal.*procedural_2d", r"RT=6",
+                                           r"resolved-parts\.json", r"100[%％]|逐件.*闭合|全部.*闭合")
+                self.assert_in_one_section(document, "模糊", "未命中|查无|未找到", "损坏|失效|断链",
+                                           "只读.*?官方.*?--check-2d.*?纯(?:净)?矢量", r"RT=6", r"\.ema")
+                self.assert_in_one_section(document, "禁|不得|不能|不可|切勿", r"PartNr", r"LoadFromMasterdata",
+                                           r"断链|失效|丢失", r"JPG|JPEG")
+
+    def test_resolver_invocations_match_cli_arguments(self):
+        commands = [shlex.split(line.strip().strip("`"))
+                    for line in read(PARTS).splitlines()
+                    if line.lstrip().lstrip("`").startswith(f"python {RESOLVER} ")]
+        for args in (
+            ["--query", "NXM-125S/3300", "NXC-50", "--output", "resolved-parts.json"],
+            ["--workbook", "intake.xlsx", "--output", "resolved-parts.json", "--region", "cn",
+             "--macro-out-dir", "macros_2d", "--fallback-procedural"],
+        ):
+            with self.subTest(arguments=args):
+                self.assertIn(["python", RESOLVER, *args], commands)
+        self.assertIn("--check-2d", read(PARTS))
+
+    def test_full_builder_and_visual_reference_are_routed_from_skill(self):
+        paths = linked_paths(SKILL)
+        self.assertIn(ROOT / BUILDER, paths)
+        self.assertIn(ROOT / "examples/r05-reference/README.md", paths)
+        pages = (10, 20, 50, 105, 150, 800)
+        self.assert_in_one_section(SKILL, "R05FullReferenceBuilder",
+                                   *(rf"/{page}(?!\d)" for page in pages))
+
+    def test_design_review_limits_pending_fields_and_requires_native_deliverables(self):
+        self.assert_in_one_section(SKILL, "design-review", "待核", "电气参数", "线长|电缆长度",
+                                   "订货号", "仅|限于|只[能可许]")
+        self.assert_in_one_section(SKILL, "design-review", "封面", "目录", "BOM|部件汇总",
+                                   "90[%％]", r"release_gate(?:\.py)?", "改名|更名")
+        self.assert_in_one_section(SKILL, "位置预留", "禁|不得|不能|不可", r"resolve_parts\.py", r"G\.Rectangle")
+
+    def test_independent_visual_repair_loop(self):
+        for document in (SKILL, WORKFLOW):
+            with self.subTest(document=document):
+                self.assert_in_one_section(document, "独立", "逐页", "高清PNG", "纯文本", "--redline-dir",
+                                           "坐标", "原厂", "归零|清零|为0")
+                self.assert_in_one_section(document, "三相|多相", "叠字|重叠", "触点映像",
+                                           "端子排", "20450", "行号|清单行", "空框")

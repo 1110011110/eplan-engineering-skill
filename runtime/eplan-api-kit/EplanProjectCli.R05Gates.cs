@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Text.RegularExpressions;
 using Eplan.EplApi.DataModel;
 using Eplan.EplApi.DataModel.EObjects;
 using G = Eplan.EplApi.DataModel.Graphics;
@@ -63,11 +64,130 @@ namespace EplanEngineering.Runtime
             }).Where(row => row.reason != null).Cast<object>().ToArray();
         }
 
+        private static DocumentType NetworkRepresentation(Function port)
+        {
+            var type = port.ManualPlacementType;
+            return type == DocumentType.Undefined ? port.Page.PageType : type;
+        }
+
+        private static Cable NetworkCable(Connection wire)
+        {
+            try
+            {
+                if (wire == null || !wire.IsValid || wire.IsTemplate || wire.KindOfWire != Connection.Enums.KindOfWire.Cable ||
+                    Read(() => wire.RepresentationType) != "Circuit") return null;
+                var points = wire.ConnectionDefPoints;
+                Cable fromPoint = null;
+                foreach (var point in points)
+                {
+                    if (point == null || !IsNativePlacedFunction(point)) continue;
+                    var assigned = point.CableDefinitionLine;
+                    if (assigned == null) continue;
+                    if (!IsNativePlacedFunction(assigned) || Symbol(assigned) != "CABDL" || String.IsNullOrWhiteSpace(assigned.Name) ||
+                        (fromPoint != null && !fromPoint.Equals(assigned))) return null;
+                    fromPoint = assigned;
+                }
+                if (fromPoint == null) return null;
+                try { return fromPoint.Equals(wire.CableDefinitionLine) ? fromPoint : null; }
+                catch (Eplan.EplApi.Base.BaseException)
+                {
+                    // The SDK explicitly requires resolving ConnectionDefPoints for a multi-CDP wire.
+                    // Every live assignment above must refer to one native object, including across wrappers.
+                    return points.Length > 1 ? fromPoint : null;
+                }
+            }
+            catch (Eplan.EplApi.Base.BaseException) { return null; }
+        }
+
+        private static bool IsNetworkEndpoint(Function function, int index)
+        {
+            if (function == null || !IsNativePlacedFunction(function) || NetworkRepresentation(function) != DocumentType.Circuit)
+                return false;
+            var pins = function.Pins;
+            if (index < 0 || index >= pins.Length) return false;
+            string pin = Read(() => pins[index].Name);
+            if (String.IsNullOrWhiteSpace(pin)) return false;
+            string symbol = Symbol(function);
+            var definition = function.FunctionDefinition;
+            bool bus = function is BusTerminal || symbol.StartsWith("NWB", StringComparison.OrdinalIgnoreCase) ||
+                (definition != null && definition.FunctionCategory == Eplan.EplApi.Base.Enums.FunctionCategory.PLCTerminal &&
+                 definition.Group == 4 && definition.Id == 1); // Native BusTerminal definition.
+            if (bus && pins.Length == 1) return true;
+            const RegexOptions options = RegexOptions.IgnoreCase | RegexOptions.CultureInvariant;
+            bool protocolPin = Regex.IsMatch(pin,
+                @"\b(PROFINET|PROFIBUS|ETHERNET|ETHERCAT|ETH|LAN|RJ45|BUS|CAN|RS[- ]?485|PN|DP)\b", options);
+            if (bus) return protocolPin || Regex.IsMatch(pin, @"\bP\d+\b", options);
+            if (!(function is PLC || function is BoxedDevice || symbol == "PLCCP" ||
+                ((symbol == "DCP" || symbol == "DCPP3") && (function.ParentFunction is PLC || function.ParentFunction is BoxedDevice))))
+                return false;
+            // A generic PLC pin's designation is editable. Its function must also carry native bus data.
+            // Function-wide metadata cannot identify a specific numbered or digital pin on a mixed device.
+            string interfaceName = Read(() => function.Properties.FUNC_PLC_BUS_INTERFACENAME);
+            string busAddress = Read(() => function.Properties.FUNC_PLC_BUS_ADDRESS);
+            bool busData = Regex.IsMatch(interfaceName + " " + busAddress, @"[\p{L}\p{N}]");
+            return (pins.Length == 1 && busData) || (protocolPin && (symbol != "PLCCP" || busData));
+        }
+
+        private static bool NetworkContinuation(InterruptionPoint point, Cable cable, Function port)
+        {
+            if (point == null || !point.IsValid || !point.IsPlaced || point.Page == null || point.IsStarSource ||
+                point.SymbolVariant == null || point.SymbolVariant.SymbolName != "BPIN" || String.IsNullOrWhiteSpace(point.Name))
+                return false;
+            var peers = point.CrossReferencedObjectsAll.OfType<InterruptionPoint>()
+                .Where(p => p.IsValid && !p.Equals(point) && p.Name == point.Name).ToArray();
+            if (peers.Length != 1) return false;
+            var peer = peers[0];
+            if (!peer.IsPlaced || peer.Page == null || peer.IsStarSource || peer.SymbolVariant == null ||
+                peer.SymbolVariant.SymbolName != "BPIN") return false;
+            var returning = peer.CrossReferencedObjectsAll.OfType<InterruptionPoint>()
+                .Where(p => p.IsValid && !p.Equals(peer) && p.Name == peer.Name).ToArray();
+            if (returning.Length != 1 || !returning[0].Equals(point)) return false;
+            // Native logical connections usually skip BPIN and expose both device pins directly.
+            // The two page designations may share a cabinet. Follow the paired point and the same native cable.
+            return peer.Page.Functions.Where(device => IsNativePlacedFunction(device) && !device.Equals(port))
+                .Any(device => device.Connections.Any(wire =>
+                wire.IsValid && !wire.IsTemplate && ((peer.Equals(wire.StartSymbolReference) && wire.StartIndex == 0 &&
+                    device.Equals(wire.EndSymbolReference) && IsNetworkEndpoint(device, wire.EndIndex)) ||
+                    (peer.Equals(wire.EndSymbolReference) && wire.EndIndex == 0 &&
+                    device.Equals(wire.StartSymbolReference) && IsNetworkEndpoint(device, wire.StartIndex))) &&
+                cable.Equals(NetworkCable(wire))));
+        }
+
+        private static bool HasNativeNetworkCable(Function port)
+        {
+            return port.Connections.Any(wire => {
+                var cable = NetworkCable(wire);
+                if (cable == null) return false;
+                bool starts = port.Equals(wire.StartSymbolReference) && wire.StartIndex == 0;
+                if (!starts && !(port.Equals(wire.EndSymbolReference) && wire.EndIndex == 0)) return false;
+                var other = starts ? wire.EndSymbolReference : wire.StartSymbolReference;
+                int index = starts ? wire.EndIndex : wire.StartIndex;
+                return other != null && !port.Equals(other) && (IsNetworkEndpoint(other as Function, index) ||
+                    (index == 0 && NetworkContinuation(other as InterruptionPoint, cable, port)));
+            });
+        }
+
+        private static bool HasCabledNetworkRepresentation(Function port)
+        {
+            if (!IsNativePlacedFunction(port) || Symbol(port) != "NWB1CPPO" || port.Pins.Length != 1) return false;
+            var type = NetworkRepresentation(port);
+            if (type == DocumentType.Circuit) return HasNativeNetworkCable(port);
+            if (type != DocumentType.Overview) return false;
+            string pin = Read(() => port.Pins[0].Name), owner = PhysicalDeviceName(port, true);
+            if (String.IsNullOrWhiteSpace(pin) || String.IsNullOrWhiteSpace(owner) || String.IsNullOrWhiteSpace(port.Name)) return false;
+            return port.CrossReferencedObjectsAll.OfType<Function>().Any(peer => IsNativePlacedFunction(peer) &&
+                NetworkRepresentation(peer) == DocumentType.Circuit && Symbol(peer) == "NWB1CPPO" && peer.Pins.Length == 1 &&
+                peer.Name == port.Name && Read(() => peer.Pins[0].Name) == pin && PhysicalDeviceName(peer, true) == owner &&
+                HasNativeNetworkCable(peer));
+        }
+
         private static object[] ZeroConnectionTerminalsGate(IEnumerable<Function> functions)
         {
             return functions.OfType<Terminal>().Where(IsNativePlacedFunction)
                 .Select(ReadTerminalConnectionEvidence)
-                .Where(row => R05GateRules.HasZeroTerminalConnections(row.Spare, row.Internal, row.External))
+                .Where(row => !row.Spare && Symbol(row.Terminal) == "NWB1CPPO" && row.Terminal.Pins.Length == 1
+                    ? !HasCabledNetworkRepresentation(row.Terminal)
+                    : R05GateRules.HasZeroTerminalConnections(row.Spare, row.Internal, row.External))
                 .Select(row => (object)new {
                     device = Device(row.Terminal), internalConnections = row.Internal, externalConnections = row.External,
                     repairHint = "Connect this terminal to its actual circuit and field endpoints. Set the spare designation only for an approved spare."

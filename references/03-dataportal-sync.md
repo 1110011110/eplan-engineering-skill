@@ -1,8 +1,19 @@
-# Data Portal 精确查号与安全库合并
+# 三级部件解析与 Data Portal 安全库合并
 
-[工程资料预检](02-excel-intake-schema.md) → 公共目录查号 → 授权宿主下载完整包 → 原生候选库验证 → 正式合并及回读。保留各阶段的输入、结果和证据，门户匹配状态、完整下载状态和合并状态分别记录。
+物料与安装板 2D 宏的唯一入口是 [`scripts/resolve_parts.py`](../scripts/resolve_parts.py)。从项目型号或已预检的 R01 工作簿启动。[工程资料预检](02-excel-intake-schema.md)
 
-本仓库提供[公开只读查号](../scripts/partscheck_match.py)以及[本机环境静态预检](../scripts/preflight_env.py)。完整包下载、库导入和恢复使用操作者在本地配置并有许可的 EPLAN 环境。以下合并契约用于实现或评估该管线。
+```bash
+python scripts/resolve_parts.py --query "NXM-125S/3300" "NXC-50" --output resolved-parts.json
+python scripts/resolve_parts.py --workbook intake.xlsx --output resolved-parts.json --region cn --macro-out-dir macros_2d --fallback-procedural
+```
+
+| 顺序 | 核实依据 | 采用来源 |
+| --- | --- | --- |
+| ① 本机部件库 | 只读模糊检索 `.alk` / `.adb`，再核对完整型号、厂家和变体。检查宏中的外部图片能否解析。禁止盲猜 `PartNr` 前缀调用 `LoadFromMasterdata()`，禁止将断链 JPG 贴图宏带入安装板。 | `local_db` |
+| ② 官方 Data Portal | 本机未命中或宏损坏时，`resolve_parts.py` 按完整型号和厂家查官方库，自动筛查 2D 数据。单独复查用 `partscheck_match.py --check-2d`，取得实际宏后核实 `RT=6` 变体和引用资源。 | `dataportal` |
+| ③ 手绘矢量宏 | 两库均无干净的 2D 宏时，启用 `--fallback-procedural`，按已核实的毫米尺寸自动生成纯矢量 `RT=6` `.ema`。在原生安装板回读外形、朝向与包围盒。 | `procedural_2d` |
+
+逐件对照输入清单与 `resolved-parts.json`。每件都须有上述一种来源及可复核的结果，安装件还须有可用外形，覆盖 100% 才算解析闭合。型号歧义、门户查询失败或采用参考尺寸（`referenceDimensions`）时，保留该条记录。补证型号，用实测或原厂尺寸复核并重生成外形，方可计为已核实落板。正式下载、库合并和备份恢复使用已授权的 EPLAN 宿主，保留各阶段的独立回执。
 
 ## 公开目录查号
 
@@ -11,11 +22,7 @@
 | 中国区 `cn` | `https://dataportal.eplan.com.cn/api` |
 | 国际区 `global` | `https://dataportal.eplan.com/api` |
 
-```bash
-python scripts/inspect_intake.py --workbook engineering-intake.xlsx --strict
-python scripts/partscheck_match.py --workbook engineering-intake.xlsx --output match-plan.json --region cn --batch-partscheck --check-2d --sheet 器件
-python scripts/partscheck_match.py --model 6GK5008-0BA10-1AB2 6ES7155-6AA01-0BN0 --brand SIE --region global --check-2d
-```
+第二级的精确匹配和 2D 筛查可通过[公开只读查号工具](../scripts/partscheck_match.py)单独诊断。以下参数与返回状态用于检查该级查询。
 
 - 工作簿可选 `器件`、`箱柜`、`电缆网络`。仅使用有独立 ID 的正式行和完整型号字段。公式、未完成选型、无效引用、重复 ID 和示例行由报告列明。器件使用母版别名时须明确标为 `引用母版`，从 `默认规则` 提取完整型号。配套附件混填字段须人工复核。多个实物使用同一型号时保留每个来源行，查询可按完整型号去重。
 - `--model` 走直接目录查询，只输出候选及匹配结果。通用线型和截面描述（例如 `TRVV 5×6`、`RVVP 3×0.5`、`CAT6`）沿用 Excel 预检的识别规则，保留在本机报告供选型复核。默认使用 `cn`，`--region` 优先于 `EPLAN_PORTAL_REGION` 和文件配置。使用 `{"brandAliases": {"供应商简称": "供应商代码"}}` 补当前地区的品牌拼写和供应商代码。[配置发现](06-config-and-sync.md)
@@ -29,22 +36,15 @@ python scripts/partscheck_match.py --model 6GK5008-0BA10-1AB2 6ES7155-6AA01-0BN0
 
 ## 面板 2D 数据预筛查
 
-`--check-2d` 默认使用 6 个线程，每个门户 ID 查询一次，报告保持输入顺序。用 `--concurrency 1` 对比串行。可用 `--cache-file` 指定仓库外的目录元数据文件，`--cache-ttl-hours` 控制有效期，默认 24 小时。缓存键包含区域与门户 ID，失败或未知状态会重新请求。正式部件的版本和入库校验继续使用本轮返回的精确身份。
+`partscheck_match.py --check-2d` 默认使用 6 个线程，每个门户 ID 查询一次，报告保持输入顺序。用 `--concurrency 1` 对比串行。可用 `--cache-file` 指定仓库外的目录元数据文件，`--cache-ttl-hours` 控制有效期，默认 24 小时。缓存键包含区域与门户 ID，失败或未知状态会重新请求。正式部件的版本和入库校验继续使用本轮返回的精确身份。
 
-需要寻找同外形或同系列候选时，可用 `GET /parts?filter[data_types]=2d_graphical_data&filter[data_supplier]=<供应商>&search=<关键词>` 预筛。`--check-2d` 对精确候选调用 `GET /parts/{id}?include=data_types,graphic_macro,group_symbol_macro`，检查明确的 `2d_graphical_data` 标识。`available` 表示目录声明有 2D 数据，`not_listed` 表示可辨认的数据类型中未列出，`unknown` 表示元数据不足。保留目录筛查和下载后的原生放置证据。
+`--check-2d` 对精确候选调用 `GET /parts/{id}?include=data_types,graphic_macro,group_symbol_macro`，检查明确的 `2d_graphical_data` 标识。`available` 表示目录声明有 2D 数据，`not_listed` 表示可辨认的数据类型中未列出，`unknown` 表示元数据不足。保留目录筛查和下载后的原生放置证据。
 
 文件名中的 `_2D.ema`、宏关联和缩略图不足以确定面板表示类型。下载后用 EPLAN 核 `RT=6`、变体、安装包围盒及端口，区分原理图宏和 `RT=10` 3D 内容。以真实图纸、原厂手册及面板放置回读为准。
 
-缺少可放置的 2D 外形时，按以下顺序补充。全过程保留实购部件号、订货号、厂商和电气参数。
+第三级自绘保留实购部件号、订货号、厂商和电气参数。按原厂资料核对安装孔位、接口和识别特征，用 `normalize_2d_macro.py --check` 检查宏副本。入库前核对变体与宏表示，保留原生重开证据。[原生宏与线型](05-eplan-api-playbook.md) · [离线宏质检](../scripts/normalize_2d_macro.py)
 
-1. 取门户精确型号的完整包，核实原厂自带的 `RT=6` 面板宏。
-2. 找同品牌同外形国际版或同系列的真 2D 宏，确认尺寸、朝向和接口位置一致。
-3. 用用户确认的同规格替代图形，记下来源、批准记录与适用范围。
-4. 依据原厂手册的毫米尺寸绘制细线 `RT=6` `.ema`，核对安装孔位和接口。线宽、颜色和线型属性见[原生 API 实战](05-eplan-api-playbook.md)。
-
-需要自绘时用 `create-2d-macro` 按核验的原厂尺寸和识别特征生成原生宏。已持有的 `.ema` 可先运行 `normalize_2d_macro.py --check`，再针对允许处置的宏副本修复笔型和路径。入库前交叉核对部件变体与宏表示，保留原生重开证据。[离线宏质检](../scripts/normalize_2d_macro.py)
-
-确认后把 `.ema` 固化到受管系统宏目录。经 `.zw6` 备份后更新原部件精确变体的宏路径和经核实的宽、高、深。记录图形来源，后续工程可复用。替代图形的候选身份与原实购物料身份独立记录。
+需要复用至其他项目且已获共享库写入授权时，按后文流程备份 `.zw6`，把 `.ema` 固化到受管宏目录。只更新已核准变体的宏路径和经核实的宽、高、深，保留图形来源。
 
 ## 授权下载和完整性
 

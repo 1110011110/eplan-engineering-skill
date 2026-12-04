@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using Eplan.EplApi.Base;
 using Eplan.EplApi.DataModel;
+using Eplan.EplApi.DataModel.EObjects;
 using G = Eplan.EplApi.DataModel.Graphics;
 
 namespace EplanEngineering.Runtime
@@ -39,6 +40,11 @@ namespace EplanEngineering.Runtime
                 if (align.Length != 0)
                     label.Justification = ParseTextJustification(align);
             }
+            FitTerminalStripLabels(drawing);
+            FitInterruptionReferenceLabels(drawing);
+            PlaceFieldLocationBoxes(drawing);
+            FitFieldCableLabels(drawing);
+            ArrangePlcRelayContactImages(drawing);
         }
 
         private static void PlaceSpecLocationBox(Drawing drawing, IDictionary<string, object> loc)
@@ -56,6 +62,14 @@ namespace EplanEngineering.Runtime
             box.SetLogicalArea(bottomLeft, topRight);
             box.Name = "=" + plant + "+" + location;
             box.VisibleName = "+" + location;
+            // Style the native SC border. A second rectangle would print over its dashes.
+            var border = box.GetGraphics() as G.GraphicalPlacement;
+            if (border != null)
+            {
+                var pen = border.Pen;
+                pen.StyleId = 1;
+                border.Pen = pen;
+            }
             box.SwitchLocalPropertyPlacements(true);
             foreach (var existing in box.PropertyPlacements.ToArray()) existing.Remove();
             var tagPos = Object(loc, "tagOffset");
@@ -72,6 +86,210 @@ namespace EplanEngineering.Runtime
                 string align = Name(loc, "labelAlign");
                 t.Justification = align.Length != 0 ? ParseTextJustification(align) : G.TextBase.JustificationType.TopCenter;
             }
+        }
+
+        private struct DetailRegion
+        {
+            internal double Left, Bottom, Right, Top;
+
+            internal DetailRegion(double x1, double y1, double x2, double y2)
+            {
+                Left = Math.Min(x1, x2); Right = Math.Max(x1, x2);
+                Bottom = Math.Min(y1, y2); Top = Math.Max(y1, y2);
+            }
+
+            internal bool Touches(DetailRegion other)
+            {
+                return Left <= other.Right && Right >= other.Left && Bottom <= other.Top && Top >= other.Bottom;
+            }
+
+            internal static DetailRegion Bounds(IEnumerable<PointD> corners)
+            {
+                var points = corners.ToArray();
+                return new DetailRegion(points.Min(p => p.X), points.Min(p => p.Y),
+                    points.Max(p => p.X), points.Max(p => p.Y));
+            }
+
+            internal static DetailRegion Bounds(RectangleD rectangle)
+            {
+                return new DetailRegion(rectangle.LowerLeft.X, rectangle.LowerLeft.Y,
+                    rectangle.UpperRight.X, rectangle.UpperRight.Y);
+            }
+        }
+
+        // Use declared installation locations and actual native identities. A cabinet on
+        // the sheet may contain a relay for a field load without belonging inside its box.
+        private static void PlaceFieldLocationBoxes(Drawing drawing)
+        {
+            // Network pages group endpoints in their own device/port cards.
+            if (drawing.Spec.Section == "networkPages") return;
+            var members = new Dictionary<string, List<Function>>(StringComparer.OrdinalIgnoreCase);
+            var explicitBoxes = drawing.Page.AllPlacements.OfType<LocationBox>().ToArray();
+            var functions = drawing.Page.Functions.Where(f => f.IsPlaced && f.IsValid).ToArray();
+            var assigned = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var row in Table(drawing.Spec.Value, "placements"))
+            {
+                SymbolReference reference;
+                IDictionary<string, object> device;
+                if (!drawing.Devices.TryGetValue(Name(row, "deviceId"), out device) ||
+                    !drawing.Functions.TryGetValue(Name(row, "id"), out reference)) continue;
+                var target = reference as Function;
+                if (target == null || target is Terminal || target is TerminalStrip || target is ConnectionDefinitionPoint || target is Cable) continue;
+                string tag = First(row, "tag", "name");
+                if (tag.Length == 0) tag = First(device, "tag", "deviceTag");
+                string full = target.Name;
+                int plus = full.IndexOf('+'), dash = plus < 0 ? -1 : full.IndexOf('-', plus + 1);
+                if (plus < 0 || dash <= plus + 1) continue;
+                string location = full.Substring(plus + 1, dash - plus - 1);
+                string declared = First(device, "actualLocation", "cabinet").TrimStart('+');
+                if (tag.IndexOf('+') < 0 && Structure.IsMatch(declared))
+                    location = declared;
+                if (String.Equals(location, drawing.Spec.Cabinet, StringComparison.OrdinalIgnoreCase)) continue;
+                string structure = full.Substring(0, plus + 1) + location;
+                string desired = structure + full.Substring(dash);
+                List<Function> group;
+                if (!members.TryGetValue(structure, out group))
+                    members.Add(structure, group = new List<Function>());
+                // A compact tag may be reused in two field boxes. Move only its own
+                // placement and a matching native device box enclosing this placement.
+                foreach (var function in functions.Where(f => f.Equals(target) ||
+                    (f.Name == full && f is BoxedDevice && ((BoxedDevice)f).IsFunctionInside(target))))
+                {
+                    if (!assigned.Add(Id(function))) continue;
+                    if (function.Name != desired) function.Name = desired;
+                    if (function.Equals(target) && (function.IsMainFunction || function.VisibleName.Length != 0))
+                    {
+                        function.VisibleName = desired.Substring(plus);
+                        if (function.Name != desired) function.Name = desired;
+                    }
+                    if (!explicitBoxes.Any(box => box.Name == structure && box.IsPointInsideLogicalArea(function.Location)))
+                        group.Add(function);
+                }
+            }
+            foreach (var group in members.Where(pair => pair.Value.Count != 0))
+            {
+                var ids = new HashSet<string>(group.Value.Select(Id), StringComparer.Ordinal);
+                var obstacles = drawing.Functions.Values.Where(f => !ids.Contains(Id(f)))
+                    .Select(f => DetailRegion.Bounds(f.GetBoundingBox())).ToList();
+                obstacles.AddRange(drawing.Page.AllPlacements.OfType<Cable>().Select(c => DetailRegion.Bounds(c.GetLogicalArea())));
+                obstacles.AddRange(drawing.Page.AllPlacements.OfType<LocationBox>().Select(b => DetailRegion.Bounds(b.GetLogicalArea())));
+                FitFieldBox(drawing, group.Key, group.Value.ToArray(), obstacles);
+            }
+        }
+
+        private static void FitFieldBox(Drawing drawing, string structure, Function[] members, List<DetailRegion> obstacles)
+        {
+            var body = DetailRegion.Bounds(members.SelectMany(f => f.GetBoundingBox()));
+            var frame = EplanProjectCli.VerifiedDrawingBounds(drawing.Page);
+            foreach (double pad in new[] { 3.0, 1.5 })
+            {
+                var box = new DetailRegion(body.Left - pad, body.Bottom - pad, body.Right + pad, body.Top + pad + 4);
+                if ((frame != null && (box.Left < frame[0] || box.Right > frame[2] ||
+                    box.Bottom < frame[1] || box.Top > frame[3])) || obstacles.Any(box.Touches)) continue;
+                int plus = structure.IndexOf('+');
+                PlaceSpecLocationBox(drawing, new Dictionary<string, object> {
+                    { "plant", structure.Substring(0, plus).TrimStart('=') }, { "location", structure.Substring(plus + 1) },
+                    { "x", box.Left }, { "y", box.Bottom }, { "width", box.Right - box.Left }, { "height", box.Top - box.Bottom }
+                });
+                obstacles.Add(box);
+                return;
+            }
+            if (members.Length == 1)
+                throw new ArgumentException("No clear structure box around " + members[0].Name +
+                    ". Separate the field device from the cabinet boundary or provide its reviewed location box.");
+            var sorted = body.Right - body.Left >= body.Top - body.Bottom ?
+                members.OrderBy(f => f.Location.X) : members.OrderBy(f => f.Location.Y);
+            var ordered = sorted.ToArray();
+            int cut = ordered.Length / 2;
+            FitFieldBox(drawing, structure, ordered.Take(cut).ToArray(), obstacles);
+            FitFieldBox(drawing, structure, ordered.Skip(cut).ToArray(), obstacles);
+        }
+
+        private static void FitFieldCableLabels(Drawing drawing)
+        {
+            var valves = new HashSet<string>(Table(drawing.Spec.Value, "valveCables")
+                .Concat(Table(Object(drawing.Spec.Value, "circuitTopology"), "valveCables"))
+                .Select(row => drawing.Tag(Required(row, "tag"))), StringComparer.Ordinal);
+            // Strand cables already carry native connector designations. Label their
+            // individual core points, never the shared trunk. Network links own their layout.
+            var cables = drawing.Cables.Where(c => valves.Contains(c.Name) || drawing.Spec.Section == "servoPages").ToArray();
+            if (cables.Length == 0) return;
+            var occupied = drawing.PathSegments.Select(s => new DetailRegion(s.Item1.X, s.Item1.Y, s.Item2.X, s.Item2.Y)).ToList();
+            var definitions = drawing.Page.AllPlacements.OfType<Cable>().Where(c => c.IsPlaced && c.IsValid).ToArray();
+            occupied.AddRange(definitions.Select(c => DetailRegion.Bounds(c.GetLogicalArea())));
+            var frame = EplanProjectCli.VerifiedDrawingBounds(drawing.Page);
+            var points = drawing.Page.Functions.OfType<ConnectionDefinitionPoint>().Where(p => p.IsPlaced)
+                .ToLookup(p => p.Name, StringComparer.Ordinal);
+            foreach (var main in cables)
+            {
+                var line = DetailRegion.Bounds(main.GetLogicalArea());
+                var crossing = new PointD((line.Left + line.Right) / 2, (line.Bottom + line.Top) / 2);
+                string full = main.Name;
+                int plus = full.IndexOf('+');
+                string shown = plus < 0 ? full : full.Substring(plus);
+                main.VisibleName = shown;
+                if (main.Name != full) main.Name = full;
+                // Both the valve and strand generators have already selected local
+                // properties. Switching again would reinstate the symbol's defaults.
+                var tag = main.PropertyPlacements.FirstOrDefault(p => p.DisplayedProperty.AsInt == 20010);
+                foreach (var duplicate in main.PropertyPlacements.Where(p => p.DisplayedProperty.AsInt == 20010 &&
+                    (tag == null || !p.Equals(tag))).ToArray()) duplicate.Remove();
+                if (tag == null)
+                    tag = EplanApiToolkit.AppendProperty(main, Property(20010), new PointD(0, 0), 1.5, G.TextBase.JustificationType.MiddleLeft);
+                FitCableText(main, tag, crossing, shown, false, occupied, frame);
+                foreach (var point in points[full])
+                {
+                    if (!valves.Contains(full) && Near(crossing.X, point.Location.X) && Near(crossing.Y, point.Location.Y))
+                        continue;
+                    point.SwitchLocalPropertyPlacements(true);
+                    // 31011 is the connection designation, 31002 its cross-section.
+                    // CableCoreMap writes the physical color/number to 31004, including after regeneration.
+                    foreach (var old in point.PropertyPlacements.ToArray()) old.Remove();
+                    var coreLabel = EplanApiToolkit.AppendProperty(point, Property(31004), new PointD(0, 0), 1.45,
+                        G.TextBase.JustificationType.MiddleRight);
+                    string core = drawing.ExpectedCableConnections.Where(e => e.Item3.Equals(main))
+                        .Select(e => e.Item4).OrderByDescending(s => s.Length).FirstOrDefault() ?? "1";
+                    FitCableText(point, coreLabel, point.Location, core, true, occupied, frame);
+                }
+            }
+        }
+
+        private static void FitCableText(SymbolReference owner, G.PropertyPlacement text, PointD anchor, string sample,
+            bool core, List<DetailRegion> occupied, double[] frame)
+        {
+            // A core value can be empty until Generate.Connections. Reserve the
+            // longest planned core caption even during that first geometry pass.
+            double width = Math.Max(1.8, sample.Sum(c => c > 127 ? 1.7 : 1.05));
+            text.IsDocked = false;
+            text.IsVisible = true;
+            text.Height = core ? 1.45 : 1.5;
+            text.Rotation = 0;
+            PointD[] measured;
+            try { measured = text.GetBoundingBox(); }
+            catch (InvalidOperationException) { measured = null; } // No glyph extent before the first connection update.
+            double height = 2.2;
+            if (measured != null && measured.Length >= 2)
+            {
+                // Consume dimensions only. Property placements use owner-relative
+                // offsets, whereas the wire and frame obstacles are in page coordinates.
+                width = Math.Max(width, Math.Abs(measured[1].X - measured[0].X));
+                height = Math.Max(height, Math.Abs(measured[1].Y - measured[0].Y));
+            }
+            foreach (double dy in new[] { 2.5, -2.5, 5.0, -5.0 })
+                foreach (int side in core ? new[] { -1, 1 } : new[] { 1, -1 })
+                {
+                    double x = anchor.X + side * (core ? 1.4 : 3.8), y = anchor.Y + dy;
+                    double end = x + side * width;
+                    var bounds = new DetailRegion(x, y - height / 2, end, y + height / 2);
+                    text.Location = new PointD(x - owner.Location.X, y - owner.Location.Y);
+                    text.Justification = side > 0 ? G.TextBase.JustificationType.MiddleLeft : G.TextBase.JustificationType.MiddleRight;
+                    if (occupied.Any(bounds.Touches) || (frame != null && (bounds.Left < frame[0] ||
+                        bounds.Right > frame[2] || bounds.Bottom < frame[1] || bounds.Top > frame[3]))) continue;
+                    occupied.Add(bounds);
+                    return;
+                }
+            throw new ArgumentException("No free cable text position for " + sample +
+                ". Increase the cable lane spacing or split this page.");
         }
 
         private static void PlaceSpecGraphic(Page page, IDictionary<string, object> shape)

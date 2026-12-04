@@ -62,10 +62,10 @@ namespace EplanEngineering.Runtime
                 {
                     // A newly placed symbol may not have an article-reference record until the builder commits.
                     // EPLAN materializes the indexed article properties when it saves the function.
-                    string current = function.Properties.FUNC_ARTICLE_PARTNR[1];
+                    string current = function.Properties.FUNC_ARTICLE_PARTNR[1].IsEmpty ? "" : (string)function.Properties.FUNC_ARTICLE_PARTNR[1];
                     if ((!String.IsNullOrWhiteSpace(current) &&
                          !String.Equals(current, partNumber, StringComparison.OrdinalIgnoreCase)) ||
-                        !page.Project.Articles.Any(article =>
+                        !EplanProjectCli.SafeProjectArticles(page.Project).Any(article =>
                             String.Equals(article.PartNr, partNumber, StringComparison.OrdinalIgnoreCase) &&
                             String.Equals(article.VariantNr, articleVariant, StringComparison.OrdinalIgnoreCase)))
                         throw;
@@ -108,16 +108,44 @@ namespace EplanEngineering.Runtime
         public static void ArrangeLeftLabels(Function function, double left = -4, double top = 4,
             double spacing = 2.8, double height = 1.6)
         {
+            // EPLAN may abbreviate the displayed DT to an empty inherited component.
+            // Preserve the identifying name while requesting the location-qualified caption.
+            string full = function.Name;
+            int location = full.IndexOf('+');
+            string desired = location >= 0 ? full.Substring(location) : full;
+            if (location >= 0 && function.VisibleName != desired)
+            {
+                function.VisibleName = desired;
+                if (function.Name != full) function.Name = full;
+                if (function.Name != full) throw new InvalidOperationException("Device tag changed while arranging labels: " + full);
+            }
+            bool visibleTag = !String.IsNullOrWhiteSpace(function.VisibleName) && function.VisibleName != "=" &&
+                (location < 0 || function.VisibleName == desired);
+            if (!function.UseLocalPropertyPlacements) function.SwitchLocalPropertyPlacements(true);
+            foreach (var old in function.PropertyPlacements.Where(label =>
+                IsLeftLabelProperty(label.DisplayedProperty.AsInt)).ToArray())
+                old.Remove();
+
             var align = G.TextBase.JustificationType.TopRight;
-            ReplaceLabel(function, Property(20010), new PointD(left, top), height, align);
-            ReplaceLabel(function, Properties.Function.FUNC_TEXT, new PointD(left, top - spacing), height, align);
-            if (function.ArticleReferences.Length != 0)
+            EplanApiToolkit.AppendProperty(function, Property(visibleTag ? 20010 : 20006), new PointD(left, top), height, align);
+            AnyPropertyId text = function.Properties.FUNC_TEXT.IsEmpty ?
+                Properties.Function.FUNC_TEXT_AUTOMATIC : Properties.Function.FUNC_TEXT;
+            EplanApiToolkit.AppendProperty(function, text, new PointD(left, top - spacing), height, align);
+            if (function.ArticleReferences.Length != 0 || !function.Properties.FUNC_ARTICLE_PARTNR[1].IsEmpty)
                 ShowArticlePartNr(function, new PointD(left, top - 2 * spacing), height, align);
+        }
+
+        private static bool IsLeftLabelProperty(int id)
+        {
+            // The visible / identifying DT, DT components, manual / automatic function
+            // text and indexed article fields compete for the same three positions.
+            return id == 20005 || id == 20006 || id == 20009 || id == 20010 || id == 20012 ||
+                id == 20011 || id == 20031 || id == 20100 || id == 20101 || id == 20106;
         }
 
         public static void ShowPins(Function function, double offsetX = -2, double height = 1.6)
         {
-            function.SwitchLocalPropertyPlacements(true);
+            if (!function.UseLocalPropertyPlacements) function.SwitchLocalPropertyPlacements(true);
             foreach (var label in function.PropertyPlacements.Where(item => item.DisplayedProperty.AsInt == 20022).ToArray())
                 label.Remove();
             for (short index = 1; index <= function.Pins.Length; index++)
@@ -126,7 +154,7 @@ namespace EplanEngineering.Runtime
                 double offsetY = pin.Y >= 0 ? .5 : -.5;
                 var property = Property(20022);
                 property.Index = index;
-                EplanApiToolkit.ShowProperty(function, property, new PointD(pin.X + offsetX, pin.Y + offsetY),
+                EplanApiToolkit.AppendProperty(function, property, new PointD(pin.X + offsetX, pin.Y + offsetY),
                     height, pin.Y >= 0 ? G.TextBase.JustificationType.BottomRight : G.TextBase.JustificationType.TopRight);
             }
         }
@@ -286,14 +314,83 @@ namespace EplanEngineering.Runtime
                 throw new ArgumentException("Supply the verified native N-terminal function definition.", "functionDefinition");
             if (functionDefinition != null && functionDefinition.FunctionCategory != Eplan.EplApi.Base.Enums.FunctionCategory.Terminal)
                 throw new ArgumentException("The supplied function definition must belong to the Terminal category.", "functionDefinition");
-            symbol = symbol ?? (kind == TerminalKind.ProtectiveEarth ? "X2_PE" : "X2_NB");
-            var terminal = (Terminal)SymbolReference.Create(Variant(page, "IEC_symbol", symbol, variant), page);
-            if (functionDefinition != null) terminal.FunctionDefinition = functionDefinition;
-            terminal.Location = origin;
-            terminal.Name = stripTag + ":" + designation;
-            terminal.IsMainTerminal = isMainTerminal;
-            if (!String.IsNullOrWhiteSpace(description)) terminal.Properties.FUNC_TEXT = Localized(description);
-            return terminal;
+            SymbolVariant resolved;
+            if (symbol != null)
+                resolved = Variant(page, "IEC_symbol", symbol, variant);
+            else if (kind == TerminalKind.ProtectiveEarth)
+            {
+                try { resolved = Variant(page, "IEC_symbol", "X2_PE", variant); }
+                catch (InvalidOperationException) { resolved = Variant(page, "IEC_symbol", "X2_NB", variant); }
+                catch (ArgumentException) { resolved = Variant(page, "IEC_symbol", "X2_NB", variant); }
+                catch (KeyNotFoundException) { resolved = Variant(page, "IEC_symbol", "X2_NB", variant); }
+            }
+            else
+                resolved = Variant(page, "IEC_symbol", "X2_NB", variant);
+            var placed = SymbolReference.Create(resolved, page);
+            try
+            {
+                var terminal = (Terminal)placed;
+                if (kind == TerminalKind.ProtectiveEarth)
+                {
+                    try { ConfigureProtectiveEarthTerminal(terminal, page.Project, functionDefinition); }
+                    catch (Exception error)
+                    {
+                        throw new InvalidOperationException("Cannot create PE terminal " + stripTag + ":" + designation +
+                            " using " + resolved.SymbolName + ". " + error.Message, error);
+                    }
+                }
+                else if (functionDefinition != null)
+                    terminal.FunctionDefinition = functionDefinition;
+                terminal.Location = origin;
+                terminal.Name = stripTag + ":" + designation;
+                terminal.IsMainTerminal = isMainTerminal;
+                if (!String.IsNullOrWhiteSpace(description)) terminal.Properties.FUNC_TEXT = Localized(description);
+                return terminal;
+            }
+            catch
+            {
+                if (placed != null && placed.IsValid) placed.Remove();
+                throw;
+            }
+        }
+
+        private static void ConfigureProtectiveEarthTerminal(Terminal terminal, Project project, FunctionDefinition requested)
+        {
+            var category = Eplan.EplApi.Base.Enums.FunctionCategory.Terminal;
+            var pe = Eplan.EplApi.Base.Enums.PinPotentialType.PE;
+            // The numeric constructor resolves a definition from this project's
+            // function-definition library and throws if the entry does not exist.
+            bool nativePeSymbol = String.Equals(terminal.SymbolVariant.SymbolName, "X2_PE", StringComparison.OrdinalIgnoreCase);
+            var original = terminal.FunctionDefinition;
+            // Terminal 100/6/3 bonds both conductors to the mounting rail.
+            var expected = requested ?? (nativePeSymbol ? original : new FunctionDefinition(project, category, 6, 3));
+            if (expected == null || expected.FunctionCategory != category)
+                throw new InvalidOperationException("The selected native PE terminal has no terminal function definition.");
+            bool nativeDefinition = nativePeSymbol && original != null && original.FunctionCategory == category &&
+                expected.Group == original.Group && expected.Id == original.Id;
+            if (!nativeDefinition)
+            {
+                // Verify the candidate in the project library, not via mutable potentials
+                // inherited from the symbol or a previous function definition.
+                var definedPins = expected.ConnectionPoints;
+                if (definedPins.Length < 2 || definedPins.Any(pin => pin.PinPotential != pe))
+                    throw new InvalidOperationException("Alternative terminal definition " + expected.Group + "/" + expected.Id +
+                        " does not define protective-earth connection points.");
+            }
+            if (!nativeDefinition) terminal.FunctionDefinition = expected;
+            var actual = terminal.FunctionDefinition;
+            if (actual == null || actual.FunctionCategory != category || actual.Group != expected.Group || actual.Id != expected.Id)
+                throw new InvalidOperationException("PE function-definition readback failed for Terminal " +
+                    expected.Group + "/" + expected.Id + ".");
+            var pins = terminal.Pins;
+            if (pins.Length < 2)
+                throw new InvalidOperationException("A PE feed-through terminal requires two conducting pins.");
+            foreach (var pin in pins)
+                if (pin.PinPotential != pe) pin.PinPotential = pe;
+            var saved = terminal.Pins;
+            if (saved.Length != pins.Length || saved.Any(pin => pin.PinPotential != pe))
+                throw new InvalidOperationException("Native PE pin-potential readback failed for Terminal " +
+                    actual.Group + "/" + actual.Id + ".");
         }
 
         public static ConnectionDefinitionPoint AddWireNumber(Page page, string designation, PointD origin,
@@ -332,8 +429,8 @@ namespace EplanEngineering.Runtime
             {
                 case TeeStem.Down: return AddTee(page, origin, "TLRU", 0);
                 case TeeStem.Right: return AddTee(page, origin, "TOUR", 0);
-                case TeeStem.Up: return AddTee(page, origin, "TLRU", 2);
-                case TeeStem.Left: return AddTee(page, origin, "TOUR", 2);
+                case TeeStem.Up: return AddTee(page, origin, "TLRO", 0);
+                case TeeStem.Left: return AddTee(page, origin, "TOUL", 0);
                 default: throw new ArgumentOutOfRangeException("stem");
             }
         }
@@ -501,11 +598,15 @@ namespace EplanEngineering.Runtime
         private static G.PropertyPlacement ReplaceLabel(SymbolReference symbol, AnyPropertyId property, PointD offset,
             double height, G.TextBase.JustificationType align)
         {
-            symbol.SwitchLocalPropertyPlacements(true);
-            foreach (var existing in symbol.PropertyPlacements.Where(item =>
-                item.DisplayedProperty.AsInt == property.AsInt && item.DisplayedProperty.Index == property.Index).ToArray())
+            if (!symbol.UseLocalPropertyPlacements) symbol.SwitchLocalPropertyPlacements(true);
+            foreach (var existing in symbol.PropertyPlacements.Where(item => {
+                AnyPropertyId shown = item.DisplayedProperty;
+                if (property.AsInt == 20011 || property.AsInt == 20031)
+                    return shown.AsInt == 20011 || shown.AsInt == 20031;
+                return shown.AsInt == property.AsInt && shown.Index == property.Index;
+            }).ToArray())
                 existing.Remove();
-            return EplanApiToolkit.ShowProperty(symbol, property, offset, height, align);
+            return EplanApiToolkit.AppendProperty(symbol, property, offset, height, align);
         }
     }
 }

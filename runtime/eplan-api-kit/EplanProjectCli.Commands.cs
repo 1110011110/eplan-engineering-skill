@@ -476,7 +476,11 @@ namespace EplanEngineering.Runtime
                 titleChanges = ApplyProjectTitleBlock(project, specification, out requestedEditor);
                 result = EplanStandardGenerators.Generate(project, specification, pages, cabinets, cache);
             }
-            finally { project.Close(); }
+            finally
+            {
+                try { ClearProjectArticleState(project); }
+                finally { project.Close(); }
+            }
             if (titleChanges.Count > 0 || !String.IsNullOrWhiteSpace(requestedEditor))
             {
                 var reopened = manager.OpenProject(input, ProjectManager.OpenMode.ReadOnly, false);
@@ -746,16 +750,28 @@ namespace EplanEngineering.Runtime
             var panels = page.Functions.Where(item => Symbol(item) == "PAN").ToArray();
             var items = page.Functions.Where(item => Symbol(item) == "PANP").ToArray();
             var reports = PanelLegendReferences(page).ToArray();
-            var details = items.Select(item => new PanelLegendItem
-            {
-                objectId = Id(item),
-                device = item.Name,
-                order = Read(() => item.Properties.FUNC_ARTICLEPLACEMENT_CAPTIONID),
-                functionText = Read(() => item.Properties.FUNC_TEXT),
-                part = Read(() => item.Properties.FUNC_ARTICLE_PARTNR[1])
+            var plateBounds = panels.Select(p => new { plate = p, box = Bounds.Of(p.GetBoundingBox()) })
+                .Where(p => p.box != null).ToArray();
+            var details = items.Select(item => {
+                var b = Bounds.Of(item.GetBoundingBox());
+                var owners = plateBounds.Where(p => b != null && b.Left >= p.box.Left - .01 && b.Right <= p.box.Right + .01 &&
+                    b.Bottom >= p.box.Bottom - .01 && b.Top <= p.box.Top + .01).ToArray();
+                var fd = item.FunctionDefinition;
+                return new PanelLegendItem {
+                    objectId = Id(item), device = item.Name,
+                    order = Read(() => item.Properties.FUNC_ARTICLEPLACEMENT_CAPTIONID),
+                    functionText = Read(() => item.Properties.FUNC_TEXT),
+                    part = Read(() => item.Properties.FUNC_ARTICLE_PARTNR[1]),
+                    terminalNumber = Read(() => item.Properties.FUNC_PINORTERMINALNUMBER),
+                    panel = owners.Length == 1 ? owners[0].plate.Name : null,
+                    kind = fd != null && fd.FunctionCategory == Eplan.EplApi.Base.Enums.FunctionCategory.ArticlePlacement &&
+                        fd.Group == 1 ? fd.Id : -1,
+                    left = b == null ? 0 : b.Left, right = b == null ? 0 : b.Right,
+                    centerY = b == null ? 0 : (b.Bottom + b.Top) / 2
+                };
             }).ToArray();
             valid = panels.Length > 0 && items.Length > 0 && reports.Length > 0 &&
-                items.All(item => !item.IsMainFunction) && details.All(item => !String.IsNullOrWhiteSpace(item.functionText));
+                items.All(item => !item.IsMainFunction);
             var records = new List<object>();
             var coveredItems = new HashSet<string>(StringComparer.Ordinal);
             foreach (var report in reports)
@@ -772,10 +788,54 @@ namespace EplanEngineering.Runtime
                     fourColumns, matchedRows = rows.Length, fourColumnEvidence = rows
                 });
             }
+            int matchedRows = coveredItems.Count;
+            if (matchedRows < details.Length && details.Any(d => d.kind == 3 && String.IsNullOrWhiteSpace(d.order))) {
+                var installed = page.Project.Pages.Where(p => IsNativeSchematic(p.PageType)).SelectMany(p => p.Functions)
+                    // EPLAN 2027 reports IsTemplate=true on the placed ST 2,5 when it covers its exact
+                    // article template. Require a native placed schematic symbol and a real strip instead.
+                    .OfType<Eplan.EplApi.DataModel.EObjects.Terminal>().Where(t => t.IsValid && t.IsPlaced && t.IsMainTerminal &&
+                        !String.IsNullOrWhiteSpace(Symbol(t)) &&
+                        t.FunctionDefinition.FunctionCategory == Eplan.EplApi.Base.Enums.FunctionCategory.Terminal &&
+                        t.TerminalStrip != null && t.TerminalStrip.IsValid)
+                    .ToLookup(t => t.TerminalStrip.Name, t => new KeyValuePair<string,string>(t.Name,
+                        Read(() => t.Properties.FUNC_ARTICLE_PARTNR[1])), StringComparer.Ordinal);
+                var orders = details.Where(d => !String.IsNullOrWhiteSpace(d.order)).ToLookup(d => d.order.Trim());
+                foreach (var strip in details.GroupBy(d => (d.device ?? "").Split(':')[0])) {
+                    var first = strip.OrderBy(d => d.left).First();
+                    if (!String.IsNullOrWhiteSpace(first.order) && orders[first.order.Trim()].Count() == 1)
+                        CoverTerminalStripMembers(strip.ToArray(), installed[strip.Key].ToArray(), coveredItems);
+                }
+            }
             valid &= coveredItems.Count == details.Length;
             return new { name = page.Name, passed = valid, panels = panels.Length, placements = items.Length,
                 populatedFunctionTexts = details.Count(item => !String.IsNullOrWhiteSpace(item.functionText)),
-                functionTextProperty = 20011, matchedPlacements = coveredItems.Count, items = details, reports = records };
+                functionTextProperty = 20011, matchedLegendRows = matchedRows, matchedPlacements = coveredItems.Count, items = details, reports = records };
+        }
+
+        private static void CoverTerminalStripMembers(PanelLegendItem[] strip, KeyValuePair<string,string>[] schematic, HashSet<string> covered)
+        {
+            var sequence = strip.OrderBy(d => d.left).ToArray();
+            var first = sequence[0];
+            int dash = (first.device ?? "").IndexOf('-');
+            if (sequence.Length < 2 || String.IsNullOrEmpty(first.panel) || dash <= 0 ||
+                !first.panel.StartsWith(first.device.Substring(0, dash + 1), StringComparison.Ordinal) ||
+                !covered.Contains(first.objectId) || first.kind != 1 || String.IsNullOrWhiteSpace(first.order) ||
+                String.IsNullOrWhiteSpace(first.functionText)) return;
+            // One real main terminal and one matching part per mounted position. A device name
+            // or a blank caption alone is insufficient to waive a native four-column row.
+            if (sequence.Any(d => String.IsNullOrWhiteSpace(d.part)) || schematic.Select(p => p.Key).Distinct().Count() != schematic.Length ||
+                !sequence.Select(d => d.part).OrderBy(s => s, StringComparer.OrdinalIgnoreCase).SequenceEqual(
+                    schematic.Select(p => p.Value).OrderBy(s => s, StringComparer.OrdinalIgnoreCase), StringComparer.OrdinalIgnoreCase)) return;
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+            for (int i = 1; i < sequence.Length; i++) {
+                var member = sequence[i];
+                if (member.kind != 3 || member.panel != first.panel || !String.IsNullOrWhiteSpace(member.order) ||
+                    Math.Abs(member.centerY - first.centerY) > .1 || Math.Abs(member.left - sequence[i-1].right) > .25) return;
+                string terminal = member.device.Contains(":") ? member.device : first.device + ":" + member.terminalNumber;
+                if (!seen.Add(terminal) || !schematic.Any(p => p.Key == terminal &&
+                    String.Equals(p.Value, member.part, StringComparison.OrdinalIgnoreCase))) return;
+            }
+            covered.UnionWith(sequence.Select(d => d.objectId));
         }
 
         private sealed class PanelLegendItem
@@ -785,6 +845,9 @@ namespace EplanEngineering.Runtime
             public string order { get; set; }
             public string functionText { get; set; }
             public string part { get; set; }
+            internal string panel, terminalNumber;
+            internal int kind;
+            internal double left, right, centerY;
         }
 
         private sealed class LegendText

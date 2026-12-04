@@ -1,3 +1,4 @@
+// For the complete six-page reference, see r05-full-reference-builder.cs and r05-reference/README.md.
 using System;
 using Eplan.EplApi.Base;
 using Eplan.EplApi.DataModel;

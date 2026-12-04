@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using Eplan.EplApi.Base;
 using Eplan.EplApi.DataModel;
 using Eplan.EplApi.DataModel.EObjects;
 using Eplan.EplApi.HEServices;
@@ -9,6 +10,122 @@ namespace EplanEngineering.Runtime
 {
     public static partial class EplanStandardGenerators
     {
+        // All rectangles use page coordinates [left, bottom, right, top]. The middle candidate is
+        // tried first, with side columns available near the page edge and around fixed annotations.
+        private static double[] FindInterruptionLabelBox(PointD anchor, double width, double height, bool below,
+            double[] frame, IList<double[]> occupied)
+        {
+            for (int level = 0; level <= occupied.Count + 1; level++)
+            {
+                foreach (bool down in new[] { below, !below })
+                {
+                    double gap = 3.5 + level * (height + 1.5);
+                    double bottom = down ? anchor.Y - gap - height : anchor.Y + gap;
+                    foreach (double left in new[] { anchor.X - width / 2, anchor.X + 2, anchor.X - 2 - width })
+                    {
+                        double[] box = { left, bottom, left + width, bottom + height };
+                        if (frame != null && (box[0] < frame[0] || box[1] < frame[1] ||
+                            box[2] > frame[2] || box[3] > frame[3])) continue;
+                        if (!occupied.Any(other => box[0] < other[2] + 1 && box[2] > other[0] - 1 &&
+                                                  box[1] < other[3] + 1 && box[3] > other[1] - 1)) return box;
+                    }
+                }
+            }
+            return null;
+        }
+
+        private static void FitInterruptionReferenceLabels(Drawing drawing)
+        {
+            var inputs = Table(drawing.Spec.Value, "placements").Where(r => drawing.Functions.ContainsKey(Name(r, "id")))
+                .Select(r => new { Row = r, Point = drawing.Functions[Name(r, "id")] as InterruptionPoint })
+                .Where(r => r.Point != null).ToArray();
+            var candidates = inputs.Where(r => Name(r.Row, "labelStyle").Length == 0 &&
+                (r.Point.IsStarSource || Integer(r.Row, "endpointCount", 0) >= 3 ||
+                 inputs.Any(n => !n.Point.Equals(r.Point) && Math.Abs(n.Point.Location.X - r.Point.Location.X) < 24 &&
+                                                          Math.Abs(n.Point.Location.Y - r.Point.Location.Y) < 12)))
+                .OrderByDescending(r => Integer(r.Row, "endpointCount", 0))
+                .ThenByDescending(r => r.Point.Location.Y).ThenBy(r => r.Point.Location.X).ToArray();
+            if (candidates.Length == 0) return;
+            var candidateIds = new HashSet<string>(candidates.Select(r => Id(r.Point)), StringComparer.Ordinal);
+            var occupied = drawing.PathSegments.Select(s => new[] {
+                Math.Min(s.Item1.X, s.Item2.X), Math.Min(s.Item1.Y, s.Item2.Y),
+                Math.Max(s.Item1.X, s.Item2.X), Math.Max(s.Item1.Y, s.Item2.Y)
+            }).ToList();
+            // Preserve the specified locations of wires and neighboring devices, including authored labels.
+            foreach (var item in drawing.Page.AllPlacements.OfType<SymbolReference>().Where(s => s.IsValid && s.IsPlaced))
+            {
+                if (item is LocationBox) continue; // a grouping boundary can legitimately contain the reference
+                if (candidateIds.Contains(Id(item)))
+                {
+                    var p = item.Location;
+                    occupied.Add(new[] { p.X - 1, p.Y - 1, p.X + 1, p.Y + 1 });
+                    continue;
+                }
+                var bounds = item.GetBoundingBox();
+                if (bounds != null && bounds.Length >= 2)
+                    occupied.Add(new[] { bounds[0].X, bounds[0].Y, bounds[1].X, bounds[1].Y });
+                // The 2025 property API has no absolute-bounds overload. The styled IP name and
+                // cross-reference are undocked offsets, so use only the measured width and height
+                // from the property box and translate its justified anchor from the owning symbol.
+                if (!(item is InterruptionPoint)) continue;
+                foreach (var label in item.PropertyPlacements.Where(p => p.IsVisible && !p.IsDocked))
+                {
+                    PointD[] extent;
+                    try { extent = label.GetBoundingBox(); }
+                    catch (InvalidOperationException) { continue; } // An ungenerated/empty cross-reference has no glyphs yet.
+                    if (extent == null || extent.Length < 2) continue;
+                    double w = extent[1].X - extent[0].X, h = extent[1].Y - extent[0].Y;
+                    if (w <= 0 || h <= 0) continue;
+                    double x = item.Location.X + label.Location.X, y = item.Location.Y + label.Location.Y;
+                    if (!Near(label.Rotation, 0))
+                    {
+                        occupied.Add(new[] { x - w, y - h, x + w, y + h });
+                        continue;
+                    }
+                    string justification = label.Justification.ToString();
+                    if (justification.EndsWith("Right", StringComparison.Ordinal)) x -= w;
+                    else if (justification.EndsWith("Center", StringComparison.Ordinal)) x -= w / 2;
+                    if (justification.StartsWith("Top", StringComparison.Ordinal)) y -= h;
+                    else if (justification.StartsWith("Middle", StringComparison.Ordinal) ||
+                             justification.StartsWith("Center", StringComparison.Ordinal)) y -= h / 2;
+                    occupied.Add(new[] { x, y, x + w, y + h });
+                }
+            }
+            double[] frame = EplanProjectCli.VerifiedDrawingBounds(drawing.Page);
+            foreach (var r in candidates)
+            {
+                var ip = r.Point;
+                string tag = First(r.Row, "tag", "name");
+                if (tag.Length == 0) tag = ip.Name;
+                int endCount = Math.Max(2, Integer(r.Row, "endpointCount", 2));
+                double width = Math.Max(24, Math.Max(tag.Length * 1.7, drawing.Spec.Name.Length * 1.5 + 5));
+                // Star sources normally show one reference. Reserve multiple lines only when the
+                // actual display property requests the whole list; do not clip a long native cross-reference.
+                bool showAll = ip.Properties.INTERRUPTIONPOINT_SHOWALLCROSSREFERENCES;
+                double height = 4 + 2.5 * (showAll ? endCount - 1 : 1);
+                bool below = ip.SymbolVariant.ConnectionPoints[0].Direction == PinBase.Directions.Up;
+                var box = FindInterruptionLabelBox(ip.Location, width, height, below, frame, occupied);
+                if (box == null)
+                    throw new ArgumentException("Reserve space beside the native interruption references or split the page: " + ip.Name);
+                occupied.Add(box);
+                // Keep the native tag and clickable cross-reference, including the original star-source settings.
+                ApplyInterruptionLabelStyle(ip, "below");
+                double dx = (box[0] + box[2]) / 2 - ip.Location.X, dy = box[3] - ip.Location.Y;
+                foreach (var property in ip.PropertyPlacements)
+                {
+                    if (property.DisplayedProperty.AsInt == 20010)
+                        property.Location = new PointD(dx, dy);
+                    if (property.DisplayedProperty.AsInt == 24301)
+                    {
+                        property.Location = new PointD(dx, dy - 3.2);
+                        property.AlignmentBoxFixedWidth = true;
+                        property.AlignmentBoxWidth = width;
+                        property.AlignmentBoxFixedHeight = false;
+                    }
+                }
+            }
+        }
+
         // Logical Connection endpoints stop at physical functions, skipping BP/BPIN.
         // GraphicalConnections returns native pin-to-pin auto-connecting segments,
         // including those through EPLAN corner and tee symbols.

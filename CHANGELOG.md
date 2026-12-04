@@ -1,5 +1,17 @@
 # Changelog
 
+## [2.3.0]
+
+- Add `scripts/resolve_parts.py` for workbook and model queries. It searches the local parts library read-only, checks macro variants and linked images, then queries the official Data Portal. When a usable macro is unavailable, it generates a vector `RT=6` footprint and records its source and any reference dimensions.
+- Use a project-local vector footprint when a cabinet panel macro is empty or has missing images. Approved page replacement removes the old `PANP` placements. Show one 1.45 mm item number (property `20450`) per individual device or whole terminal strip, with a right-hand legend based on `STANDARD_PANEL_4COL` by default. Reject mounting plates still assigned to `=COMMON`.
+- Have `build-reports` fill missing native cover, contents and parts-summary pages. Generate terminal, cable and PLC reports when the corresponding project objects are present.
+- Align terminal-strip labels with their strips, remove stray structure prefixes and separate multi-phase and star cross-references. Lay out PLC inputs and outputs on opposite sides, give each relay coil its own contact image, and keep common rails, native cable core labels and dashed field-device boxes readable.
+- Add the C# 5 `R05FullReferenceBuilder` for incoming power, 24 V distribution, direct-on-line motor starting, Ethernet, PLC I/O and cabinet layout. All five incoming cores and four motor cores resolve to their cables. The 24 V page identifies eight internal comb connections and six outgoing load connections.
+- Verify overview ports against their cabled schematic counterparts and terminal-strip legend rows against their individual mounted terminals. The six-page EPLAN 2027 readback found 68 circuit connections and 32 detailed native panel placements represented by 14 legend rows. The design-review audit and PDF visual checks passed. The standard EPLAN check retained one PE connection-point warning. [Native validation](runtime/prebuilt/eplan2027/BUILD_PROVENANCE.md)
+- Streamline `SKILL.md` and the core workflow guides. Limit pending design-review notes to electrical parameters, cable lengths and order numbers, and require independent page-by-page review against exported drawings and native findings.
+- Fix stale project article handles after `LoadFromMasterdata()` (`S063175`). Key the cache by `ProjectFullName`, avoid reopening the parts database inside an active builder transaction, and retain the project-only part number, variant and quantity when reference binding fails (`S063074`).
+- When the IEC library lacks `X2_PE`, use `X2_NB` with the verified rail-bonded PE terminal definition `100/6/3` and read back every pin potential. Map `AddTee` up and left stems to the native `SPECIAL` symbols `TLRO` and `TOUL`, both variant A.
+
 ## [2.2.1]
 
 - Enforce customer parts-library and Data Portal macro priority (`usePlannedPanelMacros: false`, `macroFromArticle: true`) across the runtime engine, `SKILL.md`, and `references/00-engineering-mindset.md`, falling back to procedural `create-2d-macro --style detailed` outlines only when vendor `RT=1`/`RT=6` variants are unavailable.

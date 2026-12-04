@@ -8,11 +8,11 @@
 
 ## 工作流
 
-旧图重绘先审源图清单，再用原生电路完整重构。全新设计从 R01 正式资料开始。标准页用声明式生成器，复杂非标回路用 EplanSchematicDsl 构建器，两条路径通过同一发布门禁。
+旧图重绘先审源图清单。全新设计从 R01 开始，可先核定资料或按草案出审图版。标准页可从规格批量生成；定制回路可从下表六页 C# 标杆改写业务数据。两条路径共用发布门禁。
 
 ~~~mermaid
 flowchart LR
-    A["同功能样页与项目规则"] --> B["R01 正式工程资料"]
+    A["同功能样页与项目规则"] --> B["R01 工程资料"]
     B --> C["精确订货号与 2D 外形"]
     C --> D["代表回路与原生工程"]
     D --> E["API 独立回读"]
@@ -25,7 +25,8 @@ flowchart LR
 | --- | --- |
 | 默认页段、位置代号、配电、PLC、束线、安装板和制图覆盖 | [默认规则 JSON](rules/default-drawing-rules.json) · [制图规范](references/01-drawing-standards.md) |
 | 15 表 R01 输入、一致性检查及正式记录门禁 | [Excel 输入规范](references/02-excel-intake-schema.md) |
-| 中国区和国际区精确查号、真 2D 证据、库合并与恢复约定 | [Data Portal 工作流](references/03-dataportal-sync.md) |
+| 只读查本机部件库并检查安装板宏是否含断链图片，再查官方 Data Portal，两处均无可用宏时生成纯矢量 `RT=6` `.ema` | [三级部件解析器](scripts/resolve_parts.py) · [查号与入库流程](references/03-dataportal-sync.md) |
+| 六页 C# 标杆覆盖 `/10` 总进线、`/20` 配电、`/50` 电机直启、`/105` 网络、`/150` I/O、`/800` 安装板 | [R05FullReferenceBuilder](examples/r05-full-reference-builder.cs) · [复现步骤与九张参考图](examples/r05-reference/README.md) |
 | 原生工程、设计审图、自动报表、备份恢复与验收 | [原生验收](references/04-native-workflow-and-qa.md) · [API 实战手册](references/05-eplan-api-playbook.md) |
 
 ## 在 Windows 安装
@@ -64,15 +65,14 @@ python scripts/preflight_env.py --config "$PWD/engineering-config.local.json"
 完成 `install-skill.ps1 -Clients all -RunSetup` 后，用本机匹配的 EPLAN 和许可证执行以下步骤，可从没有旧工程、企业资产、部件库和 Data Portal 宏的环境开始。
 
 1. 用 `create-seed --from-eplan-base` 或可用的 `.zw9` 基础模板创建隔离工程，加 `--frame templates/frames/STANDARD_IEC_A4_LANDSCAPE.fn1 --apply-frame` 和 `--forms templates/forms/STANDARD_PANEL_4COL.f18`，可选 `--author`、`--company`。
-2. 用 `sync-articles` 将匹配公版器件的毫米尺寸、类型号、订货号及详细 `RT=6` `.ema` 写入种子工程的 `project.Articles`。`generate-pages` 也会自动补齐已有公版记录中的缺项。核对 `/800` 四列清单的第 4 列“类型号”。
+2. 运行 `resolve_parts.py`，在 `resolved-parts.json` 中逐件核对型号、宏来源与毫米尺寸。用 `sync-articles` 或 `generate-pages` 绑定已核实的项目部件，再核对 `/800` 四列清单的“类型号”。
 3. 缺 Data Portal 交换机宏时，用 `create-2d-macro --representation schematic --category switch` 离线生成 `RT=1` 原理图工业 2D 交换机面板宏。直接将输出的 `switchPortAnchors` 填入 `AutoNetwork` 页规格，生成全部规划页后做原生回读和 PDF 验收。[完整原生工程与验收流程](references/04-native-workflow-and-qa.md)
 
 ## 脚本示例
 
 ~~~powershell
 python scripts/generate_intake_template.py --output intake.xlsx
-python scripts/partscheck_match.py --model 6GK5008-0BA10-1AB2 --brand SIE --region global --check-2d
-python scripts/partscheck_match.py --workbook intake.xlsx --output parts-plan.json --region cn --batch-partscheck --check-2d
+python scripts/resolve_parts.py --workbook intake.xlsx --output resolved-parts.json --region cn --macro-out-dir macros_2d --fallback-procedural
 python scripts/partscheck_match.py --model NDR-120-24 --brand MW --check-2d --concurrency 6 --cache-file ../part-metadata.local.json --cache-ttl-hours 24
 python scripts/query_catalog.py --brand INO --category harness
 python scripts/inspect_intake.py --workbook intake.xlsx --check-refs --strict
@@ -104,11 +104,11 @@ python scripts/privacy_audit.py --root .
 
 ## 交付档位
 
-`design-review` 核对全部规划设计页、实装箱柜的原生 `/800` 安装板及四列清单，并检查交互 PDF。`full-release` 再检查原生报表、`.zw1` 恢复、`.zw9` 重建、BOM 对账和发布包。正式交付通过 `release_gate.py` 一次执行。接管企业图框和报表模板用 `create-seed --frame`、`--apply-frame` 与 `--forms`。[交付档位与企业模板](references/04-native-workflow-and-qa.md#设计审图与生产发布)
+两档均核对全部设计页、原生封面、目录、部件汇总（BOM）、实装柜 `/800` 的四列清单和交互 PDF。`full-release` 另核对工程所需的电缆、PLC、端子报表、`.zw1` 恢复、`.zw9` 重建和采购 BOM。按交付档位运行 `release_gate.py` 并保留同版回执。[交付档位与企业模板](references/04-native-workflow-and-qa.md#设计审图与生产发布)
 
 ## 纯文本模型出图
 
-标准 DeepSeek 等纯文本模型从 24 V 代表页开始，使用 `--layout-mode auto`。引擎接受交流、驱动、现场、安全、柜门和设备总览等十二类页的已审核拓扑和资产。依据 `verify-all` 的几何差值和 PDF 的 `repairHints` 修正。具备视觉输入的 Claude、GPT 或 Gemini 还可用渲染图复核布局和文字。[自动布局输入及验收](references/04-native-workflow-and-qa.md#原生几何与声明式自动布局)
+纯文本模型可直接改写六页 C# 标杆，或用 `--layout-mode auto` 编译已审核的标准页拓扑。先验代表页，扩展后逐页核对 `verify-all` 的原生几何、`qa_pdf_visual.py --redline-dir` 的红框坐标和原厂检查明细。修复后重导并复验。[自动布局输入及验收](references/04-native-workflow-and-qa.md#原生几何与声明式自动布局)
 
 ## 自定义
 

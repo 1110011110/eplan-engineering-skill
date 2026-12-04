@@ -30,7 +30,7 @@ class SymbolCheatsheetTests(unittest.TestCase):
     def test_required_symbols_fields_and_evidence(self):
         required = {
             "IEC_symbol": "FA1 FA2 FA3 K S O M3_1 Y1 SSD SOD SONOT2 H SSLR SOLR X2_NB X2_PE",
-            "SPECIAL": "TDEF DC DCP PLCCP NWB1CPPO BP BPIN CO TLRU TOUR CDPNG CABDL SC COST TST TS",
+            "SPECIAL": "TDEF DC DCP PLCCP NWB1CPPO BP BPIN CO TLRU TLRO TOUR TOUL CDPNG CABDL SC COST TST TS",
         }
         self.assertEqual(self.sheet["schemaVersion"], 1)
         self.assertEqual(len(self.rows), len(self.sheet["symbols"]))
@@ -93,19 +93,39 @@ class SymbolCheatsheetTests(unittest.TestCase):
             opposite = {"Left": "Right", "Right": "Left", "Up": "Down", "Down": "Up"}
             self.assertEqual(row["pinDirections"][variant], [opposite[arrow]])
             self.assertEqual(row["directionOrder"], "nativeIndex")
-        tee_calls = re.findall(r'case TeeStem\.\w+: return AddTee\(page, origin, "(\w+)", (\d+)\);', self.dsl)
-        self.assertEqual(len(tee_calls), 4)
-        for name, variant in tee_calls:
-            self.assertIn(int(variant), {v["variant"] for v in self.rows["SPECIAL", name]["recommendedVariants"]})
         self.assertEqual(self.rows["SPECIAL", "DCP"]["pinDirections"]["2"], ["Down"])
         network = self.rows["SPECIAL", "NWB1CPPO"]
         self.assertEqual(network["pinDirections"], {"0": ["Up"], "1": ["Left"], "2": ["Down"], "3": ["Right"]})
         self.assertEqual(network["directionOrder"], "nativeIndex")
-        for name in ("CO", "TLRU", "TOUR"):
-            self.assertEqual(self.rows["SPECIAL", name]["directionOrder"], "openSides")
+        self.assertEqual(self.rows["SPECIAL", "CO"]["directionOrder"], "openSides")
         expected = {"CO": {0, 1, 2, 3}, "COST": {0, 2, 4, 6}, "TST": {0, 2}, "TS": {0, 2}}
         for name, variants in expected.items():
             self.assertLessEqual(variants, {v["variant"] for v in self.rows["SPECIAL", name]["recommendedVariants"]})
+
+    def test_tee_stems_match_native_witness(self):
+        calls = re.findall(r'case TeeStem\.(\w+): return AddTee\(page, origin, "(\w+)", (\d+)\);', self.dsl)
+        expected = {
+            "Up":    ("TLRO", ["Up", "Left", "Right"], 2),
+            "Down":  ("TLRU", ["Down", "Left", "Right"], 2),
+            "Left":  ("TOUL", ["Down", "Up", "Left"], -2),
+            "Right": ("TOUR", ["Down", "Up", "Right"], 2),
+        }
+        self.assertCountEqual(calls, [(stem, name, "0") for stem, (name, _, _) in expected.items()])
+        for name, directions, last_x in expected.values():
+            with self.subTest(symbol=name):
+                row = self.rows["SPECIAL", name]
+                variant, = row["recommendedVariants"]
+                self.assertEqual(variant["variant"], 0)
+                self.assertEqual((row["pinCount"], row["directionOrder"]), (3, "nativeIndex"))
+                self.assertEqual(row["pinDirections"], {"0": directions})
+                self.assertEqual(row["pinOffsetsMm"], {"0": [[0, 0], [0, 0], [last_x, 0]]})
+                checked = variant["nativeCheck"]
+                self.assertEqual(checked["eplanVersion"], "2027.0.3.27481")
+                edges = {frozenset(pair) for pair in checked["connectedSidePairs"]}
+                self.assertEqual(len(edges), 2)
+                self.assertTrue(all(len(edge) == 2 for edge in edges))
+                self.assertEqual(set.union(set(), *edges), set(directions))
+                self.assertEqual(set(expected) - set(directions), {checked["unconnectedSide"]})
 
     def test_geometry_requires_variant_specific_probe(self):
         for (library, name), row in self.rows.items():
@@ -115,8 +135,10 @@ class SymbolCheatsheetTests(unittest.TestCase):
                 ids = [v["variant"] for v in variants]
                 self.assertEqual(len(ids), len(set(ids)))
                 self.assertIn("pinDirections", row)
-                # No indexed native pin-coordinate reports are shipped for these symbols.
-                self.assertIsNone(row["pinOffsetsMm"])
+                if row["pinOffsetsMm"] is not None:
+                    self.assertEqual(set(row["pinOffsetsMm"]), {
+                        str(v["variant"]) for v in variants if v.get("nativeCheck")})
+                    self.assertEqual(row["directionOrder"], "nativeIndex")
                 self.assertIs(row["probeRequired"], True)
                 self.assertIn(row["probeCommand"], [v["probeCommand"] for v in variants])
                 for variant in variants:

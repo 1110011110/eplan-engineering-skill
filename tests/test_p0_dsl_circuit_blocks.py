@@ -117,7 +117,8 @@ class LayoutGeometryTests(unittest.TestCase):
             "EplanSchematicDsl.CircuitBlocks.cs": (
                 "CircuitBlockResult", "PowerCombBranch", "Power24VCombConfig", "BlockNames", "BlockDistinct",
                 "BlockPin", "BlockProtectiveMarker", "CheckPowerComb", "SupplyConnection", "PowerPolePins",
-                "CheckPowerBreakerPins", "NamePowerBreakerPoles", "AddPower24VComb", "DrawCombOutlet",
+                "CheckPowerBreakerPins", "NamePowerBreakerPoles", "PhaseInfeedAnchor", "AddPower24VComb", "DrawCombOutlet",
+                "ShowMotorCableCores",
             ),
             "EplanSchematicDsl.cs": ("RequireArea", "StandardWireColor", "AddCorner", "AddTee"),
         }

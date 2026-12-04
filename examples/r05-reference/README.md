@@ -18,7 +18,56 @@
 | /600 | [双通道急停与双路 STO](page-600.png)　紧凑型 `PILZ PNOZ X2.8P`（含内部 24 V 线圈图示）、双急停串联回路、右侧三组常开触点（`13–14`/`33–34` 双路 STO 及 `23–24` PLC 状态反馈）及安全说明框。 |
 | /800 | [主控柜安装板及原生四列清单](page-800.png)　700×1650 mm 安装板（1:8 比例）7 层分区布局（总配电/PLC与网口扩展区/1-5轴伺服/6-10轴伺服/空开电源安全插座/继电器/端子排），57 件原厂 `RT=6` 2D 部件放置与右侧完整 57 行原生四列嵌入式设备清单逐项对应。 |
 
-## 从空白基础工程复现
+## 从 PNG 找到可改的六页 C# 源码
+
+[完整 C# 构建器](../r05-full-reference-builder.cs) 的 `Build(Project project, string args)` 从零页种子创建六页。第一次读源码可沿着下表，从工位总进线追到电机和 PLC，再对照安装板。页号、设备标识、支路名和坐标都在 C# 中。17 页 JSON 在这条路径只提供部件资料，绘图由六个方法完成。
+
+| 标杆 PNG | C# 方法 | 改业务时要一起改的对象 |
+| --- | --- | --- |
+| [/10](page-010.png) | `Incoming` | 五芯进线、首颗端子左侧的排名、3P 总开关和五条错层引出线。N 与 PE 独立直通，L1、PE 的唯一星形源供多页引用。 |
+| [/20](page-020.png) | `Power` | `AddPower24VComb` 生成 AC 保护、24 V 电源、正极保护与双梳端子。示例的三条有效支路分别去 I/O、交换机和接触器控制，第四组留作备用。 |
+| [/50](page-050.png) | `Motor` | PNG 展示伺服。源码演示直接启动，沿用端子、原生束线、电缆和现场分区的画法。三极主触点与线圈共用 50KM1，保护地独立到电机。 |
+| [/105](page-105.png) | `Network` | PNG 展示 16 口。源码使用 8 口 XB008，将 P1 接 ST40、P5 接现场站。换端口时同步修改宏锚点、跳线和两页显示的 20301 原生交叉引用。 |
+| [/150](page-150.png) | `InputsOutputs` | 上排四个现场按钮共用 +24 V，经端子回到 DI。下排两个 DO 驱动继电器，各线圈回到 0 V，两只辅助触点串联送出 /50 的 `MOTOR_RUN`。 |
+| [/800](page-800.png) | `Panel` | 依据本示例的柜内主功能和每颗端子生成 PANP。PLC 行右方留出连续导轨。20450 项号和右侧四列原生清单来自同一批落板件；PNG 对应另一套 57 件布局。 |
+
+从仓库根目录运行以下 PowerShell。资产准备可复用同一工位目录中的 RT=1 交换机宏、锚点及 RT=6 外形。独立的单端子轮廓用于逐颗落板，五个补充轮廓均写入工位临时目录。复制示例到新工位时，先核实电机铭牌、电源保护配置和现场电缆长度。[GV2ME07 数据表](https://iportal.se.com/Contents/docs/SQD-GV2ME07.PDF) · [蓝色 ST 2,5 BU 端子资料](https://www.phoenixcontact.com/en-au/products/feed-through-terminal-block-st-25-bu-3031225)
+
+```powershell
+$case = Join-Path $env:TEMP ("LINE01-six-" + [guid]::NewGuid().ToString('N'))
+$exe = (Resolve-Path 'runtime/prebuilt/eplan2027/EplanApiLauncher.exe').Path
+& $exe create-seed auto "$case/project" --from-eplan-base --empty-pages --project-name LINE01 --frame templates/frames/STANDARD_IEC_A4_LANDSCAPE.fn1 --apply-frame --forms templates/forms/STANDARD_PANEL_4COL.f18
+if ($LASTEXITCODE) { throw "create-seed failed" }
+$project = "$case/project/LINE01.elk"
+$assets = "$case/reference-assets"
+python -B examples/r05-reference/prepare_reference.py $case --seed $project --launcher $exe
+if ($LASTEXITCODE) { throw "Reference macro preparation failed" }
+
+$outlines = @(
+    @{ file='SE.GV2ME07'; category='breaker'; w=45; h=89 }
+    @{ file='SE.LC1D09BD'; category='relay'; w=45; h=77 }
+    @{ file='single-PXC.3031212'; category='terminal'; w=5.2; h=48.5 }
+    @{ file='single-PXC.3031225'; category='terminal'; w=5.2; h=48.5 }
+    @{ file='single-PXC.3031238'; category='terminal'; w=5.2; h=48.5 }
+)
+foreach ($item in $outlines) {
+    $stem = Join-Path $assets $item.file
+    @{ style='detailed'; category=$item.category; widthMm=$item.w; heightMm=$item.h; label=$item.file } |
+        ConvertTo-Json | Set-Content -LiteralPath "$stem.json" -Encoding UTF8
+    & $exe create-2d-macro $project "$stem.json" "$stem.ema" "$stem-report.json"
+    if ($LASTEXITCODE -or !(Get-Content -Raw "$stem-report.json" | ConvertFrom-Json).result.nativeReopenPassed) {
+        throw "RT=6 macro failed readback for $($item.file)"
+    }
+}
+& $exe run-builder examples/r05-full-reference-builder.cs $project "$case/builder.json" --args $assets
+if ($LASTEXITCODE) { throw "Read the build phase and diagnostics in builder.json" }
+& $exe export-pdf $project "$case/LINE01-six.pdf"
+if ($LASTEXITCODE) { throw "PDF export failed" }
+```
+
+在 `builder.json` 核对六页已保存并只读重开，再翻阅六页 PDF。沿 /150 的两只辅助触点追到 /50 的 A1/A2，双向点开 /105 与 /150 的两个通信对端；最后用 /800 的项号逐件核对器件和端子。
+
+## 从空白基础工程复现 17 页规格
 
 在已安装 EPLAN 2027 的授权工作站，从技能根运行下列 PowerShell 命令。将 `$case` 指向新的隔离目录。安装目录的 `runtime/local-bin/EplanApiLauncher.exe` 也可作为入口。程序将生成项目专用部件记录、详细外形、工程图框与嵌入式表单。
 
@@ -39,7 +88,7 @@ python -B examples/r05-reference/export_reference_previews.py "$case/verify" $pl
 
 对外分享整本示例时使用 `LINE01-public.pdf`。EPLAN 会把本机工程目录写入原始 PDF 的 Info 和 XMP 两处 `ProjectId`。导图命令检查公开作者，并为分享副本改写这两处路径。原厂导出文件保留在 `verify` 目录，供本机复验。
 
-## 本版实机验收
+## 17 页规格的实机验收
 
 EPLAN 2027.0.3.27481 从零页种子生成全部 17 页（`usePlannedPanelMacros: false` + `macroFromArticle: true`，默认优先读取客户本机部件库 / Data Portal 原厂宏，缺失件自动回退增强程序化 2D 宏），关闭重开后读回 166 条原理图连接、15 根原生主电缆，`verify-all --delivery-mode design-review` 退出码 `0`（0 审计项、0 必需门禁失败）。/105 调用原厂 SCALANCE XB008 面板宏并验证 13/13 原理图页可点击跨页跳转（`jumpCoverage = 1.0`），/800 的 30 个详细安装件（含原厂 Block 宏与整排端子排 `8/1/1` 规范化）全部位于板内并与原生四列清单逐项相符，/805 的 HMI 与其清单相符。
 

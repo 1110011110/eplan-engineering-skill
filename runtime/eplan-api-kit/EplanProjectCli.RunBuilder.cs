@@ -16,6 +16,60 @@ namespace EplanEngineering.Runtime
 {
     public static partial class EplanProjectCli
     {
+        [ThreadStatic]
+        private static BuilderTransactions activeBuilder;
+
+        internal static Transaction ActiveBuilderTransaction
+        {
+            get { return activeBuilder == null ? null : activeBuilder.Current; }
+        }
+
+        private sealed class BuilderTransactions : IDisposable
+        {
+            internal Transaction Current { get; private set; }
+            internal bool Committed { get; private set; }
+            internal bool PartialCommit { get; private set; }
+
+            internal void Begin()
+            {
+                Current = new TransactionManager().CreateTransaction();
+            }
+
+            internal void Commit(bool final)
+            {
+                var transaction = Current;
+                transaction.Commit();
+                // Disposal and opening the next transaction can both fail after the native commit.
+                Committed = true;
+                PartialCommit = !final;
+                Dispose();
+            }
+
+            public void Dispose()
+            {
+                var transaction = Current;
+                Current = null;
+                if (transaction != null) transaction.Dispose();
+            }
+        }
+
+        private static bool RestartBuilderTransaction()
+        {
+            var builder = activeBuilder;
+            if (builder == null || builder.Current == null) return false;
+            builder.Commit(false);
+            builder.Begin();
+            return true;
+        }
+
+        static partial void ClearBuilderArticleState(Project project);
+
+        private static void CloseBuilderProject(Project project)
+        {
+            try { ClearBuilderArticleState(project); }
+            finally { project.Close(); }
+        }
+
         private static int RunBuilder(string platformBin, string variantBin, string[] arguments)
         {
             if (arguments.Length != 4 && (arguments.Length != 6 || arguments[4] != "--args"))
@@ -29,7 +83,8 @@ namespace EplanEngineering.Runtime
             EnsureOutputOutsideDatabase(report);
 
             string version = null, projectName = null, phase = "authorization";
-            bool committed = false, reopenedReadOnly = false;
+            var transactions = new BuilderTransactions();
+            bool reopenedReadOnly = false;
             object counts = null;
             var diagnostics = new List<object>();
             try
@@ -46,7 +101,8 @@ namespace EplanEngineering.Runtime
                 {
                     WriteProjectReport(report, "run-builder", version, null, false, new
                     {
-                        passed = false, phase, committed, reopenedReadOnly, diagnostics
+                        passed = false, phase, committed = transactions.Committed,
+                        partialCommit = transactions.PartialCommit, reopenedReadOnly, diagnostics
                     });
                     return 2;
                 }
@@ -68,17 +124,24 @@ namespace EplanEngineering.Runtime
                         try
                         {
                             phase = "build";
-                            using (Transaction transaction = new TransactionManager().CreateTransaction())
+                            var previousBuilder = activeBuilder;
+                            activeBuilder = transactions;
+                            try
                             {
+                                transactions.Begin();
                                 entryPoint.Invoke(null, new object[] { project, arguments.Length == 6 ? arguments[5] : "" });
-                                transaction.Commit();
-                                committed = true;
+                                transactions.Commit(true);
+                            }
+                            finally
+                            {
+                                activeBuilder = previousBuilder;
+                                transactions.Dispose();
                             }
                             phase = "generate-connections";
                             new Generate().Connections(project, true);
                             phase = "close";
                         }
-                        finally { project.Close(); }
+                        finally { CloseBuilderProject(project); }
 
                         phase = "readback";
                         var reopened = manager.OpenProject(input, ProjectManager.OpenMode.ReadOnly, false);
@@ -92,7 +155,7 @@ namespace EplanEngineering.Runtime
                             projectName = reopened.ProjectName;
                             counts = BuilderReadback(reopened);
                         }
-                        finally { reopened.Close(); }
+                        finally { CloseBuilderProject(reopened); }
                     }
                 }
                 finally { application.Exit(); }
@@ -104,14 +167,16 @@ namespace EplanEngineering.Runtime
                 diagnostics.Add(new { severity = "error", message = error.Message });
                 WriteProjectReport(report, "run-builder", version, projectName, reopenedReadOnly, new
                 {
-                    passed = false, phase, committed, reopenedReadOnly, diagnostics
+                    passed = false, phase, committed = transactions.Committed,
+                    partialCommit = transactions.PartialCommit, reopenedReadOnly, diagnostics
                 });
                 return 2;
             }
 
             WriteProjectReport(report, "run-builder", version, projectName, reopenedReadOnly, new
             {
-                passed = true, phase = "complete", committed, reopenedReadOnly, counts, diagnostics
+                passed = true, phase = "complete", committed = transactions.Committed,
+                partialCommit = transactions.PartialCommit, reopenedReadOnly, counts, diagnostics
             });
             Console.WriteLine(report);
             return 0;

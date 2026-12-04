@@ -1,0 +1,1185 @@
+"""Resolve requested parts from read-only local data, the public portal and vector macros."""
+
+from __future__ import annotations
+
+import argparse
+from contextlib import closing
+from dataclasses import replace
+import hashlib
+import json
+import math
+import os
+from pathlib import Path
+import re
+import sqlite3
+import sys
+import xml.etree.ElementTree as ET
+from zipfile import BadZipFile
+
+if __package__:
+    from . import init_local_config, normalize_2d_macro, partscheck_match, query_catalog
+    from ._common import SKILL_ROOT, configure_stdio, load_config, resolve_setting
+else:
+    import init_local_config
+    import normalize_2d_macro
+    import partscheck_match
+    import query_catalog
+    from _common import SKILL_ROOT, configure_stdio, load_config, resolve_setting
+
+
+_SQLITE_HEADER = b"SQLite format 3\x00"
+_DB_SUFFIXES = {".alk", ".adb", ".sqlite", ".sqlite3", ".db", ".db3", ".sl3"}
+_SEPARATORS = re.compile(r"[\s/\-]+")
+_PREFIX = re.compile(r"^[a-z][a-z0-9_]{0,23}[.:](.+)$", re.I)
+
+
+class NativeLibraryRequired(ValueError):
+    """A non-SQLite EPLAN library needs a fresh official export."""
+
+    def __init__(self, path, reason):
+        self.path = path
+        super().__init__(reason)
+
+
+class MultipleLibraries(ValueError):
+    """Each distinct eligible library must be examined before selecting a match."""
+
+    def __init__(self, paths):
+        self.paths = sorted(set(paths))
+        super().__init__("Multiple local part libraries were found.")
+
+
+def _sqlite_file(path):
+    if not path.is_file():
+        return False
+    with _shared_native_reader(path) as stream:
+        return stream.read(16) == _SQLITE_HEADER
+
+
+def _one_path(paths):
+    choices = sorted(set(paths))
+    if len(choices) > 1:
+        raise MultipleLibraries(choices)
+    return choices[0] if choices else None
+
+
+def _database_path(path):
+    if not path.exists():
+        raise ValueError("Configured parts database was not found.")
+    if path.suffix.casefold() == ".xml" and path.is_file():
+        return path
+    if _sqlite_file(path):
+        return path
+    companion = path.with_suffix(".adb") if path.suffix.casefold() == ".alk" else path
+    if companion != path and _sqlite_file(companion):
+        return companion
+    if companion.is_dir():
+        storage = [p for p in companion.iterdir()
+                   if p.suffix.casefold() in _DB_SUFFIXES | {".eod", ".eox"} and _sqlite_file(p)]
+        selected = _one_path(storage)
+        if selected:
+            return selected
+    if path.suffix.casefold() in {".alk", ".adb"}:
+        locator = path.with_suffix(".alk")
+        if locator.is_file() and companion.is_dir():
+            raise NativeLibraryRequired(locator, "The native parts library requires an official partsmanagement XML export.")
+    raise ValueError("Unsupported native parts database. Select a SQLite mirror or a partsmanagement XML export.")
+
+
+def discover_database(config, explicit: Path | None = None) -> Path | None:
+    """Resolve a single declared library. Never select another company's or a backup's export."""
+    selected = config.path_for("partsDatabase", cli=explicit, env="EPLAN_PARTS_DB")
+    if selected:
+        return _database_path(selected)
+
+    root = config.path_for("eplanDataRoot", env="EPLAN_DATA_ROOT")
+    overrides = config.values.get("masterDataDirs") or {}
+    if not isinstance(overrides, dict):
+        raise ValueError("masterDataDirs must be an object.")
+    parts = resolve_setting(overrides.get("parts"), root or config.project_root, "masterDataDirs.parts")
+    if parts:
+        folders = [parts]
+    else:
+        roots = [root] if root else [Path(os.environ[k]) / "EPLAN" / "Data" for k in ("PUBLIC", "ProgramData") if os.environ.get(k)]
+        folders = [base / name for base in roots for name in ("Parts", "Artikel", "部件") if (base / name).is_dir()]
+    company = config.values.get("companySubdir")
+    candidates = set()
+    for folder in folders:
+        if not folder.is_dir():
+            continue
+        if company:
+            if not isinstance(company, str) or Path(company).anchor or ".." in Path(company).parts:
+                raise ValueError("companySubdir must stay within the parts directory.")
+            locations = [folder / company]
+        else:
+            locations = [folder, *(p for p in folder.iterdir() if p.is_dir() and not p.suffix)]
+        for location in locations:
+            if location.is_dir():
+                candidates.update(p for p in location.iterdir()
+                                  if p.suffix.casefold() in _DB_SUFFIXES
+                                  and (p.is_file() or (p.suffix.casefold() == ".adb" and p.is_dir())))
+    # The .alk file and its companion are one identity.
+    candidates = {p for p in candidates if p.suffix.casefold() != ".adb" or p.with_suffix(".alk") not in candidates}
+    selected = _one_path(candidates)
+    return _database_path(selected) if selected else None
+
+
+# Map both compact SQLite export columns and EPLAN's native XML property names.
+_FIELD_NAMES = {
+    "partNumber": ("partnr", "partnumber", "partno"),
+    "orderNumber": ("ordernr", "ordernumber", "orderno"),
+    "typeNumber": ("typenr", "typenumber", "typeno", "model"),
+    "brand": ("manufacturer", "brand", "manufacturercode"),
+    "description": ("descr1", "description", "name", "designation"),
+    "description2": ("descr2", "description2"),
+    "description3": ("descr3", "description3"),
+    "width": ("width", "widthmm"),
+    "height": ("height", "heightmm"),
+    "depth": ("depth", "depthmm"),
+    "variant": ("variant", "variantnr", "variantnumber"),
+    "groupMacro": ("groupsymbolmacro",),
+    "macro": ("macro", "macropath", "symbolmacro"),
+    "category": ("macrocategory", "category"),
+    "productGroup": ("productgroup",),
+}
+
+
+def _field_map(names):
+    indexed = {}
+    for name in names:
+        simple = name.lower().removeprefix("p_article_").removeprefix("article_").replace("_", "")
+        indexed.setdefault(simple, name)
+    fields = {}
+    for field, aliases in _FIELD_NAMES.items():
+        for alias in aliases:
+            if alias in indexed:
+                fields[field] = indexed[alias]
+                break
+    for standard in ("iec", "gost", "gbccc", "nfpainch", "nfpamm"):
+        for base in ("groupsymbolmacro", "macro"):
+            column = indexed.get(base + standard)
+            if column:
+                fields["macro_" + base + standard] = column
+    return fields
+
+
+def _sql_name(value):
+    return '"' + value.replace('"', '""') + '"'
+
+
+def _db_generation(path):
+    if any(side.is_file() and side.stat().st_size for side in
+           (path.with_name(path.name + "-wal"), path.with_name(path.name + "-journal"))):
+        raise ValueError("Local SQLite has a transaction journal. Select a checkpointed read-only snapshot.")
+    st = path.stat()
+    return st.st_size, st.st_mtime_ns, st.st_ino
+
+
+def _sqlite_rows(path):
+    generation = _db_generation(path)
+    with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro&immutable=1", uri=True)) as db:
+        db.execute("PRAGMA query_only = ON")
+        db.execute("PRAGMA trusted_schema = OFF")
+        tables = db.execute("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' "
+                            "AND upper(sql) NOT LIKE 'CREATE VIRTUAL TABLE%'").fetchall()
+        usable = []
+        for (table,) in tables:
+            fields = _field_map(row[1] for row in db.execute("PRAGMA table_info(" + _sql_name(table) + ")"))
+            if "partNumber" in fields and ("orderNumber" in fields or "typeNumber" in fields or
+                                           "brand" in fields or "description" in fields):
+                usable.append((table, fields))
+        # Prefer the declared article master over similarly shaped import/archive tables.
+        masters = [entry for entry in usable if entry[0].casefold() in ("tblpart", "parts", "articles", "part", "article")]
+        chosen = masters or usable
+        if len(chosen) != 1:
+            raise ValueError("Expected one identifiable article master table in the local SQLite database.")
+        table, fields = chosen[0]
+        columns = ", ".join(_sql_name(column) for column in fields.values())
+        for row in db.execute("SELECT " + columns + " FROM " + _sql_name(table)):
+            yield dict(zip(fields, row))
+    if _db_generation(path) != generation:
+        raise ValueError("The local SQLite file changed during lookup. Use a stable snapshot.")
+
+
+def _xml_rows(path):
+    """Read the official partsmanagement export, keeping parent and variant identities together."""
+    with path.open("rb") as stream:
+        parser = ET.XMLPullParser(events=("start", "end"))
+        tail = b""
+        root = None
+        depth = 0
+        for block in iter(lambda: stream.read(131072), b""):
+            check = tail + block.replace(b"\0", b"").upper()
+            if b"<!DOCTYPE" in check or b"<!ENTITY" in check:
+                raise ValueError("Unsupported declaration in local parts XML.")
+            tail = check[-10:]
+            parser.feed(block)
+            for event, node in parser.read_events():
+                tag = node.tag.rsplit("}", 1)[-1]
+                if event == "start":
+                    depth += 1
+                    if root is None:
+                        if tag != "partsmanagement":
+                            raise ValueError("Expected an official partsmanagement XML export.")
+                        root = node
+                else:
+                    if depth == 2 and tag == "part":
+                        base = {k: node.get(v) for k, v in _field_map(node.attrib).items()}
+                        variants = [v for v in node if v.tag.rsplit("}", 1)[-1] == "variant"]
+                        if not variants:
+                            yield base
+                        for variant in variants:
+                            fields = {k: variant.get(v) for k, v in _field_map(variant.attrib).items()}
+                            yield {**base, **fields}
+                    if depth == 2:
+                        root.remove(node)
+                    depth -= 1
+        parser.close()
+
+
+def _identifier(value):
+    return _SEPARATORS.sub("", str(value or "").casefold())
+
+
+def _dimension(value):
+    try:
+        number = float(value)
+    except (ValueError, TypeError):
+        return None
+    return number if math.isfinite(number) and number > 0 else None
+
+
+def local_matches(db: Path, queries: list[str]) -> dict[str, list[dict]]:
+    """Scan the chosen master once for a batch; return all scored candidates and variants."""
+    result = {q: [] for q in queries}
+    search = {}
+    for query in result:
+        code = _identifier(query)
+        if not code:
+            raise ValueError("Local part lookup requires a nonempty model or description.")
+        prefix = _PREFIX.fullmatch(code)
+        search[query] = (code, prefix[1] if prefix else code)
+
+    rows = _xml_rows(db) if db.suffix.casefold() == ".xml" else _sqlite_rows(db)
+    try:
+        for row in rows:
+            if not row.get("partNumber"):
+                continue
+            numbers = {_identifier(row.get(k)) for k in ("partNumber", "orderNumber", "typeNumber")} - {""}
+            unprefixed = {m[1] if (m := _PREFIX.fullmatch(code)) else code for code in numbers}
+            descriptions = [_identifier(row.get(k)) for k in ("description", "description2", "description3")]
+            fields = [*numbers, *descriptions]
+            for query, (code, bare) in search.items():
+                if code in numbers:
+                    score, kind = 300, "exact"
+                elif bare in unprefixed:
+                    score, kind = 200, "manufacturer-prefix"
+                elif any(code in value for value in fields):
+                    score, kind = 100, "substring"
+                else:
+                    continue
+                dims = {k: val for k in ("width", "height", "depth") if (val := _dimension(row.get(k))) is not None}
+                bindings = ["groupMacro", "macro", *(k for k in row if k.startswith("macro_"))]
+                refs = list(dict.fromkeys(str(row[k]).strip() for k in bindings
+                                          if row.get(k) and str(row[k]).strip()))
+                result[query].append({
+                    "partNumber": str(row["partNumber"]).strip(), "orderNumber": str(row.get("orderNumber") or "").strip(),
+                    "brand": str(row.get("brand") or "").strip(), "variant": str(row.get("variant") or "").strip(),
+                    "typeNumber": str(row.get("typeNumber") or "").strip(), "dimensionsMm": dims, "macroRefs": refs,
+                    "category": str(row.get("category") or "").strip(), "productGroup": row.get("productGroup"),
+                    "score": score, "matchKind": kind,
+                })
+    except (sqlite3.Error, ET.ParseError) as exc:
+        raise ValueError("Unreadable local part database or XML export.") from exc
+    for matches in result.values():
+        matches.sort(key=lambda r: (-r["score"], r["partNumber"], r["brand"], r["variant"]))
+    return result
+
+
+def resource_roots(config, db):
+    """Resolve EPLAN master-data variables without launching the native host."""
+    from_config = config.values.get("masterDataDirs") or {}
+    if not isinstance(from_config, dict):
+        raise ValueError("masterDataDirs must be an object")
+    base = config.path_for("eplanDataRoot", env="EPLAN_DATA_ROOT")
+    # Installed libraries often live under Data/Parts/<company>/<database>.alk.
+    company = config.values.get("companySubdir")
+    if db:
+        for parent in db.parents:
+            if parent.name.casefold() in {"parts", "artikel", "部件"}:
+                base = base or parent.parent
+                if not company and db.parent.parent == parent:
+                    company = db.parent.name
+                break
+    if company and (Path(company).name != company or company in {".", ".."}):
+        raise ValueError("companySubdir must be a directory name")
+    roots = {}
+    for variable, key, aliases in (
+        ("MD_MACROS", "macros", ("Macros", "宏", "Makros")),
+        ("MD_IMG", "images", ("Images", "图片", "图像", "Bilder")),
+    ):
+        dirs = []
+        override = os.environ.get(variable) or os.environ.get("EPLAN_" + variable)
+        if override:
+            dirs.append(Path(override).expanduser())
+        if from_config.get(key):
+            dirs.append(resolve_setting(from_config[key], base or config.project_root, key))
+        if base:
+            dirs.extend(base / name for name in aliases)
+        roots[variable] = []
+        for directory in dirs:
+            candidates = (directory / company, directory) if company else (directory,)
+            roots[variable].extend(path.resolve() for path in candidates if path.is_dir())
+    return roots
+
+
+def asset_paths(value, relative_dirs, roots):
+    value = str(value or "").strip().strip('"').replace("\\", "/")
+    if not value or "://" in value:
+        return []
+    var = re.match(r"^\$\(([^)]+)\)(?:/|$)", value)
+    if var:
+        name = var[1].upper()
+        if name in {"MD_IMAGES", "IMG", "IMAGES"}:
+            name = "MD_IMG"
+        if name not in roots:
+            return []
+        relative_dirs = roots[name]
+        value = value[var.end():]
+    path = Path(value)
+    if not value:
+        return []
+    if path.is_absolute():
+        return [path]
+    return list(dict.fromkeys(folder / path for folder in relative_dirs))
+
+
+def macro_health(path, roots):
+    if path.suffix.lower() != ".ema" or not path.is_file():
+        return "missing", []
+    try:
+        tree = normalize_2d_macro.load(path)
+        views = [node for node in tree.getroot() if normalize_2d_macro.tag(node) == "MacroVariant"]
+        representations = sorted({int(view.get("MacroFuncType")) for view in views
+                                  if view.get("MacroFuncType") in {"1", "6"}
+                                  and any(re.fullmatch(r"O\d+", normalize_2d_macro.tag(n))
+                                          and normalize_2d_macro.tag(n) != "O4" for n in view.iter())})
+        for node in tree.iter():
+            refs = [normalize_2d_macro.image_reference(node)]
+            refs.extend(v for k, v in node.attrib.items() if
+                        (k.casefold() in {"filename", "file", "path", "src", "href", "a1671"}
+                         or v.lstrip().startswith("$(")) and normalize_2d_macro.IMAGE_SUFFIX.search(v.strip()))
+            if node.text and normalize_2d_macro.IMAGE_SUFFIX.search(node.text.strip()):
+                refs.append(node.text.strip())
+            for ref in filter(None, refs):
+                paths = asset_paths(ref, [path.parent, *roots["MD_IMG"]], roots)
+                if not any(candidate.is_file() for candidate in paths):
+                    return "broken_image", representations
+        return ("ok" if representations else "unsupported_representation"), representations
+    except (OSError, ValueError, ET.ParseError, LookupError):
+        return "invalid_xml", []
+
+
+def inspect_bindings(refs, directories, roots):
+    failure = "missing"
+    best = None
+    for ref in refs:
+        for path in asset_paths(ref, directories, roots):
+            state, representations = macro_health(path, roots)
+            if state == "ok":
+                candidate = (path.resolve(), state, representations)
+                if 6 in representations:
+                    return candidate
+                best = best or candidate
+            elif state == "broken_image" or failure == "missing":
+                failure = state
+    return best or (None, failure, [])
+
+
+def procedural_macro(directory, label, dims, category, reference):
+    """Draw a measured envelope and schematic front-face details, never electrical pins."""
+    width, height = dims["width"], dims["height"]
+    encode = normalize_2d_macro.encode
+    # PXF window-macro and panel-page headers from an RT=6 native library file.
+    format_info = {"Version": "2.5.9600", "PxfVersion": "1.23", "SchemaVersion": "1.7.9600",
+                   "ConfigurationFlags": "0", "Source": "", "SourceProject": ""}
+    root = ET.Element("EplanPxfRoot", Type="WindowMacro", **format_info)
+    variant = {"MacroFuncType": "6", "VariantId": "0"}
+    ET.SubElement(ET.SubElement(root, "EplPxfDir"), "EplPxfDirEntry", variant)
+    view = ET.SubElement(root, "MacroVariant", **variant, **format_info, DocumentType="8", ReferencePoint="0/0/0",
+                         SelectionArea=encode(0, height, width, 0))
+    base = {"Build": "9600", "A3": "0", "A13": "0", "A14": "0",
+            "A404": "1", "A405": "64", "A406": "0", "A407": "0"}
+    page = ET.SubElement(view, "O4", **base, A1="4/1", A47="8", A50="1", A59="1", A431="1")
+
+    def graphic(kind, **points):
+        ET.SubElement(page, kind, {**base, "A1": kind[1:] + "/" + str(len(page) + 2),
+                                  "A411": "108", "A412": "L", "A413": "L",
+                                  **normalize_2d_macro.PEN, **points})
+
+    def rect(left, bottom, right, top):
+        graphic("O89", A1651=encode(left * width, bottom * height),
+                A1652=encode(right * width, top * height))
+
+    def line(x1, y1, x2, y2):
+        graphic("O31", A531=encode(x1 * width, y1 * height), A532=encode(x2 * width, y2 * height))
+
+    rect(0, 0, 1, 1)
+    if category == "hmi":
+        rect(.07, .20, .93, .93)
+    elif category in {"breaker", "contactor", "relay"}:
+        rect(.32, .42, .68, .67)
+        line(.36, .51, .64, .51)
+    elif category in {"switch", "plc", "gateway"}:
+        rect(.09, .47, .91, .72)
+        line(.15, .64, .85, .64)
+    else:
+        for y in (.48, .53, .58):
+            line(.15, y, .85, y)
+    # The unnumbered seats depict the connection area, never a product pinout or a drilling pattern.
+    if category != "hmi":
+        rect(.10, .77, .90, .90)
+        radius = min(width * .052, height * .04)
+        for position in (.30, .70):
+            x, y = position * width, .835 * height
+            graphic("O32", A555=encode(x, y), A556=encode(radius, 0), A557="1", A553="0", A554=encode(math.tau))
+            graphic("O31", A531=encode(x - .6 * radius, y), A532=encode(x + .6 * radius, y))
+    safe_label = re.sub(r"[\x00-\x1f;@]", " ", label).strip()[:60]
+    caption = ("REF " if reference else "") + safe_label
+    normalize_2d_macro.set_label(view, caption, (width * .08, height * .15),
+                                 min(2., height * .08, width / max(2, len(caption))))
+    tree = ET.ElementTree(root)
+    if not normalize_2d_macro.check(tree, directory)["passed"]:
+        raise ValueError("Generated vector macro failed the RT=6 checks")
+    geometry = ET.tostring(root, encoding="utf-8")
+    digest = hashlib.sha256(geometry).hexdigest()[:20]
+    target = directory / ("procedural-" + digest + ".ema")
+    # A content-addressed output can be reused across rows and repeated runs.
+    if target.exists():
+        if target.is_symlink() or ET.tostring(normalize_2d_macro.load(target).getroot(), encoding="utf-8") != geometry:
+            raise ValueError("An unrelated file already occupies the procedural macro path")
+    else:
+        normalize_2d_macro.write_clean(tree, target)
+    return target.resolve()
+
+
+class PortalCatalog(partscheck_match.Catalog):
+    """Keep the detail already fetched by inspect_2d, including installation dimensions and bindings."""
+
+    detail = None
+
+    def fetch(self, path, **kwargs):
+        status, payload = super().fetch(path, **kwargs)
+        if path.startswith("/parts/"):
+            self.detail = payload
+        return status, payload
+
+
+def brand_code(name, aliases):
+    code = str(name or "").strip().upper()
+    code = aliases.get(code, code)
+    # Mean Well's public part prefix in this skill is MW. Its portal supplier is MWP.
+    return "MWP" if code == "MW" else code
+
+
+def portal_dimensions(fields):
+    sizes = fields.get("dimensionsMm")
+    result = {}
+    for axis, property_id in (("width", "22013"), ("height", "22012"), ("depth", "22014")):
+        value = sizes.get(axis) if isinstance(sizes, dict) else None
+        if value is None:
+            for key in (axis + "_mm", axis + "Mm", "P_ARTICLE_" + axis.upper(), property_id):
+                if fields.get(key) is not None:
+                    value = fields[key]
+                    break
+        if value is None and str(fields.get("dimension_unit", fields.get("unit", ""))).lower() == "mm":
+            value = fields.get(axis)
+        if (mm := _dimension(value)) is not None:
+            result[axis] = mm
+    return result
+
+
+def lookup_portal(query, brand, catalog, brands):
+    item = {"requestedModel": query, "manufacturer": brand, "sourceKind": "direct_query"}
+    issue = partscheck_match.validate_model(item)
+    if issue:
+        return {"status": issue}
+    matches = catalog.match_single(query)
+    aliases = {**brands, **{key: "MWP" for key in ("MW", "MEAN WELL", "MEANWELL", "明纬")}}
+    partscheck_match.apply_match(item, matches, aliases)
+    if item["matchStatus"] != "matched":
+        return {"status": item["matchStatus"]}
+    chosen = next(c for c in matches["candidates"] if c["portalId"] == item["portalId"])
+    if isinstance(catalog, PortalCatalog):
+        catalog.detail = None
+    info = catalog.inspect_2d(chosen["portalId"])
+    result = {"status": "matched", "portalId": chosen["portalId"], "partNumber": chosen["partNumber"],
+              "orderNumber": chosen["orderNumber"], "brand": chosen["manufacturerCode"],
+              "typeNumber": chosen["typeNumber"], "partVersion": chosen.get("partVersion"), "has2d": info.get("has2d"),
+              "twoDStatus": info.get("status"), "dimensionsMm": {}, "macroRefs": []}
+    detail = getattr(catalog, "detail", None)
+    part = detail.get("data", {}) if isinstance(detail, dict) else {}
+    if not isinstance(part, dict) or str(part.get("id")) != str(chosen["portalId"]):
+        if isinstance(detail, dict):
+            result.update(has2d=None, twoDStatus="detail_identity_mismatch")
+        return result
+    fields = partscheck_match.attributes(part)
+    result["dimensionsMm"] = portal_dimensions(fields)
+    for prop in ("group_symbol_macro_path", "graphic_macro_path"):
+        ref = fields.get(prop)
+        if not isinstance(ref, str):
+            continue
+        # Public paths designate files relative to the installed macro library.
+        # A preview or a third-party URL is never a verified PXF payload.
+        clean = re.sub(r"^\$\(MD_MACROS\)[\\/]*", "", ref, flags=re.I).replace("\\", "/")
+        if (clean.lower().endswith(".ema") and not clean.startswith(("/", "$"))
+                and ":" not in clean and ".." not in Path(clean).parts):
+            result["macroRefs"].append("$(MD_MACROS)/" + clean)
+    return result
+
+
+def public_index():
+    records = list(query_catalog.load_catalog().values())
+    exact = [r for r in records if r.get("exact")]
+    # Starter BOM's dimensions live in verified-parts, not in the recommendations.
+    guide = query_catalog.read_collections(query_catalog.STARTER_BOM, "items")
+    public = {r["brand"] + "." + r["orderNumber"]: r for r in exact}
+    by_role = {}
+    for row in guide["items"]:
+        by_role.setdefault(row["role"], public[row["catalogKey"]])
+    return exact, by_role
+
+
+def exact_public(query, local, portal, brand, records, brands):
+    keys = [v for data in (local, portal) for v in (data.get("orderNumber"), data.get("partNumber")) if v]
+    keys.append(query)
+    for key in keys:
+        identifier = _identifier(key)
+        matches = [p for p in records if (not brand or brand_code(brand, brands) == brand_code(p["brand"], brands))
+                   and identifier in {_identifier(p["orderNumber"]), _identifier(p["brand"] + "." + p["orderNumber"])}]
+        if len(matches) == 1:
+            return matches[0]
+    return {}
+
+
+# Each prototype is an existing public part in the corresponding category, not an estimate for an exact SKU.
+REFERENCE_ROLES = (
+    (r"contactor|接触器|\b(?:NXC|CJX|LC1D)", "contactor", None),
+    (r"mccb|塑壳|\b(?:NXM|NM1|NSXM|NSX|CM3)", "breaker", "main-breaker-3p"),
+    (r"breaker|断路器|\b(?:NXB|DZ47|IC65|A9F)", "breaker", "branch-breaker-1p"),
+    (r"servo|伺服|\bSV66", "servo", "servo-drive"),
+    (r"vfd|inverter|变频|\bATV", "vfd", "vfd"),
+    (r"power.supply|psu|开关电源|\bNDR", "psu", "power-supply-24v"),
+    (r"hmi|触摸屏|人机界面|\bMTP", "hmi", "hmi"),
+    (r"switch|交换机|\bSCALANCE", "switch", "ethernet-switch"),
+    (r"plc|控制器|\b6ES7", "plc", "plc-cpu"),
+    (r"terminal|端子", "terminal", "feed-through-terminal"),
+    (r"relay|继电器", "relay", "interface-relay"),
+    (r"gateway|网关", "gateway", "protocol-gateway"),
+)
+
+
+def select_dimensions(query, local, portal, public, records, roles):
+    hint = " ".join([local.get("category", ""), public.get("category", ""), public.get("name", ""), query])
+    category = query_catalog.macro_category(public)
+    prototype = None
+    for pattern, shape, role in REFERENCE_ROLES:
+        if re.search(pattern, hint, re.I):
+            category = shape
+            prototype = roles[role] if role else next(r for r in records if r["orderNumber"] == "LC1D09BD")
+            break
+    if not prototype and category:
+        prototype = next((r for r in records if query_catalog.macro_category(r) == category and
+                          all((r.get("dimensionsMm") or {}).get(axis) for axis in ("width","height","depth"))), None)
+    # Unknown categories get a labelled space reservation, with no claim about actual fit.
+    prototype = prototype or roles["branch-breaker-1p"]
+    dims, sources = {}, {}
+    for axis in ("width", "height", "depth"):
+        for source, record in (("local_db", local), ("dataportal", portal),
+                               ("verified_catalog", public), ("reference", prototype)):
+            mm = _dimension((record.get("dimensionsMm") or {}).get(axis))
+            if mm is not None:
+                dims[axis], sources[axis] = mm, source
+                break
+    return dims, sources, category or "unclassified", prototype["brand"] + "." + prototype["orderNumber"]
+
+
+def select_local(rows, brand, brands):
+    candidates = [r for r in rows if not brand or
+                  brand_code(r["brand"] or r["partNumber"].partition(".")[0], brands) == brand_code(brand, brands)]
+    if not candidates:
+        return [], []
+    highest = max(r["score"] for r in candidates)
+    best = [r for r in candidates if r["score"] == highest]
+    identities = {(r["partNumber"].casefold(), brand_code(r["brand"], brands), r["variant"]) for r in best}
+    if len(identities) == 1:
+        fields_agree = all(len({_identifier(r[field]) for r in best if r[field]}) <= 1
+                           for field in ("orderNumber", "typeNumber"))
+        sizes_agree = all(len({r["dimensionsMm"][axis] for r in best if axis in r["dimensionsMm"]}) <= 1
+                          for axis in ("width", "height", "depth"))
+        if fields_agree and sizes_agree:
+            return best, []
+    return [], [{k: r[k] for k in ("partNumber", "orderNumber", "brand", "variant", "matchKind")} for r in best]
+
+
+def resolve_item(row, candidates, catalog, brands, records, roles, roots, directory, portal_cache, asset_cache, region):
+    query, brand = row["requestedModel"], row["manufacturer"]
+    notes = []
+    copies, ties = select_local(candidates, brand, brands)
+    if ties:
+        notes.append("Top-ranked local records conflict. Confirm the part identity, variant and envelope.")
+    local = dict(copies[0]) if copies else {}
+    macro, local_health, representations = None, "missing", []
+    if copies:
+        # The same part and variant can be catalogued in more than one configured library.
+        local["dimensionsMm"] = {k: v for entry in copies for k, v in entry["dimensionsMm"].items()}
+        for field in ("typeNumber", "orderNumber"):
+            local[field] = next((entry[field] for entry in copies if entry[field]), "")
+        for entry in copies:
+            local_roots = entry["_roots"]
+            candidate, state, kinds = inspect_bindings(entry["macroRefs"],
+                [*local_roots["MD_MACROS"], Path(entry["_db"]).parent], local_roots)
+            if candidate and (not macro or 6 in kinds):
+                macro, local_health, representations = candidate, state, kinds
+                if 6 in kinds:
+                    break
+            elif not macro and (state == "broken_image" or local_health == "missing"):
+                local_health = state
+    portal = {}
+    source = "local_db" if macro else None
+    if local and local["matchKind"] != "exact":
+        notes.append("Local match used " + local["matchKind"] + ". Verify the full part number before ordering.")
+    if catalog and not macro:
+        number = local.get("orderNumber") or local.get("typeNumber") or query
+        manufacturer = local.get("brand") or brand
+        key = (number, manufacturer)
+        if key not in portal_cache:
+            portal_cache[key] = lookup_portal(number, manufacturer, catalog, brands) or {}
+        portal = dict(portal_cache[key])
+        if portal.get("partNumber"):
+            refs = [portal["macroPath"]] if portal.get("macroPath") else []
+            refs.extend(portal.get("macroRefs", []))
+            macro, _, representations = inspect_bindings(refs, roots["MD_MACROS"], roots)
+            if not macro and portal.get("has2d") is True and portal.get("portalId") and region == "cn":
+                # Only the registered Chinese client supplies the licensed download bridge.
+                # Cache unsuccessful requests too: an unknown job must never be re-submitted.
+                variant = local.get("variant") or portal.get("variant")
+                asset_key = (region, portal["portalId"], portal["partNumber"], variant)
+                if asset_key not in asset_cache:
+                    asset_cache[asset_key] = fetch_official_asset({**portal, "variant": variant}, region, directory)
+                downloaded, sizes, diagnostic = asset_cache[asset_key]
+                portal["dimensionsMm"] = {**(portal.get("dimensionsMm") or {}), **sizes}
+                if diagnostic:
+                    notes.append(diagnostic)
+                if downloaded:
+                    macro, _, representations = inspect_bindings([str(downloaded)], [directory], roots)
+            if not macro:
+                notes.append("No healthy official macro file was verified on disk. Portal 2D metadata is retained.")
+            else:
+                source = "dataportal"
+        elif portal.get("status"):
+            notes.append("Portal lookup: " + portal["status"])
+    identity = local or (portal if portal.get("partNumber") else {})
+    manufacturer = identity.get("brand") or brand
+    public = exact_public(query, local, portal, manufacturer, records, brands)
+    dims, dimension_sources, category, prototype = select_dimensions(query, local, portal, public, records, roles)
+    reference = "reference" in dimension_sources.values()
+    if reference:
+        notes.append("Provisional layout dimensions from " + prototype + ". Confirm the actual envelope before installation.")
+    if not macro:
+        macro = procedural_macro(directory, identity.get("partNumber") or query, dims, category, reference)
+        source, representations = "procedural_2d", [6]
+        notes.append("Vector panel outline. Front features are illustrative and do not locate wiring or mounting holes.")
+    return {
+        "query": query, "source": source, "identitySource": "local_db" if local else "dataportal" if portal.get("partNumber")
+        else "verified_catalog" if public else "unresolved",
+        "partNumber": identity.get("partNumber") or (public["brand"] + "." + public["orderNumber"] if public else None),
+        "orderNumber": identity.get("orderNumber") or public.get("orderNumber") or None, "brand": manufacturer or public.get("brand"),
+        "variant": local.get("variant") or None, "matchKind": local.get("matchKind"),
+        "dimensionsMm": dims, "dimensionSources": dimension_sources, "referenceDimensions": reference,
+        "dimensionReferencePart": prototype if reference else None, "macroCategory": category,
+        # Keep the local binding diagnosis visible even if a later tier repaired the deliverable.
+        "macroPath": str(macro), "macroHealth": local_health if local else "ok",
+        "resolvedMacroHealth": "ok", "representations": representations,
+        "localMacroHealth": local_health if local else None, "localCandidates": ties,
+        "portalId": portal.get("portalId"), "portalHas2d": portal.get("has2d"), "portal": portal or None,
+        "notes": notes,
+        **{k: row[k] for k in ("sheet", "row", "objectId", "cell") if k in row},
+    }
+
+
+def load_local(config, explicit, queries):
+    rows = {q: [] for q in queries}
+    notes, search_dirs = [], {"MD_MACROS": [], "MD_IMG": []}
+    if explicit and not explicit.exists():
+        raise ValueError("The explicit --parts-db path does not exist")
+    try:
+        declared = [discover_database(config, explicit)]
+    except MultipleLibraries as options:
+        declared = options.paths
+    except NativeLibraryRequired as native:
+        declared = [native.path]
+    except (OSError, ValueError) as exc:
+        declared = [None]
+        notes.append("Local library discovery: " + str(exc))
+    for entry in declared:
+        roots = resource_roots(config, entry)
+        for key in roots:
+            search_dirs[key].extend(roots[key])
+        if not entry or not queries:
+            continue
+        try:
+            database = _database_path(entry)
+            found = local_matches(database, queries)
+        except NativeLibraryRequired as native:
+            try:
+                found, native_roots = snapshot_native_matches(native.path, queries, config)
+            except (OSError, ValueError, RuntimeError) as exc:
+                notes.append("Native library: " + str(exc))
+                continue
+            for key in search_dirs:
+                if native_roots.get(key):
+                    roots[key].insert(0, Path(native_roots[key]))
+                    search_dirs[key].insert(0, Path(native_roots[key]))
+        except (ValueError, OSError, sqlite3.Error) as exc:
+            notes.append("Local library: " + str(exc))
+            continue
+        for query, matches in found.items():
+            rows[query].extend({**m, "_db": str(entry), "_roots": roots} for m in matches)
+    return rows, {k: list(dict.fromkeys(v)) for k, v in search_dirs.items()}, notes
+
+
+def main(argv=None):
+    configure_stdio()
+    parser = argparse.ArgumentParser(description=__doc__)
+    source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument("--query", nargs="+", help="Part, type, order number or local description")
+    source.add_argument("--workbook", type=Path, help="Read formal procurement rows from an R01 workbook")
+    parser.add_argument("--output", type=Path, required=True, help="JSON resolution report")
+    parser.add_argument("--region", choices=partscheck_match.PORTALS)
+    parser.add_argument("--parts-db", type=Path, help="Local .alk/.adb library, SQLite mirror or official XML export")
+    parser.add_argument("--macro-out-dir", type=Path, help="Default: macros_2d next to the report")
+    parser.add_argument("--no-online", action="store_true", help="Skip public Data Portal queries")
+    parser.add_argument("--fallback-procedural", action="store_true",
+                        help="Use a procedural RT=6 when no usable 2D file is found (default)")
+    args = parser.parse_args(argv)
+    try:
+        config = load_config()
+        if os.name == "nt" and (not args.parts_db or not config.values.get("eplanPlatformBin")):
+            detected = init_local_config.detect_installation(config.values.get("eplanVersion") or "auto")
+            config = replace(config, values={**detected, **{k: v for k, v in config.values.items() if v is not None}})
+        region, brands = partscheck_match.settings(config.values, args.region)
+        report_file = args.output.resolve()
+        directory = (args.macro_out_dir or report_file.parent / "macros_2d").resolve()
+        protected = [args.workbook, args.parts_db, config.path, query_catalog.DEFAULT_CATALOG, query_catalog.STARTER_BOM]
+        if (report_file.suffix.lower() != ".json" or args.output.is_symlink() or report_file == directory or
+                any(p is not None and report_file == p.resolve() for p in protected)):
+            raise ValueError("Choose a distinct .json output file")
+        # Generated assets and reports must never be placed inside a native parts library.
+        if any(p.suffix.lower() == ".adb" for target in (report_file, directory) for p in (target, *target.parents)):
+            raise ValueError("Output directories must be outside the .adb database")
+        excluded, warnings = [], []
+        if args.workbook:
+            checksum = partscheck_match.sha256(args.workbook)
+            inputs, excluded, warnings = partscheck_match.read_workbook(args.workbook, list(partscheck_match.SHEETS))
+            if partscheck_match.sha256(args.workbook) != checksum:
+                raise ValueError("The workbook changed while it was being read")
+            rows = []
+            for row in inputs:
+                if row.get("inputIssue") or not row["requestedModel"].strip():
+                    excluded.append({"sheet": row["sheet"], "row": row["row"], "objectId": row["objectId"],
+                                     "reason": row.get("inputIssue") or "missing_model"})
+                else:
+                    rows.append(row)
+        else:
+            rows = [{"requestedModel": q.strip(), "manufacturer": ""} for q in args.query]
+            if any(not _identifier(row["requestedModel"]) for row in rows):
+                raise ValueError("Empty query")
+        local, roots, diagnostics = load_local(config, args.parts_db, [r["requestedModel"] for r in rows])
+        warnings.extend(diagnostics)
+        records, roles = public_index()
+        catalog = None if args.no_online else PortalCatalog(region, 12, ca_bundle=config.path_for("caBundle"))
+        portal_cache, asset_cache = {}, {}
+        items = [resolve_item(row, local[row["requestedModel"]], catalog, brands, records, roles, roots,
+                              directory, portal_cache, asset_cache, region) for row in rows]
+        summary = {"total": len(items),
+                   **{key: sum(item["source"] == value for item in items) for key, value in
+                      (("localDb", "local_db"), ("dataportal", "dataportal"), ("procedural2d", "procedural_2d"))},
+                   "brokenLocalMacros": sum(i["localMacroHealth"] not in (None, "ok") for i in items)}
+        report = {"schemaVersion": 1, "summary": summary, "items": items, "region": region,
+                  "online": not args.no_online, "warnings": warnings, "excluded": excluded}
+        partscheck_match.write_report(report_file, json.dumps(report, indent=2, ensure_ascii=False) + "\n")
+        print(json.dumps(summary, ensure_ascii=False))
+    except (OSError, ValueError, RuntimeError, ET.ParseError, sqlite3.Error, BadZipFile) as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 2
+    return 0
+
+
+def _shared_native_reader(path):
+    """Open for read while allowing every existing or future reader, writer and deleter."""
+    if os.name != "nt":
+        return path.open("rb")
+    import ctypes
+    from ctypes import wintypes
+    import msvcrt
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    create = kernel.CreateFileW
+    create.argtypes = (wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.LPVOID,
+                       wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE)
+    create.restype = wintypes.HANDLE
+    share_read_write_delete = 1 | 2 | 4
+    sequential_no_reparse = 0x08000000 | 0x00200000
+    handle = create(str(path), 0x80000000, share_read_write_delete, None, 3, sequential_no_reparse, None)
+    if handle == ctypes.c_void_p(-1).value:
+        raise OSError("Native source is in use or unreadable: " + path.name)
+    try:
+        fd = msvcrt.open_osfhandle(handle, os.O_RDONLY | os.O_BINARY)
+    except OSError:
+        kernel.CloseHandle(wintypes.HANDLE(handle))
+        raise
+    return os.fdopen(fd, "rb")
+
+
+def snapshot_native_matches(db, queries, config):
+    """Read an EPLAN file library via the 2027 snapshot worker on a private copy."""
+    import codecs
+    import shutil
+    import stat
+    import subprocess
+    import tempfile
+
+    db = Path(db).absolute()
+    storage = db.with_suffix(".adb")
+    if db.suffix.lower() != ".alk" or db.resolve() != db or storage.resolve() != storage:
+        raise ValueError("Expected a physical .alk with an adjacent same-name .adb directory.")
+    if not storage.is_dir() or not (storage / "ArticleLibrary.eod").is_file():
+        raise ValueError("Native parts library is missing its ArticleLibrary.eod data table.")
+
+    def inventory():
+        # Walk physical entries directly. A native storage link could reopen another database.
+        files = {}
+        pending = [storage, db]
+        while pending:
+            path = pending.pop()
+            info = path.lstat()
+            if (stat.S_ISLNK(info.st_mode) or
+                    getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
+                raise ValueError("Native library contains a redirected storage entry: " + path.name)
+            if stat.S_ISDIR(info.st_mode):
+                pending.extend(path.iterdir())
+            elif not stat.S_ISREG(info.st_mode):
+                raise ValueError("Native library contains an unsupported storage entry: " + path.name)
+            elif path.suffix.lower() == ".lck":
+                if (info.st_size != 4 or not path.with_suffix(".eod").is_file() or
+                        not path.with_suffix(".eox").is_file()):
+                    raise ValueError("Unrecognized native library lock marker: " + path.name)
+            elif path != db and path.suffix.lower().endswith("lk"):
+                raise ValueError("Embedded storage descriptor needs an independently verified target: " + path.name)
+            files[path] = (info.st_mode, info.st_size, info.st_mtime_ns, info.st_ino)
+        return files
+
+    configured_runtime = config.path_for("bridgeRoot")
+    runtime = configured_runtime or SKILL_ROOT / "runtime" / "local-bin"
+    launcher = runtime / "NativeLauncher.exe"
+    required = (launcher, runtime / "ProductionMergeWorker.dll", runtime / "Eplan.EplApi.Starteru.dll")
+    stage_assets = {}
+    if not all(path.is_file() for path in required):
+        if configured_runtime is not None:
+            raise ValueError("The configured bridgeRoot lacks the EPLAN 2027 NativeLauncher, snapshot worker or Starter assembly.")
+        if __package__:
+            from .privacy_audit import verified_prebuilt
+        else:
+            from privacy_audit import verified_prebuilt
+        verified = verified_prebuilt(SKILL_ROOT / "runtime" / "prebuilt" / "eplan2027", require_complete=True)
+        for name in ("NativeLauncher.exe", "NativeLauncher.exe.config", "ProductionMergeWorker.dll"):
+            stage_assets[name] = verified[name]
+    bins = [config.path_for("eplanPlatformBin", env="EPLAN_PLATFORM_BIN"),
+            config.path_for("eplanVariantBin", env="EPLAN_VARIANT_BIN")]
+    paths_file = runtime / "eplan-runtime.paths"
+    if not stage_assets and paths_file.is_file():
+        paths = paths_file.read_text(encoding="utf-8-sig").splitlines()
+        if len(paths) != 3 or not re.fullmatch(r"2027(?:\.\d+)*", paths[0]):
+            raise ValueError("The installed native snapshot runtime does not identify EPLAN 2027.")
+        for index in range(2):
+            if bins[index] is None:
+                bins[index] = Path(paths[index + 1])
+    if not all(path and path.is_absolute() and path.is_dir() for path in bins):
+        raise ValueError("The EPLAN 2027 Platform and Electric P8 Bin pair is missing. Check the runtime setup.")
+    platform, variant = bins
+    build = platform.parent.name
+    requested = os.environ.get("EPLAN_VERSION") or config.values.get("eplanVersion", "auto")
+    if (not re.fullmatch(r"2027(?:\.\d+)*", build) or build != variant.parent.name or
+            (requested != "auto" and not (build == requested or build.startswith(str(requested) + ".")))):
+        raise ValueError("The snapshot worker requires matching EPLAN 2027 Platform and Electric P8 versions.")
+    starter = platform / "Eplan.EplApi.Starteru.dll"
+    if not starter.is_file():
+        raise ValueError("The selected Platform Bin is missing the EPLAN Starter assembly.")
+
+    def check_descriptor(raw):
+        codec = "utf-16" if raw.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)) else "utf-8-sig"
+        try:
+            lines = raw.decode(codec).splitlines()
+        except UnicodeError as error:
+            raise ValueError("Unrecognized native .alk descriptor encoding.") from error
+        if (len(lines) != 2 or lines[0].casefold() != storage.name.casefold() or
+                not re.fullmatch(r"[0-9]+(?:\.[0-9]+)*", lines[1])):
+            raise ValueError("The .alk descriptor must name only its adjacent .adb and a numeric schema version.")
+
+    def hash_stream(stream, output=None):
+        digest = hashlib.sha256()
+        for block in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(block)
+            if output is not None:
+                output.write(block)
+        return digest.hexdigest()
+
+    before = inventory()
+    if db not in before or before[db][1] > 16384:
+        raise ValueError("Unsupported native .alk descriptor size.")
+    with _shared_native_reader(db) as descriptor:
+        check_descriptor(descriptor.read(16385))
+    if Path(tempfile.gettempdir()).resolve().is_relative_to(storage):
+        raise ValueError("The snapshot temporary directory cannot be inside the source library.")
+    with tempfile.TemporaryDirectory(prefix="parts-snapshot-") as temp:
+        job = Path(temp).resolve()
+        if stage_assets:
+            host = job / "host"
+            host.mkdir()
+            stage_assets[starter.name] = starter
+            for name, source_file in stage_assets.items():
+                shutil.copyfile(source_file, host / name)
+            launcher = host / "NativeLauncher.exe"
+        copied = job / db.name
+        digests = {}
+        for path, stamp in before.items():
+            target = job / path.relative_to(db.parent)
+            if stat.S_ISDIR(stamp[0]):
+                target.mkdir(parents=True, exist_ok=True)
+                continue
+            with _shared_native_reader(path) as source:
+                live = os.fstat(source.fileno())
+                if (live.st_mode, live.st_size, live.st_mtime_ns, live.st_ino) != stamp:
+                    raise ValueError("Native parts library changed before its file could be copied.")
+                if path.suffix.lower() == ".lck":
+                    # A stable marker records on-disk state; it does not prove the live DB is closed.
+                    marker = source.read(5)
+                    if len(marker) != 4 or int.from_bytes(marker, "big") == 0:
+                        raise ValueError("Unrecognized native library lock marker: " + path.name)
+                    digests[path] = hashlib.sha256(marker).hexdigest()
+                else:
+                    with target.open("xb") as output:
+                        digests[path] = hash_stream(source, output)
+        # Recheck contents independently, including same-size changes with a restored timestamp.
+        if inventory() != before:
+            raise ValueError("Native parts library changed while taking its snapshot.")
+        for path, expected in digests.items():
+            with _shared_native_reader(path) as source:
+                if hash_stream(source) != expected:
+                    raise ValueError("Native parts library file changed during capture: " + path.name)
+        check_descriptor(copied.read_bytes())
+        if inventory() != before:
+            raise ValueError("Native parts library changed during copy verification.")
+
+        plan = job / "native-plan.xml"
+        ET.ElementTree(ET.Element("nativePlan", operation="snapshot", database=str(copied))).write(
+            plan, encoding="utf-8", xml_declaration=True)
+        try:
+            process = subprocess.run([str(launcher), "merge", str(plan), "--platform-bin", str(platform),
+                                      "--variant-bin", str(variant)], cwd=job, stdin=subprocess.DEVNULL,
+                                     stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=240, check=False,
+                                     creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        except (OSError, subprocess.TimeoutExpired) as error:
+            raise ValueError("Could not complete the EPLAN 2027 snapshot host: " + str(error)) from error
+        report_path = job / "native-result.xml"
+        if not report_path.is_file():
+            diagnostic = (process.stderr or b"").decode("utf-8", errors="replace").strip()[:400]
+            raise ValueError(f"EPLAN 2027 snapshot host returned no report (exit {process.returncode}): {diagnostic}")
+        try:
+            report = ET.parse(report_path).getroot()
+        except ET.ParseError as error:
+            raise ValueError("Invalid native parts snapshot result XML.") from error
+        if (process.returncode or report.tag != "nativeMergeResult" or report.get("operation") != "snapshot" or
+                report.get("success") != "true" or report.get("ownHostExited") != "true" or
+                report.findtext("database") != str(copied) or report.find("selectedDatabaseAtStart") is None or
+                report.find("selectedDatabaseAtEnd") is None or
+                report.findtext("selectedDatabaseAtStart") != report.findtext("selectedDatabaseAtEnd")):
+            stage = report.find("error")
+            reason = (stage.get("stage", "") + ": " + stage.get("diagnostic", "")) if stage is not None else "invalid snapshot receipt"
+            raise ValueError("EPLAN 2027 did not verify the private parts snapshot: " + reason)
+        export = job / "all-items.xml"
+        # Only the snapshot header is needed, even for very large libraries.
+        try:
+            with (job / "snapshot.xml").open("rb") as header:
+                _, snapshot = next(ET.iterparse(header, events=("start",)))
+        except (ET.ParseError, StopIteration) as error:
+            raise ValueError("Invalid native parts snapshot identity XML.") from error
+        with export.open("rb") as stream:
+            export_hash = hash_stream(stream)
+        if (snapshot.tag != "snapshot" or snapshot.get("database") != str(copied) or
+                snapshot.get("exportSha256", "").lower() != export_hash):
+            raise ValueError("The native snapshot identity or export checksum did not match.")
+        matches = local_matches(export, queries)
+        if inventory() != before:
+            raise ValueError("The source library changed before its snapshot was read back.")
+        path_map = {p.get("variable"): p.get("value") for p in report.findall("./pathMap/path")
+                    if p.get("variable") in {"MD_MACROS", "MD_IMG", "MD_DOCUMENTS", "MD_PARTS"} and p.get("value")}
+        return matches, path_map
+
+
+def _portal_bridge_modules():
+    """Import only the shipped download and manifest verification helpers on demand."""
+    from importlib import import_module
+
+    pipeline = SKILL_ROOT / "runtime" / "dataportal-bridge" / "pipeline"
+    original = sys.path[:]
+    try:
+        sys.path.insert(0, str(pipeline))
+        bridge = import_module("run_excel_to_library")
+        verifier = import_module("import_online")
+    finally:
+        sys.path[:] = original
+    if any(Path(module.__file__).resolve().parent != pipeline.resolve() for module in (bridge, verifier)):
+        raise ValueError("Unexpected download bridge location.")
+    return bridge, verifier
+
+
+def _publish_official_macro(source, package_files, resources, verifier, directory, portal_id):
+    """Publish the verified drawing and only its bound pictures as a self-contained asset."""
+    import shutil
+    import tempfile
+
+    tree = normalize_2d_macro.load(source)
+    pictures = {}
+    for node in tree.iter():
+        image_ref = normalize_2d_macro.image_reference(node)
+        references = [(key, value) for key, value in node.attrib.items()
+                      if value == image_ref or ((key.casefold() in {"filename", "file", "path", "src", "href", "a1671"}
+                          or value.lstrip().startswith("$(")) and normalize_2d_macro.IMAGE_SUFFIX.search(value.strip()))]
+        if node.text and normalize_2d_macro.IMAGE_SUFFIX.search(node.text.strip()):
+            references.append((None, node.text.strip()))
+        for key, value in references:
+            if not value:
+                continue
+            # Only this package's checked picture manifest can satisfy an image reference.
+            ref = verifier.resolve_resource("P_ARTICLE_PICTUREFILE", value, resources, package_files)
+            if not ref or "path" not in ref:
+                raise ValueError("The official macro picture is absent from its package.")
+            path = Path(ref["path"])
+            filename = ref["sha256"] + path.suffix.lower()
+            pictures[filename] = path
+            if key is None:
+                node.text = filename
+            else:
+                node.set(key, filename)
+
+    with tempfile.TemporaryDirectory(dir=directory) as tmp:
+        staged = Path(tmp) / "asset"
+        staged.mkdir()
+        macro = staged / "device.ema"
+        if pictures:
+            tree.write(macro, encoding="utf-8", xml_declaration=True)
+            for name, path in pictures.items():
+                shutil.copyfile(path, staged / name)
+                if verifier.digest(staged / name) != name.split(".")[0]:
+                    raise ValueError("The official picture changed while publishing.")
+        else:
+            shutil.copyfile(source, macro)
+        state, representations = macro_health(macro, {"MD_IMG": [staged], "MD_MACROS": [staged]})
+        if state != "ok":
+            raise ValueError("The official macro lacks a usable representation or picture.")
+        # Picture hashes are in the rewritten PXF, so this name also identifies its dependencies.
+        final = directory / ("official-" + str(portal_id) + "-" + verifier.digest(macro)[:24])
+        if not final.exists():
+            try:
+                staged.rename(final)
+            except OSError:
+                if not final.is_dir():
+                    raise
+        if staged.exists():  # Existing content-addressed asset from a previous/concurrent run.
+            if final.is_symlink() or not final.is_dir():
+                raise ValueError("Occupied official asset path.")
+            for entry in staged.iterdir():
+                existing = final / entry.name
+                if existing.is_symlink() or not existing.is_file() or verifier.digest(entry) != verifier.digest(existing):
+                    raise ValueError("Conflicting published official asset.")
+        return final / macro.name, representations
+
+
+def fetch_official_asset(portal, region, directory):
+    """Download one exact CN main package using an existing licensed bridge. Never import into a library."""
+    import tempfile
+
+    number = portal.get("partNumber")
+    portal_id = portal.get("portalId")
+    if (region != "cn" or portal.get("status") != "matched" or portal.get("has2d") is not True
+            or type(portal_id) is not int or portal_id <= 0 or not isinstance(number, str) or not number.strip()):
+        return None, {}, "No eligible exact CN portal package."
+    if os.name != "nt":
+        return None, {}, "The signed-in EPLAN download bridge requires Windows."
+    try:
+        bridge, verifier = _portal_bridge_modules()
+        status = bridge.discover_bridge()
+    except (ImportError, OSError, RuntimeError, ValueError):
+        return None, {}, "A unique registered EPLAN download bridge was unavailable."
+
+    dims = {}
+    try:
+        directory = Path(directory).resolve()
+        with tempfile.TemporaryDirectory(prefix="eplan-portal-") as tmp:
+            scratch = Path(tmp)
+            result = {"jobs": [], "downloadResults": []}
+            # With exactly one ID this helper never splits/retries the download. It also
+            # verifies the persisted job, portal license, HTTP status and expected main ID.
+            bridge.download(status["pid"], {portal_id: number}, result, scratch / "job.json")
+            report, = result["downloadResults"]
+            stage = scratch / "verified"
+            evidence = verifier.prepare([Path(report)], stage)
+            files = evidence["files"]
+            parts = []
+            for entry in files:
+                if entry["type"] == "partxml":
+                    parts.extend(row for row in _xml_rows(Path(entry["path"]))
+                                 if row.get("partNumber") == number)
+            if portal.get("variant"):
+                parts = [r for r in parts if str(r.get("variant", "")) == str(portal["variant"])]
+            if len(parts) != 1:
+                return None, {}, "The portal package lacks one unambiguous matching article variant."
+            row = parts[0]
+            for field in ("orderNumber", "brand"):
+                if row.get(field) and portal.get(field) and _identifier(row[field]) != _identifier(portal[field]):
+                    return None, {}, "The downloaded article identity differs from the exact portal match."
+            dims = {axis: mm for axis in ("width", "height", "depth")
+                    if (mm := _dimension(row.get(axis))) is not None}
+            bindings = [row.get(k) for k in ("groupMacro", "macro", *(k for k in row if k.startswith("macro_")))]
+            usable = []
+            resources = stage / "resources"
+            directory.mkdir(parents=True, exist_ok=True)
+            for value in dict.fromkeys(filter(None, bindings)):
+                try:
+                    ref = verifier.resolve_resource("P_ARTICLE_MACRO", value, resources, files)
+                    if not ref or "path" not in ref or Path(ref["path"]).suffix.casefold() != ".ema":
+                        continue
+                    source = Path(ref["path"])
+                    # Prefer a validated RT=6 to an RT=1 if both were bound on this article.
+                    views = normalize_2d_macro.load(source).getroot()
+                    rank = 0 if any(v.get("MacroFuncType") == "6" for v in views) else 1
+                    usable.append((rank, source))
+                except (OSError, ValueError, LookupError, ET.ParseError):
+                    continue
+            for _, source in sorted(usable, key=lambda item: item[0]):
+                try:
+                    macro, _ = _publish_official_macro(source, files, resources, verifier, directory, portal_id)
+                    return macro, dims, "Verified the licensed portal package and its bound macro and pictures."
+                except (OSError, ValueError, LookupError, ET.ParseError):
+                    continue
+            return None, dims, "The exact licensed package has no usable bound 2D macro."
+    except (OSError, ValueError, KeyError, TypeError, RuntimeError, ET.ParseError) as error:
+        # The bridge owns the persisted download job, including its license result. Do not
+        # resubmit an ambiguous timeout or expose local job directories in diagnostics.
+        return None, dims, "Official package download or validation did not close (" + type(error).__name__ + ")."
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
+

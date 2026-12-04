@@ -5,8 +5,9 @@
     "defaultPins": "按 DSL 原生接点顺序列出默认名称。空数组表示没有可复用的默认名称，接口、端子和芯号须以项目资料命名。",
     "pinCount": "已获证的原生接点总数。null 表示仓内未证实该变体的总数。连接符的开放方向个数另见 openSideCount。",
     "pinDirections": "键为变体号。directionOrder=nativeIndex 时按原生接点顺序排列。directionOrder=openSides 时列出已知开放侧，序列与原生索引无对应关系。省略变体键表示方向待测。",
-    "pinOffsetsMm": "以符号原点为基准的完整二维针脚偏移需要目标库的探针报告。null 表示未收录。标签位置、间距和页面坐标用于各自用途。",
-    "probeCommand": "在目标安装运行对应库/符号/变体的命令模板。把 seed.elk 替换为已授权种子，查看结果 result.symbolVariant.pinOffsets 的 index、offset 和 direction。"
+    "pinOffsetsMm": "实测偏移以变体号为键，每个 [x, y] 为相对符号放置原点的毫米坐标，按原生索引排列。null 表示未收录。换库或变体时用目标工程重测。",
+    "probeCommand": "在目标安装运行对应库/符号/变体的命令模板。把 seed.elk 替换为已授权种子，查看结果 result.symbolVariant.pinOffsets 的 index、offset 和 direction。",
+    "nativeCheck": "四侧见证试验在 T 节点上、下、左、右各 40 mm 处布置一个向心单针端点。生成连接并关闭重开后，connectedSidePairs 记录实际连接的两对端点，unconnectedSide 为未参加任何连接的一侧。"
   },
   "symbols": [
     {
@@ -1039,49 +1040,133 @@
       "recommendedVariants": [
         {
           "variant": 0,
-          "use": "左右贯通，支路向下。",
-          "probeCommand": "EplanApiLauncher.exe probe-geometry seed.elk geometry-TLRU-v0.json --library SPECIAL --symbol TLRU --variant 0"
-        },
-        {
-          "variant": 2,
-          "use": "左右贯通，支路向上。",
-          "probeCommand": "EplanApiLauncher.exe probe-geometry seed.elk geometry-TLRU-v2.json --library SPECIAL --symbol TLRU --variant 2"
+          "use": "开口向下，水平干线左右贯通。",
+          "probeCommand": "EplanApiLauncher.exe probe-geometry seed.elk geometry-TLRU-v0.json --library SPECIAL --symbol TLRU --variant 0",
+          "nativeCheck": {
+            "eplanVersion": "2027.0.3.27481",
+            "connectedSidePairs": [
+              [
+                "Down",
+                "Left"
+              ],
+              [
+                "Right",
+                "Down"
+              ]
+            ],
+            "unconnectedSide": "Up"
+          }
         }
       ],
       "defaultPins": [],
-      "pinCount": null,
+      "pinCount": 3,
       "pinDirections": {
         "0": [
+          "Down",
           "Left",
-          "Right",
-          "Down"
-        ],
-        "2": [
-          "Left",
-          "Right",
-          "Up"
+          "Right"
         ]
       },
-      "directionOrder": "openSides",
-      "pinOffsetsMm": null,
+      "directionOrder": "nativeIndex",
+      "pinOffsetsMm": {
+        "0": [
+          [
+            0,
+            0
+          ],
+          [
+            0,
+            0
+          ],
+          [
+            2,
+            0
+          ]
+        ]
+      },
       "probeRequired": true,
       "probeCommand": "EplanApiLauncher.exe probe-geometry seed.elk geometry-TLRU-v0.json --library SPECIAL --symbol TLRU --variant 0",
       "role": "水平干线上的 T 形分支",
       "pitfalls": [
-        "梳状母线中段保留两个水平入口。末端应按去向用拐角收口。"
+        "TLRU/2 在同版实测中仍向下开口，原生接点次序变化。向上引出时选 TLRO/0。"
       ],
       "evidence": [
         {
           "path": "runtime/eplan-api-kit/EplanSchematicDsl.cs",
-          "anchor": "case TeeStem.Down"
+          "anchor": "case TeeStem.Down: return AddTee(page, origin, \"TLRU\", 0);"
         },
+        {
+          "path": "tests/test_p0_cheatsheet_and_starter_bom.py",
+          "anchor": "test_tee_stems_match_native_witness"
+        }
+      ],
+      "openSideCount": 3
+    },
+    {
+      "library": "SPECIAL",
+      "symbol": "TLRO",
+      "dslHelper": "AddTee",
+      "recommendedVariants": [
+        {
+          "variant": 0,
+          "use": "开口向上，水平干线左右贯通。",
+          "probeCommand": "EplanApiLauncher.exe probe-geometry seed.elk geometry-TLRO-v0.json --library SPECIAL --symbol TLRO --variant 0",
+          "nativeCheck": {
+            "eplanVersion": "2027.0.3.27481",
+            "connectedSidePairs": [
+              [
+                "Up",
+                "Left"
+              ],
+              [
+                "Right",
+                "Up"
+              ]
+            ],
+            "unconnectedSide": "Down"
+          }
+        }
+      ],
+      "defaultPins": [],
+      "pinCount": 3,
+      "pinDirections": {
+        "0": [
+          "Up",
+          "Left",
+          "Right"
+        ]
+      },
+      "directionOrder": "nativeIndex",
+      "pinOffsetsMm": {
+        "0": [
+          [
+            0,
+            0
+          ],
+          [
+            0,
+            0
+          ],
+          [
+            2,
+            0
+          ]
+        ]
+      },
+      "probeRequired": true,
+      "probeCommand": "EplanApiLauncher.exe probe-geometry seed.elk geometry-TLRO-v0.json --library SPECIAL --symbol TLRO --variant 0",
+      "role": "水平干线上的 T 形分支",
+      "pitfalls": [
+        "从底部 0 V 母线向上接线圈或 PLC 公共端时使用此三通。"
+      ],
+      "evidence": [
         {
           "path": "runtime/eplan-api-kit/EplanSchematicDsl.cs",
-          "anchor": "case TeeStem.Up"
+          "anchor": "case TeeStem.Up: return AddTee(page, origin, \"TLRO\", 0);"
         },
         {
-          "path": "runtime/eplan-api-kit/EplanStandardGenerators.cs",
-          "anchor": "PlaceComb"
+          "path": "tests/test_p0_cheatsheet_and_starter_bom.py",
+          "anchor": "test_tee_stems_match_native_witness"
         }
       ],
       "openSideCount": 3
@@ -1093,49 +1178,133 @@
       "recommendedVariants": [
         {
           "variant": 0,
-          "use": "上下贯通，支路向右。",
-          "probeCommand": "EplanApiLauncher.exe probe-geometry seed.elk geometry-TOUR-v0.json --library SPECIAL --symbol TOUR --variant 0"
-        },
-        {
-          "variant": 2,
-          "use": "上下贯通，支路向左。",
-          "probeCommand": "EplanApiLauncher.exe probe-geometry seed.elk geometry-TOUR-v2.json --library SPECIAL --symbol TOUR --variant 2"
+          "use": "开口向右，竖直干线上下贯通。",
+          "probeCommand": "EplanApiLauncher.exe probe-geometry seed.elk geometry-TOUR-v0.json --library SPECIAL --symbol TOUR --variant 0",
+          "nativeCheck": {
+            "eplanVersion": "2027.0.3.27481",
+            "connectedSidePairs": [
+              [
+                "Up",
+                "Down"
+              ],
+              [
+                "Right",
+                "Down"
+              ]
+            ],
+            "unconnectedSide": "Left"
+          }
         }
       ],
       "defaultPins": [],
-      "pinCount": null,
+      "pinCount": 3,
       "pinDirections": {
         "0": [
-          "Up",
           "Down",
+          "Up",
           "Right"
-        ],
-        "2": [
-          "Up",
-          "Down",
-          "Left"
         ]
       },
-      "directionOrder": "openSides",
-      "pinOffsetsMm": null,
+      "directionOrder": "nativeIndex",
+      "pinOffsetsMm": {
+        "0": [
+          [
+            0,
+            0
+          ],
+          [
+            0,
+            0
+          ],
+          [
+            2,
+            0
+          ]
+        ]
+      },
       "probeRequired": true,
       "probeCommand": "EplanApiLauncher.exe probe-geometry seed.elk geometry-TOUR-v0.json --library SPECIAL --symbol TOUR --variant 0",
       "role": "竖直干线上的 T 形分支",
       "pitfalls": [
-        "从上方进线并向右分配的梳状母线首端可用 v0。检查上下贯通段和正确的分出侧。"
+        "TOUR/2 在同版实测中仍向右开口，原生接点次序变化。向左分配时选 TOUL/0。"
       ],
       "evidence": [
         {
           "path": "runtime/eplan-api-kit/EplanSchematicDsl.cs",
-          "anchor": "case TeeStem.Right"
+          "anchor": "case TeeStem.Right: return AddTee(page, origin, \"TOUR\", 0);"
         },
+        {
+          "path": "tests/test_p0_cheatsheet_and_starter_bom.py",
+          "anchor": "test_tee_stems_match_native_witness"
+        }
+      ],
+      "openSideCount": 3
+    },
+    {
+      "library": "SPECIAL",
+      "symbol": "TOUL",
+      "dslHelper": "AddTee",
+      "recommendedVariants": [
+        {
+          "variant": 0,
+          "use": "开口向左，竖直干线上下贯通。",
+          "probeCommand": "EplanApiLauncher.exe probe-geometry seed.elk geometry-TOUL-v0.json --library SPECIAL --symbol TOUL --variant 0",
+          "nativeCheck": {
+            "eplanVersion": "2027.0.3.27481",
+            "connectedSidePairs": [
+              [
+                "Up",
+                "Down"
+              ],
+              [
+                "Down",
+                "Left"
+              ]
+            ],
+            "unconnectedSide": "Right"
+          }
+        }
+      ],
+      "defaultPins": [],
+      "pinCount": 3,
+      "pinDirections": {
+        "0": [
+          "Down",
+          "Up",
+          "Left"
+        ]
+      },
+      "directionOrder": "nativeIndex",
+      "pinOffsetsMm": {
+        "0": [
+          [
+            0,
+            0
+          ],
+          [
+            0,
+            0
+          ],
+          [
+            -2,
+            0
+          ]
+        ]
+      },
+      "probeRequired": true,
+      "probeCommand": "EplanApiLauncher.exe probe-geometry seed.elk geometry-TOUL-v0.json --library SPECIAL --symbol TOUL --variant 0",
+      "role": "竖直干线上的 T 形分支",
+      "pitfalls": [
+        "从电源负端沿竖直干线向左分配，核对第一处分支的开放侧。"
+      ],
+      "evidence": [
         {
           "path": "runtime/eplan-api-kit/EplanSchematicDsl.cs",
-          "anchor": "case TeeStem.Left"
+          "anchor": "case TeeStem.Left: return AddTee(page, origin, \"TOUL\", 0);"
         },
         {
-          "path": "runtime/eplan-api-kit/EplanStandardGenerators.cs",
-          "anchor": "PlaceComb"
+          "path": "tests/test_p0_cheatsheet_and_starter_bom.py",
+          "anchor": "test_tee_stems_match_native_witness"
         }
       ],
       "openSideCount": 3

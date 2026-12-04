@@ -1407,7 +1407,8 @@ namespace EplanEngineering.Runtime
                 }
                 string partNr = Required(device, "partNumber", "partNr", "model");
                 string articleVariant = ArticleVariant(device, true);
-                var article = drawing.Project.Articles.SingleOrDefault(item => item.PartNr == partNr && item.VariantNr == articleVariant);
+                var article = EplanProjectCli.SafeProjectArticles(drawing.Project)
+                    .SingleOrDefault(item => item.PartNr == partNr && item.VariantNr == articleVariant);
                 if (article == null)
                 {
                     drawing.Missing.Add(id + ": the exact article and variant need importing before native placement.");
@@ -1448,7 +1449,7 @@ namespace EplanEngineering.Runtime
                 string mdMacros = PathMap.SubstitutePath("$(MD_MACROS)");
                 bool vendorLibraryMacro = !String.IsNullOrEmpty(mdMacros) &&
                     (Path.GetFullPath(macro).StartsWith(Path.GetFullPath(mdMacros), StringComparison.OrdinalIgnoreCase) ||
-                     (Boolean(row, "macroFromArticle", false) && drawing.Project.Articles.Any(art =>
+                     (Boolean(row, "macroFromArticle", false) && EplanProjectCli.SafeProjectArticles(drawing.Project).Any(art =>
                          art.PartNr == partNr && art.VariantNr == articleVariant &&
                          ((!art.Properties.ARTICLE_MACRO.IsEmpty &&
                            PathMap.SubstitutePath((string)art.Properties.ARTICLE_MACRO).IndexOf(mdMacros, StringComparison.OrdinalIgnoreCase) >= 0) ||
@@ -1562,11 +1563,15 @@ namespace EplanEngineering.Runtime
             {
                 string number = First(device, "partNumber", "partNr", "model");
                 string artVariant = ArticleVariant(device, !System.Object.ReferenceEquals(row, device));
-                var article = project.Articles.SingleOrDefault(item => item.PartNr == number && item.VariantNr == artVariant);
+                var article = EplanProjectCli.SafeProjectArticles(project)
+                    .SingleOrDefault(item => item.PartNr == number && item.VariantNr == artVariant);
                 if (article != null)
                 {
                     int wantedVariant = Integer(row, "articleMacroVariant", macroVariant);
-                    string[] candidates = { article.Properties.ARTICLE_MACRO, article.Properties.ARTICLE_GROUPSYMBOLMACRO };
+                    string[] candidates = {
+                        article.Properties.ARTICLE_MACRO.IsEmpty ? "" : (string)article.Properties.ARTICLE_MACRO,
+                        article.Properties.ARTICLE_GROUPSYMBOLMACRO.IsEmpty ? "" : (string)article.Properties.ARTICLE_GROUPSYMBOLMACRO
+                    };
                     foreach (string raw in candidates)
                     {
                         if (String.IsNullOrEmpty(raw)) continue;
@@ -1600,7 +1605,8 @@ namespace EplanEngineering.Runtime
                 return macro;
             string number = First(device, "partNumber", "partNr", "model");
             string variant = ArticleVariant(device, !System.Object.ReferenceEquals(row, device));
-            var article = project.Articles.SingleOrDefault(item => item.PartNr == number && item.VariantNr == variant);
+            var article = EplanProjectCli.SafeProjectArticles(project)
+                .SingleOrDefault(item => item.PartNr == number && item.VariantNr == variant);
             if (article == null)
                 return "";
             int mv = Integer(row, "macroVariant", 0);

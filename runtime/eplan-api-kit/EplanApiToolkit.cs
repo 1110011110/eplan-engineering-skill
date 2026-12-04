@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Runtime.CompilerServices;
 using Eplan.EplApi.Base;
 using Eplan.EplApi.DataModel;
 using Eplan.EplApi.DataModel.EObjects;
@@ -288,44 +289,59 @@ namespace EplanEngineering.Runtime
             int macroVariant, PointD initialInsertion, PointD target, bool alignToLeft, double tolerance,
             MacroOriginOffsetCache cache, string macroSha256 = null)
         {
+            BeginPanelPlacement();
             if (tolerance < 0 || Double.IsNaN(tolerance))
                 throw new ArgumentOutOfRangeException("tolerance");
             if (!panel.Page.Equals(page))
                 throw new ArgumentException("The panel must belong to the supplied page.", "page");
-            var existing = new HashSet<string>(page.AllFirstLevelPlacements.Select(placement => placement.ObjectIdentifier.ToString()));
+            var baseline = new PanelPlacementBaseline(page);
             var service = new MountingPanelService();
             PointD shift;
             if (cache == null || !cache.TryGet(partNr, variant, macroVariant, alignToLeft, macroSha256, out shift))
                 shift = new PointD(0, 0);
             var insertion = new PointD(initialInsertion.X + shift.X, initialInsertion.Y + shift.Y);
             Function function = null;
+            PanelPlacementReceipt receipt = null;
             try
             {
                 service.CreateArticlePlacement(panel, partNr, variant, macroVariant, insertion, ref function);
+                receipt = baseline.Capture(page, function);
                 PointD offset = AlignmentOffset(function, target, alignToLeft);
                 var measured = new PointD(shift.X + offset.X, shift.Y + offset.Y);
                 if (Math.Abs(offset.X) > tolerance || Math.Abs(offset.Y) > tolerance)
                 {
-                    bool moved = TryMoveNewPlacements(page, existing, offset);
-                    if (moved)
-                        offset = AlignmentOffset(function, target, alignToLeft);
-                    if (!moved || Math.Abs(offset.X) > tolerance || Math.Abs(offset.Y) > tolerance)
-                    {
-                        RemoveNewPlacements(page, existing);
-                        function = null;
-                        service.CreateArticlePlacement(panel, partNr, variant, macroVariant,
-                            new PointD(initialInsertion.X + measured.X, initialInsertion.Y + measured.Y), ref function);
-                        offset = AlignmentOffset(function, target, alignToLeft);
-                        if (Math.Abs(offset.X) > tolerance || Math.Abs(offset.Y) > tolerance)
-                            throw new InvalidOperationException("The actual article bounds fall outside the specified tolerance.");
-                    }
+                    // Moving the PANP on its own detaches its RT=6 detail. Let the
+                    // native service reconstruct the complete macro at the measured origin.
+                    receipt.Remove();
+                    receipt = null;
+                    function = null;
+                    baseline = new PanelPlacementBaseline(page, baseline.OuterIds);
+                    service.CreateArticlePlacement(panel, partNr, variant, macroVariant,
+                        new PointD(initialInsertion.X + measured.X, initialInsertion.Y + measured.Y), ref function);
+                    receipt = baseline.Capture(page, function);
+                    offset = AlignmentOffset(function, target, alignToLeft);
+                    if (Math.Abs(offset.X) > tolerance || Math.Abs(offset.Y) > tolerance)
+                        throw new InvalidOperationException("The actual article bounds fall outside the specified tolerance.");
                 }
                 if (cache != null)
                     cache.Set(partNr, variant, macroVariant, alignToLeft, macroSha256, measured);
+                // A compatibility wrapper can still fail while assigning the article
+                // or formatting its caption. Keep only the objects this call proved.
+                panelPlacementReceipts = new ConditionalWeakTable<Page, PanelPlacementReceipt>();
+                panelPlacementReceipts.Add(page, receipt);
             }
-            catch
+            catch (Exception failure)
             {
-                RemoveNewPlacements(page, existing);
+                BeginPanelPlacement();
+                try
+                {
+                    if (receipt != null) receipt.Remove();
+                    else if (function != null && function.IsValid) baseline.Capture(page, function).Remove();
+                }
+                catch (Exception cleanup)
+                {
+                    throw new AggregateException("The native insertion and its scoped cleanup both failed.", failure, cleanup);
+                }
                 throw;
             }
             return function;
@@ -342,42 +358,262 @@ namespace EplanEngineering.Runtime
             return new PointD(target.X - x, target.Y - (box[0].Y + box[1].Y) / 2);
         }
 
-        private static void RemoveNewPlacements(Page page, HashSet<string> existing)
+        [ThreadStatic]
+        private static ConditionalWeakTable<Page, PanelPlacementReceipt> panelPlacementReceipts;
+
+        internal static void BeginPanelPlacement()
         {
-            foreach (var placement in page.AllFirstLevelPlacements.Where(item => !existing.Contains(item.ObjectIdentifier.ToString())).ToArray())
-                placement.Remove();
+            panelPlacementReceipts = null;
         }
 
-        private static bool TryMoveNewPlacements(Page page, HashSet<string> existing, PointD offset)
+        private static void RemoveNewPlacements(Page page, HashSet<string> existing)
         {
-            var placed = page.AllFirstLevelPlacements.Where(item => !existing.Contains(item.ObjectIdentifier.ToString())).ToArray();
-            if (placed.Length == 0)
-                return false;
-            Group group = null;
-            try
+            // The wrapper still supplies its historical ID set. Use it only to
+            // correlate the receipt, never to choose current objects from the page.
+            var receipts = panelPlacementReceipts;
+            BeginPanelPlacement();
+            PanelPlacementReceipt receipt;
+            if (receipts != null && receipts.TryGetValue(page, out receipt) && receipt.OuterIds.SetEquals(existing))
+                receipt.Remove();
+        }
+
+        private sealed class PanelPlacementReceipt
+        {
+            public HashSet<string> OuterIds;
+            public Placement[] Roots;
+            public Placement[] GroupMembers;
+            public Function Article;
+
+            private bool SameMembers(Group group)
             {
-                if (placed.Length == 1)
+                try { return PanelPlacementBaseline.Tree(group.SubPlacements).All(GroupMembers.Contains); }
+                catch (BaseException) { return false; }
+                catch (InvalidOperationException) { return false; }
+                catch (NotSupportedException) { return false; }
+            }
+
+            public void Remove()
+            {
+                foreach (var root in Roots)
                 {
-                    var onlyGroup = placed[0] as Group;
-                    if (onlyGroup != null)
-                        onlyGroup.Move(offset);
+                    if (!root.IsValid) continue;
+                    var group = root as Group;
+                    if (group == null || SameMembers(group))
+                        root.Remove();
                     else
                     {
-                        var origin = placed[0].Location;
-                        placed[0].Location = new PointD(origin.X + offset.X, origin.Y + offset.Y);
+                        // A late operation reparented another object into the
+                        // group. Never cascade through that new membership.
+                        foreach (var member in GroupMembers)
+                            if (member.IsValid && !(member is Group) && !member.Equals(Article)) member.Remove();
+                        if (Article.IsValid) Article.Remove();
                     }
                 }
-                else
-                {
-                    group = new Group();
-                    group.Create(placed);
-                    group.Move(offset);
-                    group.UnGroup(placed, true);
-                }
-                return true;
             }
-            catch (BaseException) { return false; }
-            catch (InvalidOperationException) { return false; }
+        }
+
+        private sealed class PanelPlacementBaseline
+        {
+            public readonly HashSet<string> OuterIds;
+            private readonly HashSet<string> previousIds = new HashSet<string>(StringComparer.Ordinal);
+            private readonly List<Placement> previousItems = new List<Placement>();
+            private readonly Dictionary<string, int> previousShapes = new Dictionary<string, int>(StringComparer.Ordinal);
+            private readonly HashSet<string> groupShapes = new HashSet<string>(StringComparer.Ordinal);
+            private readonly HashSet<Type> unreadableTypes = new HashSet<Type>();
+            private bool complete;
+
+            public PanelPlacementBaseline(Page page, HashSet<string> outerIds = null)
+            {
+                var roots = page.AllFirstLevelPlacements;
+                OuterIds = outerIds ?? new HashSet<string>(roots.Select(OuterId).Where(id => id != null), StringComparer.Ordinal);
+                try
+                {
+                    foreach (var item in Tree(roots))
+                    {
+                        string id = NativeId(item);
+                        string key = Shape(item);
+                        previousItems.Add(item);
+                        if (id != null) previousIds.Add(id);
+                        if (key == null) unreadableTypes.Add(item.GetType());
+                        else
+                        {
+                            int count;
+                            previousShapes.TryGetValue(key, out count);
+                            previousShapes[key] = count + 1;
+                            if (item is Group) groupShapes.Add(key);
+                        }
+                    }
+                    complete = true;
+                }
+                catch (BaseException) { }
+                catch (InvalidOperationException) { }
+                catch (NotSupportedException) { }
+            }
+
+            private static string OuterId(Placement item)
+            {
+                try { return item.ObjectIdentifier.ToString(); }
+                catch (BaseException) { return null; }
+                catch (InvalidOperationException) { return null; }
+                catch (NotSupportedException) { return null; }
+            }
+
+            internal static IEnumerable<Placement> Tree(IEnumerable<Placement> roots)
+            {
+                foreach (var item in roots)
+                {
+                    if (!item.IsValid) continue;
+                    yield return item;
+                    var group = item as Group;
+                    if (group != null)
+                        foreach (var child in Tree(group.SubPlacements)) yield return child;
+                }
+            }
+
+            private static string NativeId(Placement item)
+            {
+                string number = OuterId(item);
+                if (number != null) return item.GetType().FullName + "/" + number;
+                try { return item.ToStringIdentifier(); }
+                catch (BaseException) { return null; }
+                catch (InvalidOperationException) { return null; }
+                catch (NotSupportedException) { return null; }
+            }
+
+            private static PointD[] Bounds(Placement item)
+            {
+                try { return item.GetBoundingBox(); }
+                catch (BaseException) { return null; }
+                catch (InvalidOperationException) { return null; }
+                catch (NotSupportedException) { return null; }
+            }
+
+            private static string Shape(Placement item)
+            {
+                var points = Bounds(item);
+                if (points == null || points.Length < 2) return null;
+                string bounds = String.Format(CultureInfo.InvariantCulture, "{0}:{1:F3}/{2:F3}/{3:F3}/{4:F3}",
+                    item.GetType().FullName, points.Min(p => p.X), points.Min(p => p.Y),
+                    points.Max(p => p.X), points.Max(p => p.Y));
+                try
+                {
+                    var graphic = item as G.GraphicalPlacement;
+                    if (graphic != null)
+                    {
+                        var pen = graphic.Pen;
+                        if (Object.ReferenceEquals(pen, null)) return null;
+                        bounds += String.Format(CultureInfo.InvariantCulture, "|{0}/{1}/{2}/{3:R}",
+                            graphic.LayerId, pen.ColorId, pen.StyleId, pen.Width);
+                    }
+                    var text = item as G.TextBase;
+                    if (text != null)
+                    {
+                        var contents = text.Contents;
+                        return bounds + "|" + (Object.ReferenceEquals(contents, null) ? "" : contents.GetAsString());
+                    }
+                    if (item is Block) return bounds + "|" + ((Block)item).Name;
+                    if (item is Function) return bounds + "|" + ((Function)item).Name;
+                    if (item is G.PlaceHolder) return bounds + "|" + ((G.PlaceHolder)item).Name;
+                    if (item is MacroBox) return bounds + "|" + ((MacroBox)item).MacroName;
+                    if (item is G.Image) return bounds + "|" + ((G.Image)item).FileName;
+                    return bounds;
+                }
+                catch (BaseException) { return null; }
+                catch (InvalidOperationException) { return null; }
+                catch (NotSupportedException) { return null; }
+            }
+
+            private HashSet<Placement> MatchPrevious(IEnumerable<Placement> current)
+            {
+                // Build the handle set after insertion: a live wrapper's native ID
+                // (and hence its hash code) may have changed during the service call.
+                var live = new HashSet<Placement>(previousItems.Where(p => p.IsValid));
+                var byShape = current.ToLookup(Shape, StringComparer.Ordinal);
+                var retained = new HashSet<Placement>();
+                foreach (var entry in previousShapes)
+                {
+                    var matches = byShape[entry.Key].ToArray();
+                    if (matches.Length < entry.Value && !groupShapes.Contains(entry.Key)) return null;
+                    var identified = matches.Where(p => live.Contains(p) || previousIds.Contains(NativeId(p))).ToArray();
+                    retained.UnionWith(identified);
+                    int missing = entry.Value - identified.Length;
+                    if (missing <= 0) continue;
+                    // The service can reparent an unidentified old rail into the new
+                    // article group. Protect every match, including group members.
+                    retained.UnionWith(matches);
+                }
+                foreach (var bucket in byShape)
+                    foreach (var p in bucket)
+                        if (bucket.Key == null || unreadableTypes.Contains(p.GetType()) ||
+                            (!previousShapes.ContainsKey(bucket.Key) && (live.Contains(p) || previousIds.Contains(NativeId(p)))))
+                            retained.Add(p);
+                return retained;
+            }
+
+            public PanelPlacementReceipt Capture(Page page, Function article)
+            {
+                if (article == null || !article.IsValid)
+                    throw new InvalidOperationException("The native module did not create an article placement.");
+                var receipt = new PanelPlacementReceipt { OuterIds = OuterIds, Article = article, Roots = new Placement[] { article } };
+                // Some special page objects cannot enumerate their native children.
+                // The returned PANP remains a valid cleanup target in that case.
+                try { if (complete) CaptureGraphics(page, article, receipt); }
+                catch (BaseException) { }
+                catch (InvalidOperationException) { }
+                catch (NotSupportedException) { }
+                return receipt;
+            }
+
+            private void CaptureGraphics(Page page, Function article, PanelPlacementReceipt receipt)
+            {
+                var roots = page.AllFirstLevelPlacements;
+                var nativeSiblings = new HashSet<Placement>();
+                if (article.Group != null && article.Group.IsValid)
+                {
+                    var family = Tree(new[] { article.Group }).ToArray();
+                    if (family.Any(p => p.Equals(article)) && family.OfType<Function>().All(f => f.Equals(article)))
+                        nativeSiblings.UnionWith(family);
+                }
+                var previous = MatchPrevious(Tree(roots).Where(p => !p.Equals(article)));
+                if (previous == null) return;
+                Placement owned = article;
+                // Only an actual native ancestor of the returned PANP can own the
+                // macro. Stop before any old group, another function or a reparented graphic.
+                var related = new List<Placement>(roots);
+                for (var group = article.Group; group != null && group.IsValid; group = group.Group)
+                {
+                    var members = Tree(new[] { group }).ToArray();
+                    related.AddRange(members);
+                    if (!members.Any(m => m.Equals(article)) ||
+                        members.Any(m => !m.Equals(article) && (m is Function || previous.Contains(m)))) break;
+                    owned = group;
+                }
+                var added = new List<Placement>();
+                var insideOwned = new HashSet<Placement>(Tree(new[] { owned }));
+                var box = Bounds(article);
+                if (box != null && box.Length >= 2)
+                {
+                    double left = box.Min(p => p.X) - .01, right = box.Max(p => p.X) + .01;
+                    double bottom = box.Min(p => p.Y) - .01, top = box.Max(p => p.Y) + .01;
+                    // A flat vendor macro can create independent CAD primitives.
+                    // Prove all old leaves still exist outside these candidates;
+                    // neither ID churn nor a nearby old shape qualifies as new.
+                    var loose = related.Distinct().Where(p => p.IsValid && !insideOwned.Contains(p) &&
+                        (p is G.GraphicalPlacement || p is Block) && !(p is Group) && !(p is Function) &&
+                        !previous.Contains(p)).Where(p => {
+                            // A newly inserted etching can protrude from the PANP
+                            // body. Its native macro parent supplies the relationship.
+                            if (nativeSiblings.Contains(p)) return true;
+                            var bounds = Bounds(p);
+                            return bounds != null && bounds.Length >= 2 &&
+                                bounds.All(v => v.X >= left && v.X <= right && v.Y >= bottom && v.Y <= top);
+                        }).ToArray();
+                    added.AddRange(loose);
+                }
+                added.Add(owned);
+                receipt.GroupMembers = insideOwned.Where(p => !p.Equals(owned)).ToArray();
+                receipt.Roots = added.ToArray();
+            }
         }
 
         /// <summary>Remove only caller-reviewed decoration from the imported macro, including nested groups.</summary>
