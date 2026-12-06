@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Text;
 using System.Web.Script.Serialization;
@@ -100,6 +101,8 @@ namespace EplanEngineering.Runtime
                 Links = new List<SwitchStationLinkSpec>();
                 PowerFeeds = new List<SwitchPowerFeedSpec>();
                 FallbackPowerDirection = PinBase.Directions.Down;
+                AllowProceduralFallback = false;
+                UseR05CardStyle = true;
             }
 
             public string SwitchTag { get; set; }
@@ -118,6 +121,8 @@ namespace EplanEngineering.Runtime
             public EplanApiToolkit.CableCoreMap CoreMap { get; set; }
             public SwitchPortDistribution? FallbackPortDistribution { get; set; }
             public PinBase.Directions FallbackPowerDirection { get; set; }
+            public bool AllowProceduralFallback { get; set; }
+            public bool UseR05CardStyle { get; set; }
         }
 
         public sealed class SwitchPortSnapshot
@@ -150,6 +155,7 @@ namespace EplanEngineering.Runtime
                 BodyBounds = new SwitchRectBounds();
                 NetworkPorts = new List<SwitchPortSnapshot>();
                 PowerPins = new List<SwitchPortSnapshot>();
+                SilkscreenPortAnchors = new Dictionary<string, PointD>(StringComparer.OrdinalIgnoreCase);
                 GridMm = 4.0;
             }
 
@@ -159,6 +165,8 @@ namespace EplanEngineering.Runtime
             public List<SwitchPortSnapshot> PowerPins { get; set; }
             public double GridMm { get; set; }
             public bool IsFixedInPlace { get; set; }
+            internal int GraphicPlacementCount { get; set; }
+            internal Dictionary<string, PointD> SilkscreenPortAnchors { get; set; }
         }
 
         public sealed class PlannedStationLink
@@ -652,7 +660,8 @@ namespace EplanEngineering.Runtime
                 }
             }
 
-            private static double[] ComputePowerTargets(double[] positions, double minSpacing, double grid)
+            private static double[] ComputePowerTargets(double[] positions, double minSpacing, double grid,
+                double minOutwardFan = 0.0)
             {
                 int count = positions.Length;
                 var targets = new double[count];
@@ -662,34 +671,36 @@ namespace EplanEngineering.Runtime
                     targets[0] = positions[0];
                     return targets;
                 }
+                bool tightlySpaced = false;
                 bool alreadySpaced = true;
                 for (int i = 1; i < count; i++)
                 {
-                    if (positions[i] - positions[i - 1] < minSpacing - CoordinateTolerance)
-                    {
-                        alreadySpaced = false;
-                        break;
-                    }
+                    double gap = positions[i] - positions[i - 1];
+                    if (gap <= 10.0 + CoordinateTolerance) tightlySpaced = true;
+                    if (gap < minSpacing - CoordinateTolerance) alreadySpaced = false;
                 }
-                if (alreadySpaced)
+                if (alreadySpaced && !(minOutwardFan > CoordinateTolerance && tightlySpaced))
                 {
                     Array.Copy(positions, targets, count);
                     return targets;
                 }
+                double effectiveFan = tightlySpaced ? minOutwardFan : 0.0;
                 if (count % 2 == 1)
                 {
                     int mid = count / 2;
                     targets[mid] = positions[mid];
                     for (int i = mid - 1; i >= 0; i--)
                     {
-                        double desired = Math.Min(positions[i], targets[i + 1] - minSpacing);
+                        double fanLimit = effectiveFan > 0.0 ? positions[i] - effectiveFan : positions[i];
+                        double desired = Math.Min(fanLimit, targets[i + 1] - minSpacing);
                         targets[i] = SnapDown(desired, grid);
                         if (targets[i + 1] - targets[i] < minSpacing - CoordinateTolerance)
                             targets[i] = targets[i + 1] - minSpacing;
                     }
                     for (int i = mid + 1; i < count; i++)
                     {
-                        double desired = Math.Max(positions[i], targets[i - 1] + minSpacing);
+                        double fanLimit = effectiveFan > 0.0 ? positions[i] + effectiveFan : positions[i];
+                        double desired = Math.Max(fanLimit, targets[i - 1] + minSpacing);
                         targets[i] = SnapUp(desired, grid);
                         if (targets[i] - targets[i - 1] < minSpacing - CoordinateTolerance)
                             targets[i] = targets[i - 1] + minSpacing;
@@ -719,6 +730,17 @@ namespace EplanEngineering.Runtime
                 return targets;
             }
 
+            private static double ComputeTightPowerOutwardFan(double[] coords, double grid, bool compact)
+            {
+                if (coords == null || coords.Length < 2) return 0.0;
+                for (int i = 1; i < coords.Length; i++)
+                {
+                    if (coords[i] - coords[i - 1] <= 10.0 + CoordinateTolerance)
+                        return compact ? Math.Min(8.0, 2.0 * grid) : 8.0;
+                }
+                return 0.0;
+            }
+
             private static PowerProfile MeasurePowerProfile(List<MatchedPower> powers, SwitchRectBounds body,
                 double grid, bool compact)
             {
@@ -739,7 +761,8 @@ namespace EplanEngineering.Runtime
                     var group = powers.Where(p => p.Direction == dir).OrderBy(p => p.Pin.X).ToArray();
                     if (group.Length == 0) continue;
                     var xs = group.Select(p => p.Pin.X).ToArray();
-                    var targets = ComputePowerTargets(xs, vLanePitch, grid);
+                    double outwardFan = ComputeTightPowerOutwardFan(xs, grid, compact);
+                    var targets = ComputePowerTargets(xs, vLanePitch, grid, outwardFan);
                     int leftJogs = 0, rightJogs = 0;
                     for (int i = 0; i < group.Length; i++)
                     {
@@ -814,7 +837,8 @@ namespace EplanEngineering.Runtime
                     double sign = dir == PinBase.Directions.Up ? 1.0 : -1.0;
                     var xs = group.Select(p => p.Pin.X + deltaX).ToArray();
                     var ys = group.Select(p => p.Pin.Y + deltaY).ToArray();
-                    var targets = ComputePowerTargets(xs, vLanePitch, grid);
+                    double outwardFan = ComputeTightPowerOutwardFan(xs, grid, compact);
+                    var targets = ComputePowerTargets(xs, vLanePitch, grid, outwardFan);
 
                     // Outer pins jog closest to the switch body so zero jog segments can cross.
                     var jogDepths = new double[group.Length];
@@ -1514,10 +1538,11 @@ namespace EplanEngineering.Runtime
                         placedSwitch.PowerFunctions[plannedFeed.PinName] = powerFunc;
                     }
                     StyleSwitchPowerPin(page, powerFunc, plannedFeed, placedSwitch.FromVendorMacro);
-                    result.Functions.Add(powerFunc);
+                    if (!result.Functions.Contains(powerFunc)) result.Functions.Add(powerFunc);
                     DrawRouteCorners(page, plannedFeed.RouteVertices);
                     var interruption = PlaceDirectionalInterruption(page, plannedFeed.Spec.NetName,
                         plannedFeed.InterruptionPoint, plannedFeed.InterruptionDirection, plannedFeed.Spec.IsStarSource);
+                    PlacePowerFeedWireLabel(page, plannedFeed);
                     result.Interruptions.Add(interruption);
                     result.Ports["power:" + plannedFeed.PinName] = plannedFeed.PinPoint;
                 }
@@ -1535,17 +1560,22 @@ namespace EplanEngineering.Runtime
 
                     Function swPort;
                     placedSwitch.PortFunctions.TryGetValue(plannedLink.SwitchPort, out swPort);
+                    bool wasDerivedPort = swPort == null;
                     swPort = ConfigureNetworkPort(page, config.SwitchTag, plannedLink.SwitchPort, null,
-                        plannedLink.SwitchPortDirection, plannedLink.SwitchPinPoint, false, swPort);
-                    if (!placedSwitch.FromVendorMacro && placedSwitch.IsVectorFallback)
-                        StyleSwitchVectorPortLabel(page, swPort, plannedLink);
+                        plannedLink.SwitchPortDirection, plannedLink.SwitchPinPoint, false, swPort, false);
+                    if (wasDerivedPort)
+                    {
+                        StyleSwitchVectorPortLabel(page, swPort, plannedLink, placedSwitch.FromVendorMacro);
+                        if (placedSwitch.FromVendorMacro)
+                            ClearSilkscreenUnderDerivedPort(page, swPort, placedSwitch.Layout.PlannedBodyBounds);
+                    }
                     result.Functions.Add(swPort);
 
-                    var box = PlaceStationBox(page, plannedLink);
+                    var box = PlaceStationBox(page, plannedLink, config.UseR05CardStyle);
                     result.Functions.Add(box);
 
                     var peerPort = ConfigureNetworkPort(page, spec.PeerTag, spec.PeerPort, spec.IpAddress,
-                        plannedLink.PeerPortDirection, plannedLink.PeerPinPoint, false, null);
+                        plannedLink.PeerPortDirection, plannedLink.PeerPinPoint, false, null, config.UseR05CardStyle);
                     result.Functions.Add(peerPort);
 
                     if (spec.OverviewPage != null)
@@ -1554,7 +1584,7 @@ namespace EplanEngineering.Runtime
                             ? spec.OverviewPoint.Value
                             : FindOverviewPoint(spec.OverviewPage, spec.PeerTag);
                         var overviewPort = ConfigureNetworkPort(spec.OverviewPage, spec.PeerTag, spec.PeerPort,
-                            spec.IpAddress, PinBase.Directions.Left, overviewAt, true, null);
+                            spec.IpAddress, PinBase.Directions.Left, overviewAt, true, null, config.UseR05CardStyle);
                         result.Functions.Add(overviewPort);
                         result.Ports["overview:" + plannedLink.SwitchPort] = PinAbsolute(overviewPort, 0);
                         bool hasHostOnOverview = spec.OverviewPage.Functions.Any(f => f != null && f.IsValid && f.IsPlaced &&
@@ -1606,15 +1636,15 @@ namespace EplanEngineering.Runtime
                     foreach (var old in cable.PropertyPlacements.ToArray())
                         if (old.IsValid) old.Remove();
                     EplanApiToolkit.AppendProperty(cable, Property(20010),
-                        new PointD(0.0, 5.4), 1.5, G.TextBase.JustificationType.BottomCenter);
+                        new PointD(0.0, 3.0), 1.45, G.TextBase.JustificationType.BottomCenter);
                     EplanApiToolkit.AppendProperty(cable, Properties.Function.FUNC_TEXT,
-                        new PointD(0.0, 2.8), 1.35, G.TextBase.JustificationType.BottomCenter);
+                        new PointD(0.0, -5.0), 1.35, G.TextBase.JustificationType.TopCenter);
                     if (!String.IsNullOrWhiteSpace(spec.CablePartNumber))
                     {
                         AnyPropertyId cp = Properties.Function.FUNC_ARTICLE_PARTNR;
                         cp.Index = 1;
                         EplanApiToolkit.AppendProperty(cable, cp,
-                            new PointD(0.0, -5.8), 1.35, G.TextBase.JustificationType.TopCenter);
+                            new PointD(0.0, -7.8), 1.3, G.TextBase.JustificationType.TopCenter);
                     }
                     result.Cables.Add(cable);
                     result.Ports["switch:" + plannedLink.SwitchPort] = plannedLink.SwitchPinPoint;
@@ -1711,7 +1741,14 @@ namespace EplanEngineering.Runtime
                         return fromFallback;
                 }
 
-                // Tier 3: Adaptive standard vector switch module box (brand-agnostic zero-macro fallback).
+                // Tier 3: Strict no-silent-fallback gate before procedural industrial chassis rendering.
+                if (!config.AllowProceduralFallback)
+                {
+                    string partText = String.IsNullOrWhiteSpace(config.SwitchPartNumber) ? "unknown" : config.SwitchPartNumber;
+                    throw new InvalidOperationException(
+                        "MISSING_VENDOR_MACRO_USER_DECISION_REQUIRED: Switch " + config.SwitchTag +
+                        " (" + partText + ") lacks a verified RT=1 schematic macro. Ask the user whether to provide the official macro, swap to an in-stock model, or explicitly authorize AI procedural drawing (AllowProceduralFallback = true).");
+                }
                 return PlaceAdaptiveVectorSwitch(page, config, links, powers, areaLeft, areaBottom, areaRight, areaTop, grid);
             }
 
@@ -1858,6 +1895,12 @@ namespace EplanEngineering.Runtime
                 var probeOrigin = new PointD(Snap((areaLeft + areaRight) / 2.0, grid),
                     Snap((areaBottom + areaTop) / 2.0, grid));
 
+                int bestFaceplateVariant = -1;
+                double bestFaceplateScore = -1.0;
+                PointD bestFaceplateOrigin = probeOrigin;
+                List<SwitchPortSnapshot> cachedAltPorts = null;
+                bool altPortsProbed = false;
+
                 foreach (int variant in variants)
                 {
                     try
@@ -1875,7 +1918,7 @@ namespace EplanEngineering.Runtime
 
                     // Probe on an isolated scratch page so failed variants never leave invalidated handles on the target page.
                     PointD targetOrigin = probeOrigin;
-                    bool probePassed = false;
+                    bool nativePassed = false;
                     var probePage = new Page();
                     try
                     {
@@ -1891,6 +1934,7 @@ namespace EplanEngineering.Runtime
                             out probeHost, out probePortFuncs, out probePowerFuncs);
                         if (probeScanned != null && probeHost != null)
                         {
+                            ResolvePowerPinAliases(probeScanned, probePowerFuncs, powers);
                             bool allLinksCovered = links.All(l => probeScanned.NetworkPorts.Any(p =>
                                 String.Equals(p.Name, l.SwitchPort, StringComparison.OrdinalIgnoreCase)));
                             bool allPowersCovered = powers.All(pw => probeScanned.PowerPins.Any(p =>
@@ -1900,67 +1944,519 @@ namespace EplanEngineering.Runtime
                                 var probePlanned = PlanSwitchTopologyLayout(probeScanned, links, powers,
                                     areaLeft, areaBottom, areaRight, areaTop);
                                 targetOrigin = probePlanned.TargetMacroOrigin;
-                                probePassed = true;
+                                nativePassed = true;
+                            }
+                            else
+                            {
+                                // Valid RT=1 faceplate macro without all embedded NWB* ports (e.g., 2D faceplate + X80 power pins):
+                                // probe RT=4 (Overview) / RT=2 (SingleLine) of the same .ema or derive clean edge anchors.
+                                if (!altPortsProbed)
+                                {
+                                    cachedAltPorts = ProbeAlternateRepresentationPorts(page.Project, macroPath);
+                                    altPortsProbed = true;
+                                }
+                                SupplementFaceplateAnchors(probeScanned, config, links, powers, cachedAltPorts, grid);
+                                bool supLinksOk = links.All(l => probeScanned.NetworkPorts.Any(p =>
+                                    String.Equals(p.Name, l.SwitchPort, StringComparison.OrdinalIgnoreCase)));
+                                bool supPowersOk = powers.All(pw => probeScanned.PowerPins.Any(p =>
+                                    String.Equals(p.Name, pw.PinName, StringComparison.OrdinalIgnoreCase)));
+                                if (supLinksOk && supPowersOk)
+                                {
+                                    var supPlanned = PlanSwitchTopologyLayout(probeScanned, links, powers,
+                                        areaLeft, areaBottom, areaRight, areaTop);
+                                    double score = probeScanned.BodyBounds.Width * probeScanned.BodyBounds.Height +
+                                        probeScanned.GraphicPlacementCount * 50.0 +
+                                        probePowerFuncs.Count * 10000.0 + probePortFuncs.Count * 20000.0 +
+                                        (config.PreferredMacroVariant.HasValue && variant == config.PreferredMacroVariant.Value ? 1000000.0 : 0.0);
+                                    if (score > bestFaceplateScore)
+                                    {
+                                        bestFaceplateScore = score;
+                                        bestFaceplateVariant = variant;
+                                        bestFaceplateOrigin = supPlanned.TargetMacroOrigin;
+                                    }
+                                }
                             }
                         }
                     }
-                    catch (BaseException) { probePassed = false; }
-                    catch (ArgumentException) { probePassed = false; }
-                    catch (InvalidOperationException) { probePassed = false; }
+                    catch (BaseException) { nativePassed = false; }
+                    catch (ArgumentException) { nativePassed = false; }
+                    catch (InvalidOperationException) { nativePassed = false; }
                     finally
                     {
                         try { if (probePage.IsValid) probePage.Remove(); }
                         catch (BaseException) { }
                     }
 
-                    if (!probePassed) continue;
+                    if (!nativePassed) continue;
 
-                    var priorPlacements = CapturePlacementIds(page);
-                    var priorFunctions = CaptureFunctionIds(page);
-                    try
-                    {
-                        InsertAndUngroupMacro(page, macroPath, variant, targetOrigin, priorPlacements);
-                        Function host;
-                        Dictionary<string, Function> portFuncs;
-                        Dictionary<string, Function> powerFuncs;
-                        var scanned = ScanInsertedMacroGeometry(page, targetOrigin, priorPlacements,
-                            priorFunctions, grid, fallbackAnchors, powers, out host, out portFuncs, out powerFuncs);
-                        if (scanned == null || host == null)
-                        {
-                            RollbackNewPlacements(page, priorPlacements);
-                            continue;
-                        }
-                        scanned.IsFixedInPlace = true;
-                        var planned = PlanSwitchTopologyLayout(scanned, links, powers,
-                            areaLeft, areaBottom, areaRight, areaTop);
+                    var nativePlaced = CommitMacroVariant(page, macroPath, variant, targetOrigin, config,
+                        links, powers, areaLeft, areaBottom, areaRight, areaTop, grid, fallbackAnchors, null);
+                    if (nativePlaced != null)
+                        return nativePlaced;
+                }
 
-                        ConfigureSwitchHost(page, host, config, planned, priorFunctions);
-                        var res = new PlacedSwitchResult
-                        {
-                            Host = host,
-                            Geometry = scanned,
-                            Layout = planned,
-                            FromVendorMacro = fallbackAnchors == null,
-                            IsVectorFallback = false
-                        };
-                        foreach (var kv in portFuncs) res.PortFunctions[kv.Key] = kv.Value;
-                        foreach (var kv in powerFuncs) res.PowerFunctions[kv.Key] = kv.Value;
-                        return res;
-                    }
-                    catch (BaseException)
-                    {
-                        RollbackNewPlacements(page, priorPlacements);
-                    }
-                    catch (ArgumentException)
-                    {
-                        RollbackNewPlacements(page, priorPlacements);
-                    }
-                    catch (InvalidOperationException)
-                    {
-                        RollbackNewPlacements(page, priorPlacements);
-                    }
+                // Pass 2: Place the best valid RT=1 vendor faceplate variant and populate discovered/derived NWB1CPPO ports.
+                if (bestFaceplateVariant >= 0)
+                {
+                    var faceplatePlaced = CommitMacroVariant(page, macroPath, bestFaceplateVariant, bestFaceplateOrigin, config,
+                        links, powers, areaLeft, areaBottom, areaRight, areaTop, grid, fallbackAnchors, cachedAltPorts);
+                    if (faceplatePlaced != null)
+                        return faceplatePlaced;
                 }
                 return null;
+            }
+
+            private static PlacedSwitchResult CommitMacroVariant(Page page, string macroPath, int variant, PointD targetOrigin,
+                SwitchTopologyConfig config, List<SwitchStationLinkSpec> links, List<SwitchPowerFeedSpec> powers,
+                double areaLeft, double areaBottom, double areaRight, double areaTop, double grid,
+                FallbackMacroAnchors fallbackAnchors, List<SwitchPortSnapshot> altPorts)
+            {
+                var priorPlacements = CapturePlacementIds(page);
+                var priorFunctions = CaptureFunctionIds(page);
+                try
+                {
+                    InsertAndUngroupMacro(page, macroPath, variant, targetOrigin, priorPlacements);
+                    Function host;
+                    Dictionary<string, Function> portFuncs;
+                    Dictionary<string, Function> powerFuncs;
+                    var scanned = ScanInsertedMacroGeometry(page, targetOrigin, priorPlacements,
+                        priorFunctions, grid, fallbackAnchors, powers, out host, out portFuncs, out powerFuncs);
+                    if (scanned == null || host == null)
+                    {
+                        RollbackNewPlacements(page, priorPlacements);
+                        return null;
+                    }
+                    ResolvePowerPinAliases(scanned, powerFuncs, powers);
+                    if (altPorts != null ||
+                        !links.All(l => scanned.NetworkPorts.Any(p => String.Equals(p.Name, l.SwitchPort, StringComparison.OrdinalIgnoreCase))) ||
+                        !powers.All(pw => scanned.PowerPins.Any(p => String.Equals(p.Name, pw.PinName, StringComparison.OrdinalIgnoreCase))))
+                    {
+                        SupplementFaceplateAnchors(scanned, config, links, powers, altPorts, grid);
+                    }
+                    scanned.IsFixedInPlace = true;
+                    var planned = PlanSwitchTopologyLayout(scanned, links, powers,
+                        areaLeft, areaBottom, areaRight, areaTop);
+
+                    ConfigureSwitchHost(page, host, config, planned, priorFunctions);
+                    if (fallbackAnchors == null)
+                        CleanVendorMacroSilkscreenTexts(page, priorPlacements, planned.PlannedBodyBounds);
+                    var res = new PlacedSwitchResult
+                    {
+                        Host = host,
+                        Geometry = scanned,
+                        Layout = planned,
+                        FromVendorMacro = fallbackAnchors == null,
+                        IsVectorFallback = false
+                    };
+                    foreach (var kv in portFuncs) res.PortFunctions[kv.Key] = kv.Value;
+                    foreach (var kv in powerFuncs) res.PowerFunctions[kv.Key] = kv.Value;
+                    return res;
+                }
+                catch (BaseException)
+                {
+                    RollbackNewPlacements(page, priorPlacements);
+                    return null;
+                }
+                catch (ArgumentException)
+                {
+                    RollbackNewPlacements(page, priorPlacements);
+                    return null;
+                }
+                catch (InvalidOperationException)
+                {
+                    RollbackNewPlacements(page, priorPlacements);
+                    return null;
+                }
+            }
+
+            private static List<SwitchPortSnapshot> ProbeAlternateRepresentationPorts(Project project, string macroPath)
+            {
+                var discovered = new List<SwitchPortSnapshot>();
+                if (project == null || String.IsNullOrWhiteSpace(macroPath)) return discovered;
+
+                var repTypes = new[]
+                {
+                    Tuple.Create(WindowMacro.Enums.RepresentationType.Overview, DocumentType.Overview),
+                    Tuple.Create(WindowMacro.Enums.RepresentationType.SingleLine, DocumentType.Circuit)
+                };
+                for (int r = 0; r < repTypes.Length; r++)
+                {
+                    var repType = repTypes[r].Item1;
+                    var docType = repTypes[r].Item2;
+                    for (int variant = 0; variant < 8; variant++)
+                    {
+                        bool opened = false;
+                        try
+                        {
+                            using (var probeMacro = new WindowMacro())
+                            {
+                                probeMacro.Open(macroPath, project, repType, variant, false);
+                                opened = probeMacro.RepresentationType == repType;
+                            }
+                        }
+                        catch (BaseException) { opened = false; }
+                        catch (ApplicationException) { opened = false; }
+                        catch (IOException) { opened = false; }
+                        if (!opened) continue;
+
+                        var scratch = new Page();
+                        try
+                        {
+                            scratch.Create(project, docType, new PagePropertyList());
+                            var priorPlacements = CapturePlacementIds(scratch);
+                            var priorFunctions = CaptureFunctionIds(scratch);
+                            var origin = new PointD(100.0, 100.0);
+                            new Insert().WindowMacro(macroPath, repType, variant,
+                                scratch, origin, Insert.MoveKind.Absolute, WindowMacro.Enums.NumerationMode.None);
+                            foreach (var group in scratch.AllFirstLevelPlacements.OfType<Group>()
+                                .Where(g => g.IsValid && !priorPlacements.Contains(g.ObjectIdentifier.ToString())).ToArray())
+                            {
+                                group.DeepUnGroup();
+                            }
+
+                            var addedFuncs = scratch.Functions
+                                .Where(f => f != null && f.IsValid && !priorFunctions.Contains(f.ObjectIdentifier.ToString()) &&
+                                    !(f is ConnectionDefinitionPoint))
+                                .ToArray();
+                            var rawPorts = new List<Tuple<string, double, double, PinBase.Directions>>();
+                            foreach (var fn in addedFuncs)
+                            {
+                                if (fn.Pins == null || fn.Pins.Length == 0) continue;
+                                string symbol = SafeReadString(() => fn.SymbolVariant.SymbolName);
+                                bool isNet = fn is BusTerminal || symbol.StartsWith("NWB", StringComparison.OrdinalIgnoreCase);
+                                if (!isNet) continue;
+                                for (int i = 0; i < fn.Pins.Length; i++)
+                                {
+                                    var pin = fn.Pins[i];
+                                    string pn = SafeReadString(() => pin.Name).Trim();
+                                    if (pn.Length == 0)
+                                        pn = SafePropString(fn.Properties.FUNC_CONNECTIONDESIGNATION[i + 1]).Trim();
+                                    if (pn.Length == 0) continue;
+                                    if (rawPorts.Any(p => String.Equals(p.Item1, pn, StringComparison.OrdinalIgnoreCase)))
+                                        continue;
+                                    PointD abs = PinAbsolute(fn, i);
+                                    rawPorts.Add(Tuple.Create(pn, abs.X, abs.Y, pin.Direction));
+                                }
+                            }
+                            if (rawPorts.Count > 0)
+                            {
+                                double minX = rawPorts.Min(p => p.Item2);
+                                double maxX = rawPorts.Max(p => p.Item2);
+                                double minY = rawPorts.Min(p => p.Item3);
+                                double maxY = rawPorts.Max(p => p.Item3);
+                                double spanX = maxX - minX;
+                                double spanY = maxY - minY;
+                                foreach (var rp in rawPorts)
+                                {
+                                    // Store normalized relative coordinates in [0..1] inside SwitchPortSnapshot for body mapping.
+                                    double normX = spanX > 1.0 ? (rp.Item2 - minX) / spanX : 0.5;
+                                    double normY = spanY > 1.0 ? (rp.Item3 - minY) / spanY : 0.5;
+                                    discovered.Add(new SwitchPortSnapshot(rp.Item1, normX, normY, rp.Item4, false, "NWB1CPPO"));
+                                }
+                                return discovered;
+                            }
+                        }
+                        catch (BaseException) { }
+                        finally
+                        {
+                            try { if (scratch.IsValid) scratch.Remove(); }
+                            catch (BaseException) { }
+                        }
+                    }
+                }
+                return discovered;
+            }
+
+            private static void ResolvePowerPinAliases(SwitchGeometrySnapshot snapshot,
+                Dictionary<string, Function> powerFuncs, List<SwitchPowerFeedSpec> requestedPowers)
+            {
+                if (snapshot == null || requestedPowers == null || requestedPowers.Count == 0 || snapshot.PowerPins.Count == 0)
+                    return;
+                foreach (var pw in requestedPowers)
+                {
+                    if (pw == null || String.IsNullOrWhiteSpace(pw.PinName)) continue;
+                    string req = pw.PinName.Trim();
+                    if (snapshot.PowerPins.Any(p => String.Equals(p.Name, req, StringComparison.OrdinalIgnoreCase)))
+                        continue;
+                    // Match stripped connector prefix (e.g., "X80:1" -> "1", or role match when pinName matches suffix).
+                    var colonMatch = snapshot.PowerPins.FirstOrDefault(p =>
+                    {
+                        int colon = p.Name.LastIndexOf(':');
+                        return colon >= 0 && colon + 1 < p.Name.Length &&
+                            String.Equals(p.Name.Substring(colon + 1).Trim(), req, StringComparison.OrdinalIgnoreCase);
+                    });
+                    if (colonMatch != null)
+                    {
+                        snapshot.PowerPins.Add(new SwitchPortSnapshot(req, colonMatch.X, colonMatch.Y,
+                            colonMatch.Direction, true, colonMatch.SymbolName));
+                        Function fn;
+                        if (powerFuncs != null && powerFuncs.TryGetValue(colonMatch.Name, out fn) && !powerFuncs.ContainsKey(req))
+                            powerFuncs[req] = fn;
+                        continue;
+                    }
+                    // Semantic industrial DC power alias matching when vendor macro uses numeric "1"/"2"/"3" (PE/M/L+) or vice versa.
+                    string[] aliases = ResolvePowerPinSemanticAliases(req);
+                    SwitchPortSnapshot aliasMatch = null;
+                    for (int a = 0; a < aliases.Length && aliasMatch == null; a++)
+                    {
+                        string cand = aliases[a];
+                        aliasMatch = snapshot.PowerPins.FirstOrDefault(p =>
+                        {
+                            if (String.Equals(p.Name, cand, StringComparison.OrdinalIgnoreCase)) return true;
+                            int colon = p.Name.LastIndexOf(':');
+                            return colon >= 0 && colon + 1 < p.Name.Length &&
+                                String.Equals(p.Name.Substring(colon + 1).Trim(), cand, StringComparison.OrdinalIgnoreCase);
+                        });
+                    }
+                    if (aliasMatch != null)
+                    {
+                        snapshot.PowerPins.Add(new SwitchPortSnapshot(req, aliasMatch.X, aliasMatch.Y,
+                            aliasMatch.Direction, true, aliasMatch.SymbolName));
+                        Function fn;
+                        if (powerFuncs != null && powerFuncs.TryGetValue(aliasMatch.Name, out fn) && !powerFuncs.ContainsKey(req))
+                            powerFuncs[req] = fn;
+                    }
+                }
+            }
+
+            private static string[] ResolvePowerPinSemanticAliases(string pinName)
+            {
+                string upper = pinName.Trim().ToUpperInvariant();
+                if (upper == "PE" || upper == "FE") return new[] { "1", "FE", "PE" };
+                if (upper == "M" || upper == "0V" || upper == "GND" || upper == "L-") return new[] { "2", "M", "0V", "GND" };
+                if (upper == "L+" || upper == "24V" || upper == "+24V" || upper == "US1") return new[] { "3", "L+", "+24V", "24V", "US1" };
+                if (upper == "1") return new[] { "PE", "FE" };
+                if (upper == "2") return new[] { "M", "0V", "GND" };
+                if (upper == "3") return new[] { "L+", "+24V", "24V", "US1" };
+                return new string[0];
+            }
+
+            private static int ExtractTrailingPortNumber(string portName, int fallbackOrder)
+            {
+                if (String.IsNullOrWhiteSpace(portName)) return fallbackOrder;
+                string s = portName.Trim();
+                int end = s.Length - 1;
+                while (end >= 0 && !Char.IsDigit(s[end])) end--;
+                if (end < 0) return fallbackOrder;
+                int start = end;
+                while (start > 0 && Char.IsDigit(s[start - 1])) start--;
+                int val;
+                return Int32.TryParse(s.Substring(start, end - start + 1), NumberStyles.Integer,
+                    CultureInfo.InvariantCulture, out val) ? val : fallbackOrder;
+            }
+
+            private static void SupplementFaceplateAnchors(SwitchGeometrySnapshot snapshot, SwitchTopologyConfig config,
+                List<SwitchStationLinkSpec> links, List<SwitchPowerFeedSpec> powers,
+                List<SwitchPortSnapshot> discoveredAltPorts, double grid)
+            {
+                if (snapshot == null || snapshot.BodyBounds == null) return;
+                var b = snapshot.BodyBounds;
+
+                // 1. Map any ports discovered from RT=4 (Overview) / RT=2 (SingleLine) onto the RT=1 faceplate edges.
+                if (discoveredAltPorts != null && discoveredAltPorts.Count > 0)
+                {
+                    var altLeft = new List<SwitchPortSnapshot>();
+                    var altRight = new List<SwitchPortSnapshot>();
+                    bool hasDistinctSides = discoveredAltPorts.Any(p => p.Direction == PinBase.Directions.Left || p.X < 0.35) &&
+                        discoveredAltPorts.Any(p => p.Direction == PinBase.Directions.Right || p.X > 0.65);
+                    if (hasDistinctSides)
+                    {
+                        foreach (var ap in discoveredAltPorts)
+                        {
+                            if (ap.Direction == PinBase.Directions.Left || (ap.Direction != PinBase.Directions.Right && ap.X < 0.5))
+                                altLeft.Add(ap);
+                            else
+                                altRight.Add(ap);
+                        }
+                    }
+                    else
+                    {
+                        var ordered = discoveredAltPorts
+                            .Select((p, idx) => new { Port = p, Num = ExtractTrailingPortNumber(p.Name, idx + 1), Idx = idx })
+                            .OrderBy(x => x.Num).ThenBy(x => x.Idx)
+                            .Select(x => x.Port)
+                            .ToList();
+                        int leftN = ordered.Count >= 2 ? (ordered.Count + 1) / 2 : 0;
+                        altLeft.AddRange(ordered.Take(leftN));
+                        altRight.AddRange(ordered.Skip(leftN));
+                    }
+                    PlaceDerivedSidePorts(snapshot, b, altLeft.Select(p => p.Name).ToList(), PinBase.Directions.Left, grid);
+                    PlaceDerivedSidePorts(snapshot, b, altRight.Select(p => p.Name).ToList(), PinBase.Directions.Right, grid);
+                }
+
+                // 2. For any remaining requested link ports (pure 2D RT=1 faceplate macros),
+                // align first to printed faceplate silkscreen jack labels (e.g. P1..P16 / X1..X16), then derive clean edge anchors.
+                var missingLinks = links == null ? new List<SwitchStationLinkSpec>() : links
+                    .Where(l => l != null && !String.IsNullOrWhiteSpace(l.SwitchPort) &&
+                        !snapshot.NetworkPorts.Any(p => String.Equals(p.Name, l.SwitchPort.Trim(), StringComparison.OrdinalIgnoreCase)))
+                    .ToList();
+                if (missingLinks.Count > 0 && snapshot.SilkscreenPortAnchors != null && snapshot.SilkscreenPortAnchors.Count > 0)
+                {
+                    var usedLeftYs = snapshot.NetworkPorts
+                        .Where(p => p != null && InferHorizontalDirection(p, b) == PinBase.Directions.Left)
+                        .Select(p => p.Y).ToList();
+                    var usedRightYs = snapshot.NetworkPorts
+                        .Where(p => p != null && InferHorizontalDirection(p, b) == PinBase.Directions.Right)
+                        .Select(p => p.Y).ToList();
+                    double minPortY = Math.Min(b.CenterY, SnapUp(b.Bottom + 4.0, grid));
+                    double maxPortY = Math.Max(b.CenterY, SnapDown(b.Top - 4.0, grid));
+                    if (minPortY > maxPortY)
+                    {
+                        minPortY = b.Bottom + 2.0;
+                        maxPortY = b.Top - 2.0;
+                    }
+                    double minGap = Math.Max(4.0, grid);
+                    var stillMissing = new List<SwitchStationLinkSpec>();
+                    for (int i = 0; i < missingLinks.Count; i++)
+                    {
+                        var link = missingLinks[i];
+                        string portName = link.SwitchPort.Trim();
+                        PointD silkAnchor;
+                        if (!snapshot.SilkscreenPortAnchors.TryGetValue(portName, out silkAnchor))
+                        {
+                            stillMissing.Add(link);
+                            continue;
+                        }
+                        PinBase.Directions side;
+                        if (config != null && config.FallbackPortDistribution == SwitchPortDistribution.LeftOnly)
+                            side = PinBase.Directions.Left;
+                        else if (config != null && config.FallbackPortDistribution == SwitchPortDistribution.RightOnly)
+                            side = PinBase.Directions.Right;
+                        else
+                            side = silkAnchor.X < b.CenterX ? PinBase.Directions.Left : PinBase.Directions.Right;
+
+                        var sideYs = side == PinBase.Directions.Left ? usedLeftYs : usedRightYs;
+                        double edgeX = side == PinBase.Directions.Left ? b.Left : b.Right;
+                        double py = Math.Max(minPortY, Math.Min(maxPortY, Snap(silkAnchor.Y, grid)));
+                        if (sideYs.Any(y => Math.Abs(y - py) < minGap - CoordinateTolerance))
+                        {
+                            bool foundFree = false;
+                            for (int step = 1; step <= 32 && !foundFree; step++)
+                            {
+                                double downY = py - step * grid;
+                                if (downY >= minPortY - CoordinateTolerance &&
+                                    !sideYs.Any(y => Math.Abs(y - downY) < minGap - CoordinateTolerance))
+                                {
+                                    py = downY;
+                                    foundFree = true;
+                                    break;
+                                }
+                                double upY = py + step * grid;
+                                if (upY <= maxPortY + CoordinateTolerance &&
+                                    !sideYs.Any(y => Math.Abs(y - upY) < minGap - CoordinateTolerance))
+                                {
+                                    py = upY;
+                                    foundFree = true;
+                                }
+                            }
+                            if (!foundFree)
+                            {
+                                stillMissing.Add(link);
+                                continue;
+                            }
+                        }
+                        sideYs.Add(py);
+                        snapshot.NetworkPorts.Add(new SwitchPortSnapshot(portName, edgeX, py, side, false, "NWB1CPPO"));
+                    }
+                    missingLinks = stillMissing;
+                }
+                if (missingLinks.Count > 0)
+                {
+                    SwitchPortDistribution dist = config != null && config.FallbackPortDistribution.HasValue
+                        ? config.FallbackPortDistribution.Value
+                        : (missingLinks.Count >= 2 ? SwitchPortDistribution.Bilateral : SwitchPortDistribution.RightOnly);
+                    var orderedMissing = missingLinks
+                        .Select((l, idx) => new { Name = l.SwitchPort.Trim(), Num = ExtractTrailingPortNumber(l.SwitchPort, idx + 1), Idx = idx })
+                        .OrderBy(x => x.Num).ThenBy(x => x.Idx)
+                        .Select(x => x.Name)
+                        .ToList();
+                    int leftCount = dist == SwitchPortDistribution.LeftOnly ? orderedMissing.Count
+                        : (dist == SwitchPortDistribution.Bilateral ? (orderedMissing.Count + 1) / 2 : 0);
+                    PlaceDerivedSidePorts(snapshot, b, orderedMissing.Take(leftCount).ToList(), PinBase.Directions.Left, grid);
+                    PlaceDerivedSidePorts(snapshot, b, orderedMissing.Skip(leftCount).ToList(), PinBase.Directions.Right, grid);
+                }
+
+                // 3. If a pure 2D faceplate macro has 0 embedded power pins, derive clean edge power anchors.
+                if (powers != null && powers.Count > 0 && snapshot.PowerPins.Count == 0)
+                {
+                    PinBase.Directions powerDir = config != null && config.FallbackPowerDirection != PinBase.Directions.Undefined
+                        ? config.FallbackPowerDirection : PinBase.Directions.Down;
+                    int n = powers.Count;
+                    for (int i = 0; i < n; i++)
+                    {
+                        double frac = (i + 1.0) / (n + 1.0);
+                        double px = powerDir == PinBase.Directions.Left ? b.Left
+                            : (powerDir == PinBase.Directions.Right ? b.Right : Snap(b.Left + b.Width * frac, grid));
+                        double py = powerDir == PinBase.Directions.Down ? b.Bottom
+                            : (powerDir == PinBase.Directions.Up ? b.Top : Snap(b.Bottom + b.Height * frac, grid));
+                        snapshot.PowerPins.Add(new SwitchPortSnapshot(powers[i].PinName.Trim(), px, py, powerDir, true, "DCP"));
+                    }
+                }
+            }
+
+            private static void PlaceDerivedSidePorts(SwitchGeometrySnapshot snapshot, SwitchRectBounds b,
+                List<string> portNames, PinBase.Directions side, double grid)
+            {
+                if (portNames == null || portNames.Count == 0) return;
+                var pending = portNames
+                    .Where(n => !String.IsNullOrWhiteSpace(n) &&
+                        !snapshot.NetworkPorts.Any(p => String.Equals(p.Name, n.Trim(), StringComparison.OrdinalIgnoreCase)))
+                    .Select(n => n.Trim())
+                    .ToList();
+                if (pending.Count == 0) return;
+
+                double edgeX = side == PinBase.Directions.Left ? b.Left : b.Right;
+                double minPad = Math.Min(12.0, Math.Max(4.0, b.Height * 0.10));
+                double usableH = Math.Max(0.0, b.Height - 2.0 * minPad);
+                var usedYs = snapshot.NetworkPorts
+                    .Where(p => p != null && InferHorizontalDirection(p, b) == side)
+                    .Select(p => p.Y).ToList();
+                double minY = b.Bottom + 2.0;
+                double maxY = b.Top - 2.0;
+                double minGap = Math.Max(4.0, grid);
+                Func<double, double> resolveFreeY = desired =>
+                {
+                    if (!usedYs.Any(u => Math.Abs(u - desired) < minGap - CoordinateTolerance))
+                        return desired;
+                    for (int s = 1; s <= 64; s++)
+                    {
+                        double down = desired - s * grid;
+                        if (down >= minY - CoordinateTolerance &&
+                            !usedYs.Any(u => Math.Abs(u - down) < minGap - CoordinateTolerance))
+                            return down;
+                        double up = desired + s * grid;
+                        if (up <= maxY + CoordinateTolerance &&
+                            !usedYs.Any(u => Math.Abs(u - up) < minGap - CoordinateTolerance))
+                            return up;
+                    }
+                    return desired;
+                };
+
+                if (pending.Count == 1)
+                {
+                    double y = Snap(b.CenterY, grid);
+                    if (y < minY || y > maxY) y = b.CenterY;
+                    y = resolveFreeY(y);
+                    usedYs.Add(y);
+                    snapshot.NetworkPorts.Add(new SwitchPortSnapshot(pending[0], edgeX, y, side, false, "NWB1CPPO"));
+                    return;
+                }
+
+                double rawStep = usableH / (pending.Count - 1);
+                double step = rawStep >= grid ? SnapDown(rawStep, grid) : Math.Max(2.0, rawStep);
+                if (step > rawStep) step = rawStep;
+                if (step < 1.0) step = Math.Max(1.0, (b.Height - 4.0) / Math.Max(1, pending.Count - 1));
+                double span = (pending.Count - 1) * step;
+                double topY = Snap(b.CenterY + span / 2.0, grid);
+                if (topY > maxY) topY = SnapDown(maxY, grid);
+                if (topY - span < minY) topY = b.CenterY + span / 2.0;
+
+                for (int i = 0; i < pending.Count; i++)
+                {
+                    double py = resolveFreeY(topY - i * step);
+                    usedYs.Add(py);
+                    snapshot.NetworkPorts.Add(new SwitchPortSnapshot(pending[i], edgeX, py, side, false, "NWB1CPPO"));
+                }
             }
 
             private static HashSet<string> CapturePlacementIds(Page page)
@@ -1999,6 +2495,31 @@ namespace EplanEngineering.Runtime
                 }
             }
 
+            private static bool IsMacroMetadataPlacement(Placement item)
+            {
+                if (item == null) return true;
+                string typeName = item.GetType().Name;
+                return String.Equals(typeName, "MacroBox", StringComparison.Ordinal) ||
+                    String.Equals(typeName, "PlaceHolder", StringComparison.Ordinal);
+            }
+
+            private static bool IsOriginSentinelBox(PointD[] box)
+            {
+                if (box == null || box.Length < 2) return true;
+                double minX = Double.PositiveInfinity, minY = Double.PositiveInfinity;
+                double maxX = Double.NegativeInfinity, maxY = Double.NegativeInfinity;
+                for (int i = 0; i < box.Length; i++)
+                {
+                    if (!IsFinite(box[i].X) || !IsFinite(box[i].Y)) return true;
+                    if (box[i].X < minX) minX = box[i].X;
+                    if (box[i].X > maxX) maxX = box[i].X;
+                    if (box[i].Y < minY) minY = box[i].Y;
+                    if (box[i].Y > maxY) maxY = box[i].Y;
+                }
+                return Math.Abs(minX) < 1e-6 && Math.Abs(maxX) < 1e-6 &&
+                    Math.Abs(minY) < 1e-6 && Math.Abs(maxY) < 1e-6;
+            }
+
             private static SwitchGeometrySnapshot ScanInsertedMacroGeometry(Page page, PointD origin,
                 HashSet<string> priorPlacements, HashSet<string> priorFunctions, double grid,
                 FallbackMacroAnchors fallbackAnchors, List<SwitchPowerFeedSpec> requestedPowers,
@@ -2022,15 +2543,34 @@ namespace EplanEngineering.Runtime
                 var addedPlacements = page.AllFirstLevelPlacements
                     .Where(p => p != null && p.IsValid && !priorPlacements.Contains(p.ObjectIdentifier.ToString()))
                     .ToArray();
-                var bodyPoints = new List<PointD>();
-                var hostBox = resolvedHost.GetBoundingBox();
-                if (hostBox != null && hostBox.Length >= 2) bodyPoints.AddRange(hostBox);
+                var graphicPoints = new List<PointD>();
+                int graphicCount = 0;
                 foreach (var item in addedPlacements)
                 {
                     if (item is G.TextBase) continue;
-                    if (item is Function && !item.Equals(resolvedHost)) continue;
+                    if (IsMacroMetadataPlacement(item)) continue;
+                    if (item is Function) continue;
                     var box = item.GetBoundingBox();
-                    if (box != null && box.Length >= 2) bodyPoints.AddRange(box);
+                    if (IsOriginSentinelBox(box)) continue;
+                    graphicPoints.AddRange(box);
+                    graphicCount++;
+                }
+
+                bool hasCompactGraphics = false;
+                if (graphicPoints.Count >= 2)
+                {
+                    double gW = graphicPoints.Max(p => p.X) - graphicPoints.Min(p => p.X);
+                    double gH = graphicPoints.Max(p => p.Y) - graphicPoints.Min(p => p.Y);
+                    hasCompactGraphics = gW > 1.0 && gH > 1.0 && gW <= 180.0;
+                }
+
+                var bodyPoints = new List<PointD>(graphicPoints);
+                var hostBox = resolvedHost.GetBoundingBox();
+                if (!IsOriginSentinelBox(hostBox))
+                {
+                    double hW = hostBox.Max(p => p.X) - hostBox.Min(p => p.X);
+                    if (!(hasCompactGraphics && hW > 180.0))
+                        bodyPoints.AddRange(hostBox);
                 }
                 if (bodyPoints.Count < 2) return null;
 
@@ -2043,36 +2583,70 @@ namespace EplanEngineering.Runtime
                 {
                     BodyBounds = bounds,
                     MacroOrigin = origin,
-                    GridMm = grid
+                    GridMm = grid,
+                    GraphicPlacementCount = graphicCount
                 };
 
-                var children = addedFunctions.Where(f => !f.Equals(resolvedHost)).ToArray();
-                foreach (var child in children)
+                // Record printed faceplate silkscreen port jack labels (e.g. P1..P16 / X1..X16) for jack-aligned port derivation.
+                foreach (var item in addedPlacements)
                 {
-                    if (child.Pins == null || child.Pins.Length != 1) continue;
-                    var pin = child.Pins[0];
-                    string pinName = SafeReadString(() => pin.Name).Trim();
-                    if (pinName.Length == 0)
-                        pinName = SafePropString(child.Properties.FUNC_CONNECTIONDESIGNATION[1]).Trim();
-                    if (pinName.Length == 0) continue;
-                    string symbol = SafeReadString(() => child.SymbolVariant.SymbolName);
-                    PointD abs = PinAbsolute(child, 0);
-                    bool isNetwork = child is BusTerminal ||
-                        symbol.StartsWith("NWB", StringComparison.OrdinalIgnoreCase);
-                    if (isNetwork)
+                    if (item is G.PropertyPlacement) continue;
+                    var txt = item as G.Text;
+                    if (txt == null) continue;
+                    string plain = ExtractPlainText(txt);
+                    if (plain.Length == 0 || !SilkscreenPortNamePattern.IsMatch(plain)) continue;
+                    PointD anchor;
+                    PointD[] tbox = null;
+                    try { tbox = txt.GetBoundingBox(); }
+                    catch (BaseException) { tbox = null; }
+                    if (!IsOriginSentinelBox(tbox))
                     {
-                        if (!portFuncs.ContainsKey(pinName))
-                        {
-                            portFuncs[pinName] = child;
-                            snapshot.NetworkPorts.Add(new SwitchPortSnapshot(pinName, abs.X, abs.Y, pin.Direction, false, symbol));
-                        }
+                        anchor = new PointD(
+                            (tbox.Min(p => p.X) + tbox.Max(p => p.X)) / 2.0,
+                            (tbox.Min(p => p.Y) + tbox.Max(p => p.Y)) / 2.0);
                     }
                     else
                     {
-                        if (!powerFuncs.ContainsKey(pinName))
+                        anchor = txt.Location;
+                    }
+                    if (anchor.X < bounds.Left - 2.0 || anchor.X > bounds.Right + 2.0 ||
+                        anchor.Y < bounds.Bottom - 2.0 || anchor.Y > bounds.Top + 2.0)
+                        continue;
+                    PointD existing;
+                    if (!snapshot.SilkscreenPortAnchors.TryGetValue(plain, out existing) || anchor.Y > existing.Y)
+                        snapshot.SilkscreenPortAnchors[plain] = anchor;
+                }
+
+                // Scan pins across ALL inserted functions (including multi-pin X80 power blocks and host pins).
+                foreach (var fn in addedFunctions)
+                {
+                    if (fn.Pins == null || fn.Pins.Length == 0) continue;
+                    string symbol = SafeReadString(() => fn.SymbolVariant.SymbolName);
+                    bool isNetwork = fn is BusTerminal ||
+                        symbol.StartsWith("NWB", StringComparison.OrdinalIgnoreCase);
+                    for (int i = 0; i < fn.Pins.Length; i++)
+                    {
+                        var pin = fn.Pins[i];
+                        string pinName = SafeReadString(() => pin.Name).Trim();
+                        if (pinName.Length == 0)
+                            pinName = SafePropString(fn.Properties.FUNC_CONNECTIONDESIGNATION[i + 1]).Trim();
+                        if (pinName.Length == 0) continue;
+                        PointD abs = PinAbsolute(fn, i);
+                        if (isNetwork)
                         {
-                            powerFuncs[pinName] = child;
-                            snapshot.PowerPins.Add(new SwitchPortSnapshot(pinName, abs.X, abs.Y, pin.Direction, true, symbol));
+                            if (!portFuncs.ContainsKey(pinName))
+                            {
+                                portFuncs[pinName] = fn;
+                                snapshot.NetworkPorts.Add(new SwitchPortSnapshot(pinName, abs.X, abs.Y, pin.Direction, false, symbol));
+                            }
+                        }
+                        else
+                        {
+                            if (!powerFuncs.ContainsKey(pinName))
+                            {
+                                powerFuncs[pinName] = fn;
+                                snapshot.PowerPins.Add(new SwitchPortSnapshot(pinName, abs.X, abs.Y, pin.Direction, true, symbol));
+                            }
                         }
                     }
                 }
@@ -2206,10 +2780,8 @@ namespace EplanEngineering.Runtime
 
                 StyleSwitchHostLabels(page, host, config, planned);
 
-                // Draw clean vector divider rule inside the switch body for visual polish.
-                var headerLine = new G.Line();
-                headerLine.Create(page, new PointD(b.Left, b.Top - 10.0), new PointD(b.Right, b.Top - 10.0));
-                headerLine.Pen = new G.Pen(7, 0, 1.0, 0.18, headerLine.Pen.LineEndType);
+                // Draw detailed procedural industrial switch chassis (never a bare empty rectangle).
+                DrawProceduralSwitchChassis(page, config, planned);
 
                 return new PlacedSwitchResult
                 {
@@ -2219,6 +2791,167 @@ namespace EplanEngineering.Runtime
                     FromVendorMacro = false,
                     IsVectorFallback = true
                 };
+            }
+
+            private static void SetTextColor(G.Text text, short colorId)
+            {
+                if (text == null) return;
+                var p = text.Pen;
+                text.Pen = new G.Pen(colorId, p.StyleId, 1.0, p.Width, p.LineEndType);
+            }
+
+            private static void DrawProceduralSwitchChassis(Page page, SwitchTopologyConfig config, PlannedSwitchLayout planned)
+            {
+                var b = planned.PlannedBodyBounds;
+
+                // 1. Outer heavy industrial chassis bezel (0.30 mm black) + recessed inner panel bezel.
+                var outerBezel = new G.Rectangle();
+                outerBezel.Create(page);
+                outerBezel.SetArea(new PointD(b.Left, b.Bottom), new PointD(b.Right, b.Top));
+                outerBezel.Pen = new G.Pen(0, 0, 1.0, 0.30, outerBezel.Pen.LineEndType);
+
+                if (b.Width > 12.0 && b.Height > 16.0)
+                {
+                    var innerBezel = new G.Rectangle();
+                    innerBezel.Create(page);
+                    innerBezel.SetArea(new PointD(b.Left + 1.6, b.Bottom + 1.6), new PointD(b.Right - 1.6, b.Top - 1.6));
+                    innerBezel.Pen = new G.Pen(8, 0, 1.0, 0.14, innerBezel.Pen.LineEndType);
+                }
+
+                // 2. Top brand/model header compartment + divider rule.
+                double headerBottom = b.Top - 10.0;
+                if (headerBottom > b.Bottom + 18.0)
+                {
+                    var headerRule = new G.Line();
+                    headerRule.Create(page, new PointD(b.Left, headerBottom), new PointD(b.Right, headerBottom));
+                    headerRule.Pen = new G.Pen(0, 0, 1.0, 0.22, headerRule.Pen.LineEndType);
+
+                    string headerText = !String.IsNullOrWhiteSpace(config.SwitchModelCaption)
+                        ? config.SwitchModelCaption.Trim()
+                        : (!String.IsNullOrWhiteSpace(config.SwitchPartNumber)
+                            ? config.SwitchPartNumber.Trim()
+                            : "INDUSTRIAL SWITCH");
+                    var headerLbl = AddZoneLabel(page, headerText, new PointD(b.CenterX, (b.Top + headerBottom) / 2.0), 1.55);
+                    headerLbl.Justification = G.TextBase.JustificationType.MiddleCenter;
+                    SetTextColor(headerLbl, 5);
+                }
+
+                // 3. Status LED indicator bank (PWR / RUN / LNK / ALM).
+                double ledRowY = b.Top - 14.2;
+                double ledRuleY = b.Top - 18.0;
+                if (ledRuleY > b.Bottom + 16.0 && b.Width >= 28.0)
+                {
+                    string[] ledTags = { "PWR", "RUN", "LNK", "ALM" };
+                    int ledCount = b.Width >= 44.0 ? 4 : 3;
+                    double span = Math.Min(b.Width - 10.0, ledCount * 9.0);
+                    double startX = b.CenterX - span / 2.0 + span / (2.0 * ledCount);
+                    double stepX = span / ledCount;
+                    for (int i = 0; i < ledCount; i++)
+                    {
+                        double lx = startX + i * stepX;
+                        var led = new G.Arc();
+                        led.Create(page);
+                        led.SetCircle(new PointD(lx, ledRowY + 0.8), 0.9);
+                        led.Pen = new G.Pen(0, 0, 1.0, 0.16, led.Pen.LineEndType);
+                        var ledLbl = AddZoneLabel(page, ledTags[i], new PointD(lx, ledRowY - 1.2), 1.05);
+                        ledLbl.Justification = G.TextBase.JustificationType.TopCenter;
+                        SetTextColor(ledLbl, 5);
+                    }
+                    var ledDivider = new G.Line();
+                    ledDivider.Create(page, new PointD(b.Left + 1.6, ledRuleY), new PointD(b.Right - 1.6, ledRuleY));
+                    ledDivider.Pen = new G.Pen(8, 0, 1.0, 0.14, ledDivider.Pen.LineEndType);
+                }
+
+                // 4. Recessed RJ45 port pockets + activity LEDs along active port edges.
+                foreach (var link in planned.StationLinks)
+                {
+                    double py = link.SwitchPinPoint.Y;
+                    if (py - 3.2 < b.Bottom + 1.6 || py + 3.2 > b.Top - 1.6) continue;
+                    bool onRight = link.SwitchPortDirection == PinBase.Directions.Right;
+                    double rx1 = onRight ? (b.Right - 4.8) : (b.Left + 1.2);
+                    double rx2 = onRight ? (b.Right - 1.2) : (b.Left + 4.8);
+                    var recess = new G.Rectangle();
+                    recess.Create(page);
+                    recess.SetArea(new PointD(rx1, py - 2.6), new PointD(rx2, py + 2.6));
+                    recess.Pen = new G.Pen(0, 0, 1.0, 0.16, recess.Pen.LineEndType);
+
+                    double latchX = onRight ? (rx1 + 1.0) : (rx2 - 1.0);
+                    var latch = new G.Line();
+                    latch.Create(page, new PointD(latchX, py - 1.4), new PointD(latchX, py + 1.4));
+                    latch.Pen = new G.Pen(8, 0, 1.0, 0.12, latch.Pen.LineEndType);
+                }
+
+                // 5. X80 power terminal strip compartment + screw-terminal circles along the power edge.
+                if (planned.PowerFeeds.Count > 0)
+                {
+                    var dir = planned.PowerFeeds[0].PinDirection;
+                    if (dir == PinBase.Directions.Down && b.Height >= 34.0)
+                    {
+                        double stripTop = b.Bottom + 11.0;
+                        var stripLine = new G.Line();
+                        stripLine.Create(page, new PointD(b.Left, stripTop), new PointD(b.Right, stripTop));
+                        stripLine.Pen = new G.Pen(0, 0, 1.0, 0.20, stripLine.Pen.LineEndType);
+
+                        var x80Lbl = AddZoneLabel(page, "X80 · DC 24V", new PointD(b.CenterX, stripTop - 1.4), 1.25);
+                        x80Lbl.Justification = G.TextBase.JustificationType.TopCenter;
+                        SetTextColor(x80Lbl, 5);
+
+                        foreach (var pf in planned.PowerFeeds)
+                        {
+                            var screw = new G.Arc();
+                            screw.Create(page);
+                            screw.SetCircle(new PointD(pf.PinPoint.X, b.Bottom + 4.0), 1.05);
+                            screw.Pen = new G.Pen(0, 0, 1.0, 0.16, screw.Pen.LineEndType);
+                        }
+                    }
+                    else if (dir == PinBase.Directions.Up && b.Height >= 34.0)
+                    {
+                        foreach (var pf in planned.PowerFeeds)
+                        {
+                            var screw = new G.Arc();
+                            screw.Create(page);
+                            screw.SetCircle(new PointD(pf.PinPoint.X, b.Top - 3.0), 1.05);
+                            screw.Pen = new G.Pen(0, 0, 1.0, 0.16, screw.Pen.LineEndType);
+                        }
+                    }
+                    else if (dir == PinBase.Directions.Left || dir == PinBase.Directions.Right)
+                    {
+                        double sx = dir == PinBase.Directions.Left ? (b.Left + 3.2) : (b.Right - 3.2);
+                        foreach (var pf in planned.PowerFeeds)
+                        {
+                            var screw = new G.Arc();
+                            screw.Create(page);
+                            screw.SetCircle(new PointD(sx, pf.PinPoint.Y), 1.05);
+                            screw.Pen = new G.Pen(0, 0, 1.0, 0.16, screw.Pen.LineEndType);
+                        }
+                    }
+                }
+            }
+
+            private static void PlacePowerFeedWireLabel(Page page, PlannedPowerFeed feed)
+            {
+                if (feed == null || feed.Spec == null || String.IsNullOrWhiteSpace(feed.Spec.NetName)) return;
+                if (feed.RouteVertices == null || feed.RouteVertices.Length < 2) return;
+                PointD start = feed.RouteVertices[feed.RouteVertices.Length - 2];
+                PointD end = feed.RouteVertices[feed.RouteVertices.Length - 1];
+                var mid = new PointD((start.X + end.X) / 2.0, (start.Y + end.Y) / 2.0);
+                string net = feed.Spec.NetName.Trim();
+                string role = String.IsNullOrWhiteSpace(feed.Spec.RoleLabel) ? "" : feed.Spec.RoleLabel.Trim().ToUpperInvariant();
+                string color = (role == "PE" || role == "FE" || String.Equals(net, "PE", StringComparison.OrdinalIgnoreCase))
+                    ? "GNYE"
+                    : "BU";
+                var cdp = AddWireNumber(page, net, mid, color, true, 0);
+                if (cdp == null) return;
+                bool fannedRight = (feed.PinDirection == PinBase.Directions.Down || feed.PinDirection == PinBase.Directions.Up) &&
+                    feed.InterruptionPoint.X > feed.PinPoint.X + CoordinateTolerance;
+                if (fannedRight)
+                {
+                    cdp.SwitchLocalPropertyPlacements(true);
+                    foreach (var old in cdp.PropertyPlacements.ToArray())
+                        if (old.IsValid) old.Remove();
+                    EplanApiToolkit.AppendProperty(cdp, Property(31011),
+                        new PointD(0.8, 0.0), 1.45, G.TextBase.JustificationType.MiddleLeft);
+                }
             }
 
             private static void ConfigureSwitchHost(Page page, Function host, SwitchTopologyConfig config,
@@ -2247,11 +2980,264 @@ namespace EplanEngineering.Runtime
                     !priorFunctions.Contains(f.ObjectIdentifier.ToString()) &&
                     !(f is ConnectionDefinitionPoint) && !f.Equals(host)).ToArray())
                 {
-                    child.Name = config.SwitchTag;
+                    var savedPins = new string[child.Pins != null ? child.Pins.Length : 0];
+                    for (int i = 0; i < savedPins.Length; i++)
+                    {
+                        string pn = SafeReadString(() => child.Pins[i].Name).Trim();
+                        if (pn.Length == 0) pn = SafePropString(child.Properties.FUNC_CONNECTIONDESIGNATION[i + 1]).Trim();
+                        savedPins[i] = pn;
+                    }
                     child.IsMainFunction = false;
+                    child.VisibleName = "";
+                    child.Name = config.SwitchTag;
+                    for (int i = 0; i < savedPins.Length; i++)
+                    {
+                        if (!String.IsNullOrWhiteSpace(savedPins[i]))
+                        {
+                            try { child.Properties.FUNC_CONNECTIONDESIGNATION[i + 1] = savedPins[i]; }
+                            catch (BaseException) { }
+                        }
+                    }
                 }
 
                 StyleSwitchHostLabels(page, host, config, planned);
+            }
+
+            private static readonly System.Text.RegularExpressions.Regex SilkscreenPortNamePattern =
+                new System.Text.RegularExpressions.Regex(
+                    @"^(?:[PX]\d{1,2}|ETH\d{1,2}|LAN\d{1,2})\z",
+                    System.Text.RegularExpressions.RegexOptions.IgnoreCase |
+                    System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+
+            private static readonly HashSet<string> TinyPowerGlyphTokens = new HashSet<string>(
+                new[] { "L", "+", "-", "M", "GND", "FE", "PE", "DC", "L+", "L-", "0V" },
+                StringComparer.OrdinalIgnoreCase);
+
+            private sealed class SilkscreenTextEntry
+            {
+                public G.Text Text;
+                public string Plain;
+                public double Height;
+                public bool IsVertical;
+                public bool IsTinyPowerGlyph;
+                public SwitchRectBounds Bounds;
+                public bool Removed;
+            }
+
+            private static double EstimateSwitchTextWidthMm(string text, double textHeight)
+            {
+                if (String.IsNullOrWhiteSpace(text)) return 0.0;
+                double w = 0.0;
+                for (int i = 0; i < text.Length; i++)
+                    w += text[i] > 0x7F ? textHeight * 1.45 : textHeight * 0.80;
+                return w;
+            }
+
+            private static string ExtractPlainText(G.Text text)
+            {
+                if (text == null) return "";
+                try
+                {
+                    object contents = text.Contents;
+                    if (contents == null) return "";
+                    string raw = null;
+                    var getAsStr = contents.GetType().GetMethod("GetAsString", Type.EmptyTypes);
+                    if (getAsStr != null)
+                        raw = getAsStr.Invoke(contents, null) as string;
+                    if (String.IsNullOrEmpty(raw))
+                        raw = contents.ToString();
+                    if (String.IsNullOrWhiteSpace(raw)) return "";
+
+                    string[] parts = raw.Split(new[] { ';' }, StringSplitOptions.RemoveEmptyEntries);
+                    for (int i = 0; i < parts.Length; i++)
+                    {
+                        string part = parts[i].Trim();
+                        int at = part.IndexOf('@');
+                        string clean = (at >= 0 && at + 1 < part.Length) ? part.Substring(at + 1).Trim() : part;
+                        if (clean.Length > 0) return clean;
+                    }
+                    return raw.Trim();
+                }
+                catch (BaseException) { return ""; }
+                catch (TargetInvocationException) { return ""; }
+                catch (InvalidOperationException) { return ""; }
+            }
+
+            private static SwitchRectBounds EstimateSilkscreenTextBounds(G.Text text, string plainText, out bool isVertical)
+            {
+                double h = text.Height > 0.1 ? text.Height : 1.6;
+                PointD[] box = null;
+                try { box = text.GetBoundingBox(); }
+                catch (BaseException) { box = null; }
+                bool hasRawBox = !IsOriginSentinelBox(box);
+                double rawMinX, rawMinY, rawMaxX, rawMaxY;
+                if (hasRawBox)
+                {
+                    rawMinX = box.Min(p => p.X);
+                    rawMaxX = box.Max(p => p.X);
+                    rawMinY = box.Min(p => p.Y);
+                    rawMaxY = box.Max(p => p.Y);
+                }
+                else
+                {
+                    double estW = Math.Max(h * 0.8, EstimateSwitchTextWidthMm(plainText, h));
+                    rawMinX = text.Location.X;
+                    rawMaxX = text.Location.X + estW;
+                    rawMinY = text.Location.Y;
+                    rawMaxY = text.Location.Y + h;
+                }
+
+                double rawW = Math.Max(0.4, rawMaxX - rawMinX);
+                double rawH = Math.Max(0.4, rawMaxY - rawMinY);
+                isVertical = rawH > rawW * 1.8 && plainText.Length >= 3;
+                double cx = (rawMinX + rawMaxX) / 2.0;
+                double cy = (rawMinY + rawMaxY) / 2.0;
+
+                // PDF glyph ascent/descent spans ~1.55x EPLAN nominal text height along the character-height axis.
+                double padW = isVertical
+                    ? Math.Max(rawW * 1.55, h * 1.55)
+                    : Math.Max(rawW + 0.3, EstimateSwitchTextWidthMm(plainText, h) * 0.90);
+                double padH = isVertical
+                    ? rawH + 0.3
+                    : Math.Max(rawH * 1.55, h * 1.60);
+                return new SwitchRectBounds(cx - padW / 2.0, cy - padH / 2.0, cx + padW / 2.0, cy + padH / 2.0);
+            }
+
+            private static bool TextBoundsOverlap(SwitchRectBounds a, SwitchRectBounds b, double margin = 0.0)
+            {
+                return a.Left - margin < b.Right && a.Right + margin > b.Left &&
+                    a.Bottom - margin < b.Top && a.Top + margin > b.Bottom;
+            }
+
+            private static void CleanVendorMacroSilkscreenTexts(Page page, HashSet<string> priorPlacements,
+                SwitchRectBounds bodyBounds)
+            {
+                if (page == null || bodyBounds == null) return;
+                double powerBandBottomMaxY = bodyBounds.Bottom + bodyBounds.Height * 0.30;
+                double powerBandTopMinY = bodyBounds.Top - bodyBounds.Height * 0.30;
+
+                var entries = new List<SilkscreenTextEntry>();
+                foreach (var item in page.AllFirstLevelPlacements)
+                {
+                    if (item == null || !item.IsValid) continue;
+                    if (priorPlacements != null && priorPlacements.Contains(item.ObjectIdentifier.ToString())) continue;
+                    if (item is G.PropertyPlacement) continue;
+                    var txt = item as G.Text;
+                    if (txt == null) continue;
+                    string plain = ExtractPlainText(txt);
+                    if (plain.Length == 0) continue;
+
+                    bool isVertical;
+                    var tb = EstimateSilkscreenTextBounds(txt, plain, out isVertical);
+                    if (!TextBoundsOverlap(tb, bodyBounds, 2.5)) continue;
+                    double h = txt.Height > 0.1 ? txt.Height : 1.6;
+                    bool inPowerZone = tb.CenterY <= powerBandBottomMaxY || tb.CenterY >= powerBandTopMinY;
+                    bool isTinyPower = inPowerZone && h <= 2.2 && TinyPowerGlyphTokens.Contains(plain);
+
+                    entries.Add(new SilkscreenTextEntry
+                    {
+                        Text = txt,
+                        Plain = plain,
+                        Height = h,
+                        IsVertical = isVertical,
+                        IsTinyPowerGlyph = isTinyPower,
+                        Bounds = tb
+                    });
+                }
+                if (entries.Count < 2) return;
+
+                // Pass 1: Remove colliding tiny power-terminal glyphs (L / + / M / GND / FE / DC) near power pins
+                // so crisp schematic power pin annotations replace cluttered micro-silkscreen glyphs.
+                var toRemove = new HashSet<int>();
+                for (int i = 0; i < entries.Count; i++)
+                {
+                    for (int j = i + 1; j < entries.Count; j++)
+                    {
+                        if (!TextBoundsOverlap(entries[i].Bounds, entries[j].Bounds, 0.25)) continue;
+                        if (entries[i].IsTinyPowerGlyph && entries[j].IsTinyPowerGlyph)
+                        {
+                            toRemove.Add(i);
+                            toRemove.Add(j);
+                        }
+                        else if (entries[i].IsTinyPowerGlyph)
+                        {
+                            toRemove.Add(i);
+                        }
+                        else if (entries[j].IsTinyPowerGlyph)
+                        {
+                            toRemove.Add(j);
+                        }
+                    }
+                }
+                foreach (int idx in toRemove)
+                {
+                    entries[idx].Removed = true;
+                    try { if (entries[idx].Text.IsValid) entries[idx].Text.Remove(); }
+                    catch (BaseException) { }
+                }
+
+                // Pass 2: Vertically separate any remaining colliding horizontal decorative silkscreen G.Text pairs.
+                for (int pass = 0; pass < 3; pass++)
+                {
+                    bool movedAny = false;
+                    for (int i = 0; i < entries.Count; i++)
+                    {
+                        var a = entries[i];
+                        if (a.Removed || a.IsVertical) continue;
+                        for (int j = i + 1; j < entries.Count; j++)
+                        {
+                            var b = entries[j];
+                            if (b.Removed || b.IsVertical) continue;
+                            if (!TextBoundsOverlap(a.Bounds, b.Bounds, 0.15)) continue;
+
+                            SilkscreenTextEntry upper = a.Bounds.CenterY >= b.Bounds.CenterY ? a : b;
+                            SilkscreenTextEntry lower = Object.ReferenceEquals(upper, a) ? b : a;
+                            double overlapY = Math.Min(upper.Bounds.Top, lower.Bounds.Top) -
+                                Math.Max(upper.Bounds.Bottom, lower.Bounds.Bottom);
+                            double push = Math.Max(1.5, overlapY + 0.6);
+                            double half = push / 2.0;
+
+                            try
+                            {
+                                upper.Text.Location = new PointD(upper.Text.Location.X, upper.Text.Location.Y + half);
+                                upper.Bounds = new SwitchRectBounds(upper.Bounds.Left, upper.Bounds.Bottom + half,
+                                    upper.Bounds.Right, upper.Bounds.Top + half);
+                                lower.Text.Location = new PointD(lower.Text.Location.X, lower.Text.Location.Y - half);
+                                lower.Bounds = new SwitchRectBounds(lower.Bounds.Left, lower.Bounds.Bottom - half,
+                                    lower.Bounds.Right, lower.Bounds.Top - half);
+                                movedAny = true;
+                            }
+                            catch (BaseException) { }
+                        }
+                    }
+                    if (!movedAny) break;
+                }
+            }
+
+            private static void ClearSilkscreenUnderDerivedPort(Page page, Function swPort, SwitchRectBounds bodyBounds)
+            {
+                if (page == null || swPort == null || bodyBounds == null) return;
+                PointD portLoc = swPort.Location;
+                double nudgeX = portLoc.X < bodyBounds.CenterX ? 3.0 : -3.0;
+                foreach (var item in page.AllFirstLevelPlacements)
+                {
+                    if (item == null || !item.IsValid) continue;
+                    if (item is G.PropertyPlacement) continue;
+                    var txt = item as G.Text;
+                    if (txt == null) continue;
+                    string plain = ExtractPlainText(txt);
+                    if (plain.Length == 0 || !SilkscreenPortNamePattern.IsMatch(plain)) continue;
+                    bool isVertical;
+                    var tb = EstimateSilkscreenTextBounds(txt, plain, out isVertical);
+                    if (Math.Abs(tb.CenterX - portLoc.X) <= 3.2 && Math.Abs(tb.CenterY - portLoc.Y) <= 2.2)
+                    {
+                        try
+                        {
+                            txt.Location = new PointD(txt.Location.X + nudgeX, txt.Location.Y);
+                        }
+                        catch (BaseException) { }
+                    }
+                }
             }
 
             private static void StyleSwitchHostLabels(Page page, Function host, SwitchTopologyConfig config,
@@ -2263,11 +3249,6 @@ namespace EplanEngineering.Runtime
                 foreach (var old in host.PropertyPlacements.ToArray())
                     if (old.IsValid) old.Remove();
 
-                double labelY = powerOnTop ? (b.Bottom - 3.5) : (b.Top + 6.5);
-                var justify = powerOnTop ? G.TextBase.JustificationType.TopLeft : G.TextBase.JustificationType.BottomLeft;
-                EplanApiToolkit.AppendProperty(host, Property(20010),
-                    new PointD(b.Left - host.Location.X, labelY - host.Location.Y), 2.0, justify);
-
                 string modelCaption = config.SwitchModelCaption;
                 if (String.IsNullOrWhiteSpace(modelCaption) && !String.IsNullOrWhiteSpace(config.SwitchPartNumber))
                 {
@@ -2276,6 +3257,33 @@ namespace EplanEngineering.Runtime
                         String.Equals(a.PartNr, config.SwitchPartNumber, StringComparison.OrdinalIgnoreCase));
                     if (art != null) modelCaption = SafePropString(art.Properties.ARTICLE_TYPENR);
                 }
+
+                string hostTagText = String.IsNullOrWhiteSpace(host.VisibleName)
+                    ? ShortVisibleTag(config.SwitchTag) : host.VisibleName;
+                double estHostW = EstimateSwitchTextWidthMm(hostTagText, 2.0);
+                double estModelW = EstimateSwitchTextWidthMm(modelCaption, 1.8);
+                bool stackVertically = !String.IsNullOrWhiteSpace(modelCaption) &&
+                    (b.Width < 76.0 || estHostW + estModelW + 8.0 > b.Width);
+
+                if (stackVertically)
+                {
+                    double tagY = powerOnTop ? (b.Bottom - 3.0) : (b.Top + 7.5);
+                    double modelY = powerOnTop ? (b.Bottom - 7.5) : (b.Top + 3.0);
+                    var align = powerOnTop
+                        ? G.TextBase.JustificationType.TopCenter
+                        : G.TextBase.JustificationType.BottomCenter;
+                    EplanApiToolkit.AppendProperty(host, Property(20010),
+                        new PointD(b.CenterX - host.Location.X, tagY - host.Location.Y), 2.0, align);
+                    var modelLabel = AddZoneLabel(page, modelCaption, new PointD(b.CenterX, modelY), 1.8);
+                    modelLabel.Justification = align;
+                    return;
+                }
+
+                double labelY = powerOnTop ? (b.Bottom - 3.5) : (b.Top + 6.5);
+                var justify = powerOnTop ? G.TextBase.JustificationType.TopLeft : G.TextBase.JustificationType.BottomLeft;
+                EplanApiToolkit.AppendProperty(host, Property(20010),
+                    new PointD(b.Left - host.Location.X, labelY - host.Location.Y), 2.0, justify);
+
                 if (!String.IsNullOrWhiteSpace(modelCaption))
                 {
                     var modelLabel = AddZoneLabel(page, modelCaption,
@@ -2288,20 +3296,25 @@ namespace EplanEngineering.Runtime
 
             private static void StyleSwitchPowerPin(Page page, Function powerFunc, PlannedPowerFeed feed, bool fromVendorMacro)
             {
-                powerFunc.SwitchLocalPropertyPlacements(true);
-                foreach (var old in powerFunc.PropertyPlacements.ToArray())
-                    if (old.IsValid) old.Remove();
+                if (powerFunc == null || powerFunc.Pins == null || powerFunc.Pins.Length == 0) return;
 
-                PointD pinOffset = powerFunc.Pins[0].Location;
-                double dx = feed.PinDirection == PinBase.Directions.Left ? 2.0 :
-                    feed.PinDirection == PinBase.Directions.Right ? -2.0 : 1.5;
-                double dy = feed.PinDirection == PinBase.Directions.Up ? -3.0 :
-                    feed.PinDirection == PinBase.Directions.Down ? 3.5 : 1.5;
-                var align = feed.PinDirection == PinBase.Directions.Right
-                    ? G.TextBase.JustificationType.TopRight : G.TextBase.JustificationType.TopLeft;
-                var pinProp = Property(20022);
-                pinProp.Index = 1;
-                EplanApiToolkit.AppendProperty(powerFunc, pinProp, new PointD(pinOffset.X + dx, pinOffset.Y + dy), 1.3, align);
+                if (powerFunc.Pins.Length == 1)
+                {
+                    powerFunc.SwitchLocalPropertyPlacements(true);
+                    foreach (var old in powerFunc.PropertyPlacements.ToArray())
+                        if (old.IsValid) old.Remove();
+
+                    PointD pinOffset = powerFunc.Pins[0].Location;
+                    double dx = feed.PinDirection == PinBase.Directions.Left ? 2.0 :
+                        feed.PinDirection == PinBase.Directions.Right ? -2.0 : 1.5;
+                    double dy = feed.PinDirection == PinBase.Directions.Up ? -3.0 :
+                        feed.PinDirection == PinBase.Directions.Down ? 3.5 : 1.5;
+                    var align = feed.PinDirection == PinBase.Directions.Right
+                        ? G.TextBase.JustificationType.TopRight : G.TextBase.JustificationType.TopLeft;
+                    var pinProp = Property(20022);
+                    pinProp.Index = 1;
+                    EplanApiToolkit.AppendProperty(powerFunc, pinProp, new PointD(pinOffset.X + dx, pinOffset.Y + dy), 1.3, align);
+                }
 
                 string role = String.IsNullOrWhiteSpace(feed.Spec.RoleLabel) ? feed.PinName : feed.Spec.RoleLabel;
                 if (!String.Equals(role, feed.PinName, StringComparison.OrdinalIgnoreCase))
@@ -2314,30 +3327,57 @@ namespace EplanEngineering.Runtime
                 }
             }
 
-            private static void StyleSwitchVectorPortLabel(Page page, Function swPort, PlannedStationLink plannedLink)
+            private static void StyleSwitchVectorPortLabel(Page page, Function swPort, PlannedStationLink plannedLink, bool outwardForFaceplate)
             {
                 if (swPort == null || plannedLink == null || String.IsNullOrWhiteSpace(plannedLink.SwitchPort)) return;
                 double dx = 0.0;
                 double dy = 0.0;
                 G.TextBase.JustificationType align;
-                switch (plannedLink.SwitchPortDirection)
+                if (outwardForFaceplate)
                 {
-                    case PinBase.Directions.Right:
-                        dx = -6.0;
-                        align = G.TextBase.JustificationType.MiddleRight;
-                        break;
-                    case PinBase.Directions.Left:
-                        dx = 6.0;
-                        align = G.TextBase.JustificationType.MiddleLeft;
-                        break;
-                    case PinBase.Directions.Up:
-                        dy = -6.0;
-                        align = G.TextBase.JustificationType.TopCenter;
-                        break;
-                    default:
-                        dy = 6.0;
-                        align = G.TextBase.JustificationType.BottomCenter;
-                        break;
+                    switch (plannedLink.SwitchPortDirection)
+                    {
+                        case PinBase.Directions.Right:
+                            dx = 2.5;
+                            dy = 1.2;
+                            align = G.TextBase.JustificationType.BottomLeft;
+                            break;
+                        case PinBase.Directions.Left:
+                            dx = -2.5;
+                            dy = 1.2;
+                            align = G.TextBase.JustificationType.BottomRight;
+                            break;
+                        case PinBase.Directions.Up:
+                            dy = 2.0;
+                            align = G.TextBase.JustificationType.BottomCenter;
+                            break;
+                        default:
+                            dy = -2.0;
+                            align = G.TextBase.JustificationType.TopCenter;
+                            break;
+                    }
+                }
+                else
+                {
+                    switch (plannedLink.SwitchPortDirection)
+                    {
+                        case PinBase.Directions.Right:
+                            dx = -6.0;
+                            align = G.TextBase.JustificationType.MiddleRight;
+                            break;
+                        case PinBase.Directions.Left:
+                            dx = 6.0;
+                            align = G.TextBase.JustificationType.MiddleLeft;
+                            break;
+                        case PinBase.Directions.Up:
+                            dy = -6.0;
+                            align = G.TextBase.JustificationType.TopCenter;
+                            break;
+                        default:
+                            dy = 6.0;
+                            align = G.TextBase.JustificationType.BottomCenter;
+                            break;
+                    }
                 }
                 if (swPort.Pins != null && swPort.Pins.Length > 0)
                 {
@@ -2355,7 +3395,21 @@ namespace EplanEngineering.Runtime
                 }
             }
 
-            private static BoxedDevice PlaceStationBox(Page page, PlannedStationLink planned)
+            private static string FormatR05CardHeader(string peerTag, string description)
+            {
+                string shortDt = ShortVisibleTag(peerTag);
+                string locBadge = "";
+                if (!String.IsNullOrWhiteSpace(shortDt) && shortDt.StartsWith("+", StringComparison.Ordinal))
+                {
+                    int dash = shortDt.IndexOf('-');
+                    string locPart = dash > 1 ? shortDt.Substring(0, dash) : shortDt;
+                    locBadge = "[" + locPart + "] ";
+                }
+                string desc = String.IsNullOrWhiteSpace(description) ? "" : " " + description.Trim();
+                return (locBadge + shortDt + desc).Trim();
+            }
+
+            private static BoxedDevice PlaceStationBox(Page page, PlannedStationLink planned, bool useR05CardStyle)
             {
                 var spec = planned.Spec;
                 var b = planned.StationBox;
@@ -2372,16 +3426,98 @@ namespace EplanEngineering.Runtime
                 foreach (var old in box.PropertyPlacements.ToArray())
                     if (old.IsValid) old.Remove();
 
-                double padX = Math.Min(6.0, b.Width * 0.08);
+                if (useR05CardStyle)
+                {
+                    var cardFrame = new G.Rectangle();
+                    cardFrame.Create(page);
+                    cardFrame.SetArea(new PointD(b.Left, b.Bottom), new PointD(b.Right, b.Top));
+                    cardFrame.Pen = new G.Pen(0, 0, 1.0, 0.30, cardFrame.Pen.LineEndType);
+
+                    bool portOnLeft = planned.PeerPortDirection == PinBase.Directions.Left;
+                    double padX = portOnLeft
+                        ? Math.Min(7.0, Math.Max(5.0, b.Width * 0.08))
+                        : Math.Min(3.0, Math.Max(2.0, b.Width * 0.04));
+                    double textX = b.Left + padX;
+                    bool spacious = b.Height >= 18.0;
+                    double y1 = b.CenterY + (spacious ? Math.Min(5.4, b.Height * 0.27) : Math.Min(4.2, b.Height * 0.28));
+                    double y2 = b.CenterY - 0.3;
+                    double y3 = b.CenterY - (spacious ? Math.Min(5.8, b.Height * 0.29) : Math.Min(4.4, b.Height * 0.29));
+                    double h1 = spacious ? 1.55 : 1.35;
+                    double hSub = spacious ? 1.45 : 1.25;
+
+                    // Line 1: [+loc] +loc-DT 名称
+                    var line1 = AddZoneLabel(page, FormatR05CardHeader(spec.PeerTag, spec.PeerDescription),
+                        new PointD(textX, y1), h1);
+                    line1.Justification = G.TextBase.JustificationType.MiddleLeft;
+                    SetTextColor(line1, 5);
+
+                    // Line 2: 型号 / 规格
+                    string line2Text = "";
+                    if (!String.IsNullOrWhiteSpace(spec.PeerPartNumber))
+                    {
+                        string modelCaption = null;
+                        if (page.Project != null)
+                        {
+                            var art = EplanProjectCli.SafeProjectArticles(page.Project).FirstOrDefault(a =>
+                                a != null && a.IsValid &&
+                                String.Equals(a.PartNr, spec.PeerPartNumber, StringComparison.OrdinalIgnoreCase));
+                            if (art != null) modelCaption = SafePropString(art.Properties.ARTICLE_TYPENR);
+                        }
+                        line2Text = !String.IsNullOrWhiteSpace(modelCaption) ? modelCaption.Trim() : spec.PeerPartNumber.Trim();
+                    }
+                    else if (!String.IsNullOrWhiteSpace(spec.PeerNote) && !String.IsNullOrWhiteSpace(spec.IpAddress))
+                    {
+                        line2Text = spec.PeerNote.Trim();
+                    }
+                    else if (!String.IsNullOrWhiteSpace(spec.PeerPort))
+                    {
+                        line2Text = "端口: " + spec.PeerPort.Trim();
+                    }
+
+                    if (line2Text.Length > 0)
+                    {
+                        var line2 = AddZoneLabel(page, line2Text, new PointD(textX, y2), hSub);
+                        line2.Justification = G.TextBase.JustificationType.MiddleLeft;
+                        SetTextColor(line2, 5);
+                    }
+
+                    // Line 3: IP: ... or destination note
+                    string line3Text = "";
+                    if (!String.IsNullOrWhiteSpace(spec.IpAddress))
+                    {
+                        line3Text = "IP: " + spec.IpAddress.Trim();
+                        if (!String.IsNullOrWhiteSpace(spec.PeerPartNumber) && !String.IsNullOrWhiteSpace(spec.PeerNote))
+                            line3Text += " · " + spec.PeerNote.Trim();
+                    }
+                    else if (!String.IsNullOrWhiteSpace(spec.PeerNote))
+                    {
+                        line3Text = spec.PeerNote.Trim();
+                    }
+                    else if (!String.IsNullOrWhiteSpace(spec.PeerPartNumber) && !String.IsNullOrWhiteSpace(spec.PeerPort))
+                    {
+                        line3Text = "端口: " + spec.PeerPort.Trim();
+                    }
+
+                    if (line3Text.Length > 0)
+                    {
+                        var line3 = AddZoneLabel(page, line3Text, new PointD(textX, y3), hSub);
+                        line3.Justification = G.TextBase.JustificationType.MiddleLeft;
+                        SetTextColor(line3, 5);
+                    }
+
+                    return box;
+                }
+
+                double legacyPadX = Math.Min(6.0, b.Width * 0.08);
                 double topRowY = b.Top - 2.0;
                 double textHeight = b.Height >= 20.0 ? 1.6 : 1.35;
                 EplanApiToolkit.AppendProperty(box, Property(20010),
-                    new PointD(b.Left + padX - box.Location.X, topRowY - box.Location.Y),
+                    new PointD(b.Left + legacyPadX - box.Location.X, topRowY - box.Location.Y),
                     textHeight, G.TextBase.JustificationType.TopLeft);
                 if (!String.IsNullOrWhiteSpace(spec.PeerDescription))
                 {
                     EplanApiToolkit.AppendProperty(box, Properties.Function.FUNC_TEXT,
-                        new PointD(b.Right - padX - box.Location.X, topRowY - box.Location.Y),
+                        new PointD(b.Right - legacyPadX - box.Location.X, topRowY - box.Location.Y),
                         textHeight, G.TextBase.JustificationType.TopRight);
                 }
                 if (spec.IsPeerMainFunction && !String.IsNullOrWhiteSpace(spec.PeerPartNumber) && b.Height >= 20.0)
@@ -2389,17 +3525,17 @@ namespace EplanEngineering.Runtime
                     AnyPropertyId partProp = Properties.Function.FUNC_ARTICLE_PARTNR;
                     partProp.Index = 1;
                     EplanApiToolkit.AppendProperty(box, partProp,
-                        new PointD(b.Right - padX - box.Location.X, topRowY - 4.8 - box.Location.Y),
+                        new PointD(b.Right - legacyPadX - box.Location.X, topRowY - 4.8 - box.Location.Y),
                         1.4, G.TextBase.JustificationType.TopRight);
                 }
 
                 string portLine = String.IsNullOrWhiteSpace(spec.IpAddress)
                     ? spec.PeerPort : spec.PeerPort + "   " + spec.IpAddress;
                 double portLineY = b.Height >= 20.0 ? (b.CenterY - 2.0) : (b.Bottom + b.Height * 0.48);
-                AddZoneLabel(page, portLine, new PointD(b.Left + padX, portLineY), textHeight);
+                AddZoneLabel(page, portLine, new PointD(b.Left + legacyPadX, portLineY), textHeight);
 
                 if (!String.IsNullOrWhiteSpace(spec.PeerNote) && b.Height >= 18.0)
-                    AddZoneLabel(page, spec.PeerNote, new PointD(b.Left + padX, b.Bottom + 4.5), 1.35);
+                    AddZoneLabel(page, spec.PeerNote, new PointD(b.Left + legacyPadX, b.Bottom + 4.5), 1.35);
 
                 return box;
             }
@@ -2436,7 +3572,7 @@ namespace EplanEngineering.Runtime
             }
 
             private static Function ConfigureNetworkPort(Page page, string fullTag, string pinName, string ipAddress,
-                PinBase.Directions facing, PointD pinTarget, bool overview, Function existing)
+                PinBase.Directions facing, PointD pinTarget, bool overview, Function existing, bool r05PeerCardStyle = false)
             {
                 Function port = existing ?? PlaceAuxiliaryPin(page, fullTag, "NWB1CPPO", facing, pinName, pinTarget);
                 port.ManualPlacementType = overview ? DocumentType.Overview : DocumentType.Circuit;
@@ -2449,7 +3585,23 @@ namespace EplanEngineering.Runtime
                 port.SwitchLocalPropertyPlacements(true);
                 foreach (var old in port.PropertyPlacements.ToArray())
                     if (old.IsValid) old.Remove();
-                if (!String.IsNullOrWhiteSpace(ipAddress))
+                if (r05PeerCardStyle && !overview)
+                {
+                    bool facesLeft = facing == PinBase.Directions.Left;
+                    double dx = facesLeft ? -5.0 : 5.0;
+                    var pinProp = Property(20022);
+                    pinProp.Index = 1;
+                    EplanApiToolkit.AppendProperty(port, pinProp,
+                        new PointD(dx, 1.5), 1.45,
+                        facesLeft ? G.TextBase.JustificationType.BottomRight : G.TextBase.JustificationType.BottomLeft);
+                    if (!String.IsNullOrWhiteSpace(ipAddress))
+                    {
+                        EplanApiToolkit.AppendProperty(port, Property(20301),
+                            new PointD(dx, -1.5), 1.4,
+                            facesLeft ? G.TextBase.JustificationType.TopRight : G.TextBase.JustificationType.TopLeft);
+                    }
+                }
+                else if (!String.IsNullOrWhiteSpace(ipAddress))
                 {
                     bool facesLeft = facing == PinBase.Directions.Left;
                     EplanApiToolkit.AppendProperty(port, Property(20301),
@@ -2981,12 +4133,200 @@ namespace EplanEngineering.Runtime
                         {
                             defaultCores.Reapply(project);
                         }
+                        ProtectCableCoreConnections(project);
+                    }
+                    else if (effective.ApplyPendingCableCrossings)
+                    {
+                        ProtectCableCoreConnections(project);
                     }
                 }
                 finally
                 {
                     ClearPendingCableCrossings(project);
                     ClearInterruptionStarRegistryHook(project);
+                }
+            }
+
+            private static PropertyInfo FindScalarProperty(Type type, string name)
+            {
+                const BindingFlags flags = BindingFlags.Public | BindingFlags.Instance | BindingFlags.DeclaredOnly;
+                for (Type t = type; t != null; t = t.BaseType)
+                {
+                    var props = t.GetProperties(flags);
+                    for (int i = 0; i < props.Length; i++)
+                    {
+                        if (String.Equals(props[i].Name, name, StringComparison.Ordinal) &&
+                            props[i].GetIndexParameters().Length == 0)
+                            return props[i];
+                    }
+                }
+                return null;
+            }
+
+            private static object ReadScalarPropertyObject(object target, string propName)
+            {
+                if (target == null) return null;
+                try
+                {
+                    var prop = FindScalarProperty(target.GetType(), propName);
+                    if (prop != null && prop.CanRead)
+                        return prop.GetValue(target, null);
+                    var fld = target.GetType().GetField(propName, BindingFlags.Public | BindingFlags.Instance);
+                    if (fld != null)
+                        return fld.GetValue(target);
+                    return null;
+                }
+                catch (BaseException) { return null; }
+                catch (TargetInvocationException) { return null; }
+                catch (InvalidOperationException) { return null; }
+            }
+
+            private static string ReadScalarPropertyString(object target, string propName)
+            {
+                object val = ReadScalarPropertyObject(target, propName);
+                if (val == null) return "";
+                try
+                {
+                    var isEmptyProp = FindScalarProperty(val.GetType(), "IsEmpty");
+                    if (isEmptyProp != null && isEmptyProp.PropertyType == typeof(bool) &&
+                        (bool)isEmptyProp.GetValue(val, null))
+                        return "";
+                    string s = val.ToString();
+                    return String.IsNullOrWhiteSpace(s) ? "" : s.Trim();
+                }
+                catch (BaseException) { return ""; }
+                catch (TargetInvocationException) { return ""; }
+                catch (InvalidOperationException) { return ""; }
+            }
+
+            private static bool WriteScalarPropertyString(object target, string propName, string value)
+            {
+                if (target == null) return false;
+                try
+                {
+                    var prop = FindScalarProperty(target.GetType(), propName);
+                    if (prop != null)
+                    {
+                        if (prop.CanWrite)
+                        {
+                            if (prop.PropertyType == typeof(string))
+                            {
+                                prop.SetValue(target, value ?? "", null);
+                                return true;
+                            }
+                            var opImplicit = prop.PropertyType.GetMethod("op_Implicit",
+                                BindingFlags.Public | BindingFlags.Static, null, new[] { typeof(string) }, null);
+                            if (opImplicit != null)
+                            {
+                                object converted = opImplicit.Invoke(null, new object[] { value ?? "" });
+                                prop.SetValue(target, converted, null);
+                                return true;
+                            }
+                        }
+                        if (prop.CanRead)
+                        {
+                            object existing = prop.GetValue(target, null);
+                            if (existing != null)
+                            {
+                                var setMethod = existing.GetType().GetMethod("Set", new[] { typeof(string) });
+                                if (setMethod != null)
+                                {
+                                    setMethod.Invoke(existing, new object[] { value ?? "" });
+                                    return true;
+                                }
+                            }
+                        }
+                        return false;
+                    }
+                    var fld = target.GetType().GetField(propName, BindingFlags.Public | BindingFlags.Instance);
+                    if (fld != null)
+                    {
+                        if (fld.FieldType == typeof(string))
+                        {
+                            fld.SetValue(target, value ?? "");
+                            return true;
+                        }
+                        var opImplicitF = fld.FieldType.GetMethod("op_Implicit",
+                            BindingFlags.Public | BindingFlags.Static, null, new[] { typeof(string) }, null);
+                        if (opImplicitF != null)
+                        {
+                            object converted = opImplicitF.Invoke(null, new object[] { value ?? "" });
+                            fld.SetValue(target, converted);
+                            return true;
+                        }
+                    }
+                }
+                catch (BaseException) { }
+                catch (TargetInvocationException) { }
+                catch (InvalidOperationException) { }
+                return false;
+            }
+
+            private static void ProtectCableCoreConnections(Project project)
+            {
+                if (project == null) return;
+                var finder = new DMObjectsFinder(project);
+                var connections = finder.GetConnections(null);
+                if (connections == null || connections.Length == 0) return;
+
+                foreach (var conn in connections)
+                {
+                    if (conn == null || !conn.IsValid) continue;
+                    var cableDefLine = ReadScalarPropertyObject(conn, "CableDefinitionLine");
+                    string cableName = ReadScalarPropertyString(cableDefLine, "Name");
+                    string kindOfWire = ReadScalarPropertyString(conn, "KindOfWire");
+                    bool isCable = cableName.Length > 0 ||
+                        String.Equals(kindOfWire, "Cable", StringComparison.OrdinalIgnoreCase);
+                    if (!isCable) continue;
+
+                    var defPoints = conn.ConnectionDefPoints == null
+                        ? new ConnectionDefinitionPoint[0]
+                        : conn.ConnectionDefPoints.Where(p => p != null && p.IsValid).ToArray();
+                    if (defPoints.Length == 0) continue;
+
+                    var cableCdps = new List<ConnectionDefinitionPoint>();
+                    var nonCableCdps = new List<ConnectionDefinitionPoint>();
+                    for (int i = 0; i < defPoints.Length; i++)
+                    {
+                        var pt = defPoints[i];
+                        bool ownedByCable = cableName.Length > 0
+                            ? String.Equals(pt.Name ?? "", cableName, StringComparison.OrdinalIgnoreCase)
+                            : (!String.IsNullOrWhiteSpace(pt.Name) && !String.Equals(pt.Name.Trim(), "=+", StringComparison.Ordinal));
+                        if (ownedByCable) cableCdps.Add(pt);
+                        else nonCableCdps.Add(pt);
+                    }
+
+                    string expectedCore = "";
+                    for (int i = 0; i < cableCdps.Count; i++)
+                    {
+                        object ptProps = ReadScalarPropertyObject(cableCdps[i], "Properties");
+                        string c = ReadScalarPropertyString(ptProps, "CONNECTION_WIRENUMBER");
+                        if (c.Length > 0)
+                        {
+                            expectedCore = c;
+                            break;
+                        }
+                    }
+                    if (expectedCore.Length == 0) continue;
+
+                    // Preserve the declared cable core (e.g. "6:BK", "GNYE") on the connection itself.
+                    object connProps = ReadScalarPropertyObject(conn, "Properties");
+                    if (connProps != null)
+                        WriteScalarPropertyString(connProps, "CONNECTION_WIRENUMBER", expectedCore);
+
+                    // Clear conflicting individual-wire color stamps (e.g. "BU" on a shared upstream 0V0101 CDP)
+                    // so subsequent Generate.Connections(project, true) passes never overwrite the cable core.
+                    for (int i = 0; i < nonCableCdps.Count; i++)
+                    {
+                        object otherProps = ReadScalarPropertyObject(nonCableCdps[i], "Properties");
+                        if (otherProps == null) continue;
+                        string otherColor = ReadScalarPropertyString(otherProps, "CONNECTION_WIRENUMBER");
+                        if (otherColor.Length > 0 && !String.Equals(otherColor, expectedCore, StringComparison.OrdinalIgnoreCase))
+                        {
+                            WriteScalarPropertyString(otherProps, "CONNECTION_WIRENUMBER", "");
+                            WriteScalarPropertyString(otherProps, "CDP_CON_WIRENUMBER", "");
+                        }
+                    }
                 }
             }
 

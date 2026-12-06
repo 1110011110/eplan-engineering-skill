@@ -1169,3 +1169,186 @@ class PanelAutoFallbackTests(unittest.TestCase):
 
     def test_reparented_old_record_survives_second_insertion_failure(self):
         self.exercise_reparented_old_record(True)
+
+    def test_strict_panel_fallback_policy_blocks_silent_vector_generation_by_default(self):
+        # 1) Verify EnforcePanelMacroFallbackPolicy on spec-driven AutoPanel / Panel path
+        self.exercise(
+            "static readonly CultureInfo Invariant = CultureInfo.InvariantCulture;\n"
+            + members(PANEL, "EnforcePanelMacroFallbackPolicy", "PanelVectorDevices")
+            + members("EplanStandardGenerators", "Table", "Values", "Has", "Required", "First", "Boolean", "Name", "Describe"),
+            """
+            var officialSpec = new Map {
+                { "placements", new[] { new Map { { "deviceId", "QF1" } } } }
+            };
+            EnforcePanelMacroFallbackPolicy(officialSpec);
+
+            var fallbackSpec = new Map {
+                { "placements", new[] {
+                    new Map { { "deviceId", "QF1" } },
+                    new Map { { "deviceId", "U1" }, { "panelMacroSource", "generated-vector" } }
+                } }
+            };
+            bool blocked = false;
+            try { EnforcePanelMacroFallbackPolicy(fallbackSpec); }
+            catch (InvalidOperationException ex) {
+                blocked = ex.Message.Contains("U1") && ex.Message.Contains("allowProceduralFallback");
+            }
+            Need(blocked, "Default panel policy must halt on silent generated-vector fallback");
+
+            fallbackSpec["allowProceduralFallback"] = true;
+            EnforcePanelMacroFallbackPolicy(fallbackSpec);
+            """,
+        )
+
+        # 2) Verify PlaceAlignedArticle overloads enforce AllowProceduralFallback=false by default
+        host = """
+            struct PointD {}
+            class MacroOriginOffsetCache {}
+            class Project {}
+            class Placement {public string ObjectIdentifier=Guid.NewGuid().ToString();}
+            class Page {public string Name="=LINE+C1/800"; public Project Project=new Project();
+                public List<Placement> AllFirstLevelPlacements=new List<Placement>();}
+            class CannotAddArticleException : Exception {}
+            class IndexedProp<T> {public T this[int i]{get{return default(T);}set{}}}
+            class FunctionProps {public IndexedProp<string> FUNC_ARTICLE_PARTNR=new IndexedProp<string>(), FUNC_ARTICLE_VARIANT=new IndexedProp<string>(); public IndexedProp<int> FUNC_ARTICLE_COUNT=new IndexedProp<int>();}
+            class Reference {public string PartNr,VariantNr;}
+            class Function : Placement {
+                public Page Page; public List<Reference> ArticleReferences=new List<Reference>();
+                public FunctionProps Properties=new FunctionProps();
+                public void AddArticleReference(string part,string variant,int quantity) {
+                    ArticleReferences.Add(new Reference{PartNr=part,VariantNr=variant});
+                }
+            }
+            static class EplanProjectCli {
+        """ + members(DELIVERY, "IsMountingPlatePage") + """
+                public static bool SimulateGeneratedFallback;
+                public static bool TryGetPlannedPanelMacro(Project p,string number,string variant,out string path) {
+                    path=null; return false;
+                }
+                public static void PreparePanelArticles(Project project,Map spec,Map[] devices,bool planned) {
+                    var row=((Map[])spec["placements"]).Single();
+                    row["panelMacroPath"]=Path.GetFullPath("verified.ema");
+                    if(SimulateGeneratedFallback) row["panelMacroSource"]="generated-vector";
+                }
+            }
+            static class EplanStandardGenerators {
+                public static void FinishSinglePanelPlacement(Function f,string macro,Placement[] additions) {}
+            }
+        """
+        native = """
+            static Function PlaceAlignedArticle(Function panel,Page page,string part,string variant,int view,
+                PointD at,PointD target,bool left,double tolerance,MacroOriginOffsetCache cache,string digest=null) {
+                var placed=new Function{Page=page};
+                page.AllFirstLevelPlacements.Add(placed);
+                return placed;
+            }
+            static void RemoveNewPlacements(Page page,HashSet<string> prior) {
+                page.AllFirstLevelPlacements.RemoveAll(p=>!prior.Contains(p.ObjectIdentifier));
+            }
+        """
+        wrappers = "\n".join(overloads(PANEL, "PlaceAlignedArticle")) + members("EplanApiToolkit", "PlaceAlignedArticle")
+        self.exercise(wrappers + native, """
+            var page=new Page(); var panel=new Function{Page=page}; page.AllFirstLevelPlacements.Add(panel);
+            var pt=new PointD(); File.WriteAllBytes("verified.ema",Encoding.ASCII.GetBytes("abc"));
+            EplanProjectCli.SimulateGeneratedFallback=true;
+            bool blocked8=false, blocked10=false;
+            try { PlaceAlignedArticle(panel,page,"QA.MISSING","1",0,pt,pt,true); }
+            catch (InvalidOperationException ex) { blocked8=ex.Message.Contains("QA.MISSING"); }
+            try { PlaceAlignedArticle(panel,page,"QA.MISSING","1",0,pt,pt,true,.01,null); }
+            catch (InvalidOperationException ex) { blocked10=ex.Message.Contains("QA.MISSING"); }
+            Need(blocked8 && blocked10, "Default PlaceAlignedArticle overloads must block silent generated-vector fallback");
+            Need(page.AllFirstLevelPlacements.Count==1, "No placements must be created when fallback policy blocks");
+            var approved=PlaceAlignedArticle(panel,page,"QA.MISSING","1",0,pt,pt,true,.01,null,true);
+            Need(approved!=null && page.AllFirstLevelPlacements.Count==2, "Explicit allowProceduralFallback=true must succeed");
+        """, host)
+
+    def test_pxf123_pure_vector_block_macros_are_validated_strictly(self):
+        self.exercise(macro_health_members(), """
+            Func<string,string,string> sline=(a,b)=>"<S31x5 R7='5/12' A531='"+a+"' A532='"+b+"'/>";
+            Func<string,string,string> oline=(a,b)=>"<O31 A531='"+a+"' A532='"+b+"'/>";
+            Func<string,string,string> write=(name,body)=>{
+                string p=Path.GetFullPath(name);
+                File.WriteAllText(p,"<EplanPxfRoot Type='WindowMacro' Version='2027.0.27418' PxfVersion='1.23'>"+body+"</EplanPxfRoot>");
+                return p;
+            };
+            Func<string,int[],bool> ok=(p,vars)=>HealthyPanelMacro(p,vars,s=>s,Directory.GetCurrentDirectory());
+            string layers="<O76 A1='76/1' A1424='PANEL_LAYER_1'/>";
+            string frames="<O37 A1='37/10'><S40x1201 A762='12/264'><S39x761 A751='1' A752='0' A753='0' A754='1'/></S40x1201>"
+                +"<S89x5 R7='37/10' A1651='0/-115' A1652='45/0'/></O37>"
+                +"<O17 A1='17/11'><S40x1201 A762='12/264'><S39x761 A751='1' A752='0' A753='0' A754='1'/></S40x1201>"
+                +"<S89x5 R7='17/11' A1651='0/-115' A1652='45/0'/></O17>";
+            string blockOutline=sline("0/-115","45/-115")+sline("45/-115","45/0")+sline("45/0","0/0")+sline("0/0","0/-115");
+            string richBlockContent=blockOutline
+                +sline("8/-15","36/-15")+sline("8/-92","36/-92")
+                +"<S32x5 R7='5/12' A553='0' A554='3.14159265358979' A555='22.5/-111' A556='2.15/0' A557='1'/>"
+                +"<S34x5 R7='5/12' A621='26.4/-102.7;26.9/-102.3;27.3/-102.8;26.9/-103.2;26.4/-102.7' A623='0'/>"
+                +"<S89x5 R7='5/12' A1651='9.6/-73.6' A1652='35.4/-90.6'/>"
+                +"<S30x5 R7='5/12' A501='10/-13' A511='??_??@PANEL;'/>"
+                +"<S144x5 R7='5/12' R9='5/13'><S40x1201 A762='24/-97'><S39x761 A751='1' A752='0' A753='0' A754='1'/></S40x1201></S144x5>";
+            string nestedPe="<O5 A1='5/13'><S31x5 R7='5/13' A531='-0.7/-2.5' A532='0.04/-2.5'/>"
+                +"<S31x5 R7='5/13' A531='-0.9/-2.1' A532='0.23/-2.1'/></O5>";
+            string placeMain="<O144 A1='144/14' R9='5/12'><S40x1201 A762='12/264'><S39x761 A751='1' A752='0' A753='0' A754='1'/></S40x1201></O144>";
+            Func<int,string,string> variant=(id,o26)=>"<MacroVariant MacroFuncType='6' VariantId='"+id+"'>"+layers+"<O4><O26>"+o26+"</O26></O4></MacroVariant>";
+
+            // 1. Realistic EPLAN 2027 PXF 1.23 pure-vector macro (two healthy RT=6 variants, 0 images).
+            string pxf123=write("pxf123-switch.ema",
+                variant(0,frames+nestedPe+"<O5 A1='5/12'>"+richBlockContent+"</O5>"+placeMain)
+                +variant(1,frames+nestedPe+"<O5 A1='5/12'>"+richBlockContent+"</O5>"+placeMain));
+            Need(ok(pxf123,new[]{0,1}),"PXF 1.23 pure-vector O5 block macro must pass HealthyPanelMacro");
+            int fallbackCalls=0;
+            Need(SelectPanelMacro(new[]{pxf123},new string[0],false,p=>ok(p,new[]{0,1}),()=>{fallbackCalls++;return "gen.ema";})==pxf123
+                 && fallbackCalls==0,"healthy PXF 1.23 vendor macro must be selected without fallback");
+
+            // 2. Inline O76/S31x5+S32x5+S34x5 pure-vector container inside O4 also passes.
+            string inlineO76=write("pxf123-o76.ema",
+                "<MacroVariant MacroFuncType='6' VariantId='0'><O4><O76>"
+                +blockOutline+sline("6/-20","39/-20")
+                +"<S32x5 A553='0' A554='3.14159265358979' A555='22.5/-50' A556='3/0' A557='1'/>"
+                +"<S34x5 A621='10/-60;35/-60;35/-80;10/-80;10/-60'/>"
+                +"</O76></O4></MacroVariant>");
+            Need(ok(inlineO76,new[]{0}),"PXF 1.23 pure-vector S31x5/S32x5/S34x5 inside O76 must pass");
+
+            // 3. Mixed legacy O31 + scaled PXF 1.23 O5/O144 block passes.
+            string mixed=write("pxf123-mixed.ema",variant(0,frames
+                +oline("12/149","57/149")+oline("57/149","57/264")+oline("57/264","12/264")+oline("12/264","12/149")
+                +"<O5 A1='5/12'>"+sline("5/-20","40/-20")+"</O5>"
+                +"<O144 R9='5/12'><S40x1201 A762='12/264'><S39x761 A751='0.98' A752='0' A753='0' A754='1'/></S40x1201></O144>"));
+            Need(ok(mixed,new[]{0}),"mixed O31 + scaled O5/O144 block must pass");
+
+            // 4. Bare 4-line PXF 1.23 rectangle in O5 or O76 must still be rejected.
+            string hollowBlock=write("pxf123-hollow-block.ema",variant(0,frames+"<O5 A1='5/12'>"+blockOutline+"</O5>"+placeMain));
+            Need(!ok(hollowBlock,new[]{0}),"bare 4-line PXF 1.23 O5 rectangle must be rejected");
+            string hollowO76=write("pxf123-hollow-o76.ema",
+                "<MacroVariant MacroFuncType='6' VariantId='0'><O4><O76>"+blockOutline+"</O76></O4></MacroVariant>");
+            Need(!ok(hollowO76,new[]{0}),"bare 4-line PXF 1.23 O76 rectangle must be rejected");
+
+            // 5. Structural O37/O17 S89x5 frames alone (even nested with different extents) must be rejected.
+            string emptyFrames=write("pxf123-empty-frames.ema",variant(0,
+                "<O37 A1='37/1'><S40x1201 A762='312/996'/><S89x5 R7='37/1' A1651='0/-116' A1652='1016/0'/></O37>"
+                +"<O17 A1='17/2'><S40x1201 A762='320/988'/><S89x5 R7='17/2' A1651='0/-100' A1652='1000/0'/></O17>"));
+            Need(!ok(emptyFrames,new[]{0}),"O37/O17 structural S89x5 frames without drawn graphics must be rejected");
+
+            // 6. Coincident transformed O5 border on top of page-level O31 border must still be rejected.
+            string doubleBorder=write("pxf123-double-border.ema",variant(0,frames
+                +oline("12/149","57/149")+oline("57/149","57/264")+oline("57/264","12/264")+oline("12/264","12/149")
+                +"<O5 A1='5/12'>"+blockOutline+"</O5>"+placeMain));
+            Need(!ok(doubleBorder,new[]{0}),"coincident transformed O5 border and O31 border must be rejected");
+
+            // 7. Missing O91 or S91x5 raster references still strictly fail even with rich PXF 1.23 vectors.
+            string missingO91=write("pxf123-missing-o91.ema",variant(0,frames
+                +"<O5 A1='5/12'>"+richBlockContent+"</O5>"+placeMain
+                +"<O91 A1671='missing.png' A1651='12/149' A1652='57/264'/>"));
+            Need(!ok(missingO91,new[]{0}),"missing O91 image must fail even when rich PXF 1.23 vectors exist");
+            string missingS91=write("pxf123-missing-s91.ema",variant(0,frames
+                +"<O5 A1='5/12'>"+richBlockContent+"<S91x5 R7='5/12' A1671='missing.png' A1651='0/-115' A1652='45/0'/></O5>"+placeMain));
+            Need(!ok(missingS91,new[]{0}),"missing S91x5 block image must fail");
+            File.WriteAllBytes("valid-block.png",WhitePixel);
+            string validS91=write("pxf123-valid-s91.ema",variant(0,frames
+                +"<O5 A1='5/12'><S91x5 R7='5/12' A1671='valid-block.png' A1651='0/-115' A1652='45/0'/></O5>"+placeMain));
+            Need(ok(validS91,new[]{0}),"valid S91x5 block image must pass");
+
+            // 8. Cyclic O5/S144x5 reference must terminate cleanly without stack overflow.
+            string cyclic=write("pxf123-cyclic.ema",variant(0,
+                "<O5 A1='5/12'>"+blockOutline+"<S144x5 R9='5/12'><S40x1201 A762='0/0'/></S144x5></O5>"+placeMain));
+            Need(!ok(cyclic,new[]{0}),"cyclic hollow block must terminate safely and be rejected");
+        """, panel_geometry_rules())

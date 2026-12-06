@@ -1,88 +1,52 @@
-# 三级部件解析与 Data Portal 安全库合并
+# 部件解析、缺件询问与 Data Portal 安全库合并
 
-物料与安装板 2D 宏的唯一入口是 [`scripts/resolve_parts.py`](../scripts/resolve_parts.py)。从项目型号或已预检的 R01 工作簿启动。[工程资料预检](02-excel-intake-schema.md)
+物料与安装板 2D 宏的唯一入口是 [`scripts/resolve_parts.py`](../scripts/resolve_parts.py)，从项目型号或已预检的 R01 启动。[工程资料预检](02-excel-intake-schema.md)
 
 ```bash
 python scripts/resolve_parts.py --query "NXM-125S/3300" "NXC-50" --output resolved-parts.json
-python scripts/resolve_parts.py --workbook intake.xlsx --output resolved-parts.json --region cn --macro-out-dir macros_2d --fallback-procedural
+python scripts/resolve_parts.py --workbook intake.xlsx --output resolved-parts.json --region cn --macro-out-dir macros_2d
+python scripts/resolve_parts.py --workbook intake.xlsx --output resolved-parts.json --region cn --macro-out-dir macros_2d --user-approved-procedural
 ```
 
-| 顺序 | 核实依据 | 采用来源 |
+> 第三条命令（`--user-approved-procedural`，兼容 `--allow-procedural-fallback`）**仅可在用户明确授权查官方手册尺寸后纯矢量手绘时使用**，严禁默认附带。
+
+| 顺序 | 核实依据与硬红线 | 状态 / 来源 |
 | --- | --- | --- |
-| ① 本机部件库 | 只读模糊检索 `.alk` / `.adb`，再核对完整型号、厂家和变体。检查宏中的外部图片能否解析。禁止盲猜 `PartNr` 前缀调用 `LoadFromMasterdata()`，禁止将断链 JPG 贴图宏带入安装板。 | `local_db` |
-| ② 官方 Data Portal | 本机未命中或宏损坏时，`resolve_parts.py` 按完整型号和厂家查官方库，自动筛查 2D 数据。单独复查用 `partscheck_match.py --check-2d`，取得实际宏后核实 `RT=6` 变体和引用资源。 | `dataportal` |
-| ③ 手绘矢量宏 | 两库均无干净的 2D 宏时，启用 `--fallback-procedural`，按已核实的毫米尺寸自动生成纯矢量 `RT=6` `.ema`。在原生安装板回读外形、朝向与包围盒。 | `procedural_2d` |
+| ① 本机部件库 | 只读模糊检索 `.alk` / `.adb`，核对型号、厂家、变体并检查宏内外部图片能否解析。严禁猜 `PartNr` 前缀撞 `LoadFromMasterdata()`，严禁将断链 JPG 贴图宏放上安装板。 | `local_db` |
+| ② 官方 Data Portal | 本机未命中或宏损坏时自动按完整型号与厂家查官方库并筛查 2D。单独复查用 `partscheck_match.py --check-2d`，取得实际宏后核实 `RT=6` 变体与引用资源。 | `dataportal` |
+| ③ 缺件停机询问用户 | 两端均无干净官方部件/宏时，`resolve_parts.py` 返回退出码 `3`（`needs_user_decision`），构造器抛出 `MISSING_VENDOR_MACRO_USER_DECISION_REQUIRED`。**AI 必须停下并主动询问用户**：(1) 提供本机部件库 / 官方 `.ema` 宏或更换为库内已有型号；(2) 明确授权 AI 查官方手册尺寸后纯矢量手绘 `RT=6` `.ema`（用户同意后才允许传 `--user-approved-procedural` / `--allow-procedural-fallback`）；(3) 暂缓该部件或按指定方案处理。**严禁擅自静默降级手绘，严禁不经用户确认放程序化简框或空白方框。** | `needs_user_decision` → 授权后 `procedural_2d` |
 
-逐件对照输入清单与 `resolved-parts.json`。每件都须有上述一种来源及可复核的结果，安装件还须有可用外形，覆盖 100% 才算解析闭合。型号歧义、门户查询失败或采用参考尺寸（`referenceDimensions`）时，保留该条记录。补证型号，用实测或原厂尺寸复核并重生成外形，方可计为已核实落板。正式下载、库合并和备份恢复使用已授权的 EPLAN 宿主，保留各阶段的独立回执。
+逐件对照输入清单与 `resolved-parts.json`，每件均须落实为 `local_db`、`dataportal` 或经用户明确授权的 `procedural_2d`（安装件须带可用外形），100% 闭合才进入落板。遇到型号歧义、查询失败或 `referenceDimensions` 须补证并重验；正式下载、写库与备份恢复在授权 EPLAN 宿主执行并保留独立回执。
 
-## 公开目录查号
+## 公开目录查号与 2D 预筛查
 
 | 地区 | API 根地址 |
 | --- | --- |
-| 中国区 `cn` | `https://dataportal.eplan.com.cn/api` |
+| 中国区 `cn`（默认） | `https://dataportal.eplan.com.cn/api` |
 | 国际区 `global` | `https://dataportal.eplan.com/api` |
 
-第二级的精确匹配和 2D 筛查可通过[公开只读查号工具](../scripts/partscheck_match.py)单独诊断。以下参数与返回状态用于检查该级查询。
+- 第二级单独诊断用[公开只读查号工具](../scripts/partscheck_match.py)。工作簿仅读取 `器件`、`箱柜`、`电缆网络` 带独立 ID 的正式行；母版别名标 `引用母版` 并从 `默认规则` 取完整型号。`--model` 直接查目录，`--region` 优先于 `EPLAN_PORTAL_REGION` 与文件配置，`brandAliases` 补供应商代码。[配置发现](06-config-and-sync.md)
+- 默认 `GET /partscheck/<型号>?exact=1&allow_multiple_results=true`；加 `--batch-partscheck` 每批最多 50 个去重型号 `POST /partscheck`（`text/plain`），失败或缺项时回退逐条 GET。`partnr`/`typenr`/`ordernr` 区分大小写逐字匹配，按 `data_supplier` 核对品牌，区分 `unmatched`、`multiple_matches`、`query_failed`。遵循系统代理，企业 CA 用 `--ca-bundle` / `caBundle`，`errorKind` 区分 TLS/代理/超时。
+- `partscheck_match.py --check-2d` 默认 `--concurrency 6`（`--cache-file` / `--cache-ttl-hours 24` 放仓库外），调用 `GET /parts/{id}?include=data_types,graphic_macro,group_symbol_macro` 检查 `2d_graphical_data`（`available` / `not_listed` / `unknown`）。文件名 `_2D.ema`、缩略图和 3D（`RT=10`）均不能代替原生 `RT=6` 回读。
+- 仅在用户明确授权手绘后，按原厂手册毫米尺寸与特征生成 `RT=6` `.ema`，保留原部件号、订货号与厂商，用 `normalize_2d_macro.py --check` 质检并在原生重开核验包围盒与朝向。[原生宏与线型](05-eplan-api-playbook.md) · [离线宏质检](../scripts/normalize_2d_macro.py)
 
-- 工作簿可选 `器件`、`箱柜`、`电缆网络`。仅使用有独立 ID 的正式行和完整型号字段。公式、未完成选型、无效引用、重复 ID 和示例行由报告列明。器件使用母版别名时须明确标为 `引用母版`，从 `默认规则` 提取完整型号。配套附件混填字段须人工复核。多个实物使用同一型号时保留每个来源行，查询可按完整型号去重。
-- `--model` 走直接目录查询，只输出候选及匹配结果。通用线型和截面描述（例如 `TRVV 5×6`、`RVVP 3×0.5`、`CAT6`）沿用 Excel 预检的识别规则，保留在本机报告供选型复核。默认使用 `cn`，`--region` 优先于 `EPLAN_PORTAL_REGION` 和文件配置。使用 `{"brandAliases": {"供应商简称": "供应商代码"}}` 补当前地区的品牌拼写和供应商代码。[配置发现](06-config-and-sync.md)
-- 默认 `GET /partscheck/<URL 编码型号>?exact=1&allow_multiple_results=true`。加 `--batch-partscheck` 后，每批最多 50 个去重型号，调用 `POST /partscheck?exact=1&allow_multiple_results=true`，正文为 UTF-8 换行分隔的型号，类型 `text/plain`。响应按 `search` 字段归组。整批失败、缺项、数据不完整或需要确认非精确项时，对受影响型号逐条 GET。
-- `partnr`、`typenr` 或 `ordernr` 必须与完整型号逐字匹配并区分大小写。品牌按门户 `data_supplier` 代码核对，同一门户 ID 的相同记录去重，多个不同 ID 保留歧义。普通部件与带组件的结果可能共用订货号。品牌不一致、多候选和查询错误逐项报告，近似型号、大小写近似和组件拆分均待确认。
-- 公开查询仅发送选定的型号和目录参数，使用两个固定地区入口。采购表的名称、来源行、工作簿摘要等在本机 JSON 中供复核。匹配结果以每批实际响应为准。完整采购资料仍按项目的保密要求处理。
+## 授权下载、库快照与安全写入
 
-公共目录响应及供应商覆盖可能随区域、版本变化。区分 `unmatched`、`multiple_matches` 与 `query_failed`。完成查询并生成报告为正常退出，通信或响应解析失败用非零退出码保留仍可用的同批结果。
-
-工具遵循系统或环境的 HTTPS 代理设置。企业代理使用另行配置的证书时，可通过 `--ca-bundle` 或 `caBundle` 加载已批准的 PEM CA 文件，系统信任和主机校验仍生效。单条精确查号和 2D 元数据查询遇到超时、连接重置或可重试的 HTTP 错误时使用相同的有限退避。最终失败报告的 `errorKind` 可区分 TLS、代理、超时和其他网络错误。
-
-## 面板 2D 数据预筛查
-
-`partscheck_match.py --check-2d` 默认使用 6 个线程，每个门户 ID 查询一次，报告保持输入顺序。用 `--concurrency 1` 对比串行。可用 `--cache-file` 指定仓库外的目录元数据文件，`--cache-ttl-hours` 控制有效期，默认 24 小时。缓存键包含区域与门户 ID，失败或未知状态会重新请求。正式部件的版本和入库校验继续使用本轮返回的精确身份。
-
-`--check-2d` 对精确候选调用 `GET /parts/{id}?include=data_types,graphic_macro,group_symbol_macro`，检查明确的 `2d_graphical_data` 标识。`available` 表示目录声明有 2D 数据，`not_listed` 表示可辨认的数据类型中未列出，`unknown` 表示元数据不足。保留目录筛查和下载后的原生放置证据。
-
-文件名中的 `_2D.ema`、宏关联和缩略图不足以确定面板表示类型。下载后用 EPLAN 核 `RT=6`、变体、安装包围盒及端口，区分原理图宏和 `RT=10` 3D 内容。以真实图纸、原厂手册及面板放置回读为准。
-
-第三级自绘保留实购部件号、订货号、厂商和电气参数。按原厂资料核对安装孔位、接口和识别特征，用 `normalize_2d_macro.py --check` 检查宏副本。入库前核对变体与宏表示，保留原生重开证据。[原生宏与线型](05-eplan-api-playbook.md) · [离线宏质检](../scripts/normalize_2d_macro.py)
-
-需要复用至其他项目且已获共享库写入授权时，按后文流程备份 `.zw6`，把 `.ema` 固化到受管宏目录。只更新已核准变体的宏路径和经核实的宽、高、深，保留图形来源。
-
-## 授权下载和完整性
-
-- 按受支持的 EPLAN 版本部署本机下载插件并使用正常登录和模块许可。GUI 常驻下载与独立库操作宿主可能使用不同运行时，分别核目标 EPLAN 版本、加载路径和实际运行版本。连接状态通过只证明响应，需要当批正式授权请求及清单结果。
-- 提交前重新匹配门户 ID、完整部件号、供应商和版本。客户端下载全部请求主包的实际清单资源，包含部件 XML、功能模板、连接点、附件定义及提供的宏、图片或文档。可选附件包要有明确范围，外部文档链接另行列明。缺原理图宏则记录缺项。
-- 按原厂清单逐文件流式核长度和摘要，记录主包集合、分包和最终完成状态。受保护请求、许可、清单和文件校验均成功才记为完整下载。门户明确返回请求过大时按服务错误拆分批次并保留每次结果。单包失败保留服务回执。
-- 再次查号复核身份、厂家、编号、版本及可获取的时间，变化时暂停或重新取包。通信超时先读原任务结果及宿主状态，已接受的批次可能仍在运行。许可或登录失效时恢复正常会话，结果和归档仅留必要的阶段性证据。
-
-## 库快照与版本保护
-
-运行 [工作簿同步管线](../runtime/dataportal-bridge/pipeline/run_excel_to_library.py) 时，默认链接到当前授权 EPLAN 2027 实例的本地命名管道。加 `--skip-unchanged-managed` 后，仅当区域、门户 ID、部件号、厂家、版本、原生库基线与关联资源 SHA256 同时吻合才跳过下载，结果记在 `skippedBeforeDownload`。原生 `snapshot-and-stage` 在同一会话先读取目标库，再在隔离目录暂存。写库由 `--apply` 显式授权并沿用备份流程。
-
-1. **识别真实实体**。项目部件键使用完整 `PartNr + Variant`。变体来自直属 `<variant P_ARTICLE_VARIANT>`，保留供应商前缀，回读时使用精确变体键。来源同时记录地区、门户 ID、原生制造商与官方身份字段。
-2. **对比来源和现状**。分开保存上次源包指纹、上次原生基线、本轮目标全库快照以及本轮候选。原生 XML 摘要无法证实外部宏等字节一致，再保存实际资源引用图与文件摘要。摘要算法变更须提供可对比证据。本地编辑、已受管对象被删除、未受管冲突及无法归属的依赖使本批停在写前。
-3. **验证版本方向**。版本标记、唯一标记和门户摘要用于身份和判等，整数变大并无可靠版本语义。结合源时间、高水位和历史指纹检测回退。已建立可靠时间基线后，候选缺时间或出现旧源均待核。相同版本的内容更新须确认当前目录仍给出相同身份且无本地变化或回退，明确记录同版修订证据。
-4. **规划分支**。无冲突的缺失对象进入 `insert`。来源、原生及资源都与基线一致则 `skip`，保留原引用路径。未受管对象在有完整语义与实际资源等价证据时可评估仅纳管。只证明 XML 或型号相同不足以纳管。需要更新时核对兄弟变体、父级共有字段及依赖；有冲突整批停写。
-5. **候选库隔离验证**。准备 XML 映射和实际资源，在独立候选库导入及导出，逐项核查。采用显式 `InternalRefDefScheme` 并核其效果，GUI 留存的保护/映射设置可能因会话而异。连接点、附件列表、制造商地址等共享记录及引用先处理，能证明一致时复用。钻孔图样等依赖先于主部件导入。已有自定义属性定义须核技术字段和本地语言覆盖证据后复用。
-
-目标库与同名 `.adb`、完整外部资源及状态目录属于同一交付单元。迁移时复核状态指向的库和资源路径，保留整个历史。跨 EPLAN 版本先在副本验证格式和语义，原生哈希改变须建立可验证的迁移映射。
-
-## 正式备份、写入与回读
-
-1. 用 EPLAN 原生 `backup TYPE=MASTERDATA MDTYPE=ARTICLES` 产生唯一 `.zw6`，并保存外部宏、图片及文档资源。用原生恢复功能在独立目录试还原，核所有原有实体和外部资源的摘要，写前复查目标仍等于原快照。活库的普通文件复制无法保证备份一致性。
-2. 写前持久化本次计划、写前快照、资源清单、前后预期和操作日志。纯新增且多个实体全部验证通过时可用 `bulkInsert`，先按依赖顺序构造合并 XML，核合并身份及内容，一次 `AppendNew`。同号多变体的共有属性必须兼容。
-3. 混合或更新批次按精确变体处理。已有实测构建中，`ReplaceAndAppend` 未产生所需的替换，`UpdateExistingRecords` 遗留了来源已删除的属性。采用 `RemovePart(精确变体)` 后 `AppendNew`，比对兄弟变体和全库。实际 EPLAN 构建兼容性由隔离实验确认，普通 `MDPartsDatabaseTransaction.Rollback` 不可靠撤销 XML 导入。
-4. 独立读出全部实体并比对预期，确认未计划对象、共享依赖和兄弟变体保持一致，校验实际引用资源的路径及字节。确认独立宿主的成功结果、数据验证和退出证据之后才提交受管状态。报告主部件新增、更新、跳过和歧义，依赖变化单独统计。
+- 授权下载由已登录的 EPLAN 宿主插件执行，提交前重核门户 ID、完整部件号、供应商与版本，逐文件流式校验清单长度与摘要；超时先查原任务与宿主状态，不盲目重提交。
+- [工作簿同步管线](../runtime/dataportal-bridge/pipeline/run_excel_to_library.py) 默认连接授权 EPLAN 2027 本地命名管道。`--skip-unchanged-managed` 仅在区域、门户 ID、部件号、厂家、版本、原生基线与资源 SHA256 全吻合时跳过（记入 `skippedBeforeDownload`）；`snapshot-and-stage` 先读目标库再隔离暂存；写库须显式 `--apply`。
+- **实体与版本保护**：键用精确 `PartNr + Variant`（`<variant P_ARTICLE_VARIANT>`）；同时保存源包指纹、原生基线、目标全库快照与外部资源引用摘要。检测到本地编辑、未受管冲突或版本回退时停在写前；先在独立候选库以显式 `InternalRefDefScheme` 验通共享依赖与兄弟变体。
+- **备份、写入与回读**：写前用原生 `backup TYPE=MASTERDATA MDTYPE=ARTICLES` 生成 `.zw6` 并保存外部宏/图/文档，在独立目录试还原核对全量摘要（普通文件拷贝不可保证活库一致）。纯新增经验证后可按依赖序 `bulkInsert`（`AppendNew`）；混合/更新批次按精确变体执行 `RemovePart(精确变体)` 后 `AppendNew`（实测 `ReplaceAndAppend`/`UpdateExistingRecords`/`MDPartsDatabaseTransaction.Rollback` 均不可靠）。写后独立全库回读并核对外部资源字节，证据齐全再提交 `state.json`。
 
 ## 故障恢复契约
 
 | 状态 | 处理 |
 | --- | --- |
-| `merge.lock` 存在 | 核真实句柄和进程，锁仅用于本工具串行。协调 EPLAN GUI 与其它客户端的写入。 |
-| `pending.json` 存在 | 核目标数据库、原写入任务、不可变前快照、预期后快照、日志、原生结果和正式备份。 |
-| 写入者存活或进程归属不明 | 保留 pending 和日志，先等原任务或补齐进程结束证据。禁止并行写入和恢复。 |
-| 当前库符合完整预期后快照，且原生 verified 及宿主退出证据齐全 | 再核 `.zw6` 试还原与实际资源，提交受管状态并归档 pending。 |
-| 只有日志 verified，缺原生结果或备份证据 | 保留 pending，补齐证据后决定状态。 |
-| 已证明全库等于写前状态，旧 writer 已退出 | 归档并撤销待提交计划，保留原结果。 |
-| 旧 writer 已退出且发生部分写入 | 按原任务契约逆依赖序补偿，仅撤回本批可归属对象并恢复经校验的原对象，读回全库与资源。 |
-| 出现无法归属的人工变更或快照与备份不符 | 保留现场及完整日志，退出自动恢复。 |
+| `merge.lock` 存在 | 核实真实句柄与进程；协调 EPLAN GUI 与其它客户端写入，禁并行。 |
+| `pending.json` 且写入者存活/不明 | 保留现场与日志，等原任务结束并取证，禁并行写入或恢复。 |
+| 全库匹配预期后快照且原生/宿主/试还原证据齐全 | 提交 `state.json` 并归档 `pending.json`。 |
+| 仅日志 verified 但缺原生或备份证据 | 保留 `pending.json`，补齐证据后再定。 |
+| 旧 writer 已退出且全库等于写前状态 | 归档撤销待提交计划。 |
+| 旧 writer 已退出且发生部分写入 | 按逆依赖序仅补偿本批可归属对象并恢复校验原件，全库回读。 |
+| 存在无法归属人工变更或快照/备份不符 | 保留现场与日志，退出自动恢复。 |
 
-`state.json` 为已确认的受管基线，`pending.json` 里的下一状态只是待提交数据。后续任务在新处理前先确定旧任务的实际状态。原生管线的计划模式可能下载数据、生成候选库或处理已验证的旧状态；使用[静态预检](../scripts/preflight_env.py)核环境。可控注入故障的补偿成功只覆盖相应样本和构建，遇到进程被终止、断电或外部写入仍按本契约判断。
+`state.json` 为已确认基线，`pending.json` 仅为待提交状态；新批次开工前须先判定旧任务状态并用[静态预检](../scripts/preflight_env.py)核环境。

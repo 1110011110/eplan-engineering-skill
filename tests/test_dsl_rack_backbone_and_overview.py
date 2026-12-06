@@ -392,7 +392,7 @@ namespace Eplan.EplApi.DataModel.MasterData
     {
         public static class Enums
         {
-            public enum RepresentationType { MultiLine = 1, ArticlePlacement = 6 }
+            public enum RepresentationType { MultiLine = 1, SingleLine = 2, Overview = 3, ArticlePlacement = 6 }
             public enum NumerationMode { None = 0 }
         }
         public Enums.RepresentationType RepresentationType { get; private set; }
@@ -793,6 +793,20 @@ namespace EplanEngineering.Runtime
             return corner;
         }
 
+        public static ConnectionDefinitionPoint AddWireNumber(Page page, string designation, PointD origin,
+            string color = null, bool visible = true, int variant = 0)
+        {
+            var cdp = new ConnectionDefinitionPoint
+            {
+                Name = designation ?? "",
+                Location = origin,
+                SymbolVariant = new SymbolVariant { SymbolName = "CDP" }
+            };
+            cdp.Properties.CONNECTION_WIRENUMBER = designation ?? "";
+            page.AddPlacement(cdp);
+            return cdp;
+        }
+
         public static InterruptionPoint AddInterruptionUp(Page page, string name, PointD origin, bool isStarSource = false)
         {
             var ip = new InterruptionPoint { Name = name, Location = origin, IsStarSource = isStarSource, ArrowDirection = PinBase.Directions.Up };
@@ -930,6 +944,7 @@ public static class Harness
             else if (mode == "network_spill") RunNetworkSpillPagination();
             else if (mode == "network_validation") RunNetworkValidation();
             else if (mode == "overview_build") RunOverviewBuild(tempDir);
+            else if (mode == "overview_r05_anti_overlap") RunOverviewR05AndAntiOverlap();
             else if (mode == "overview_partial") RunOverviewPartialModes(tempDir);
             else if (mode == "overview_validation") RunOverviewValidation(tempDir);
             else throw new Exception("Unknown mode: " + mode);
@@ -1133,6 +1148,7 @@ public static class Harness
             SwitchTag = "=P1+" + cab + tag,
             SwitchDescription = "工业以太网交换机",
             SwitchPartNumber = "SW-IND-8P",
+            AllowProceduralFallback = true,
             PowerFeeds = new List<D.SwitchPowerFeedSpec>
             {
                 new D.SwitchPowerFeedSpec { PinName = "L+", NetName = "24V_SW_" + cab, RoleLabel = "+24V" },
@@ -1540,11 +1556,132 @@ public static class Harness
                 "Route segment collided with MACH1 obstacle interior!");
         }
 
-        // Verify legend table header "符号" & "名称"
+        // Verify legend table header "符号" & "名称" and bottom-middle summary box
         Assert(res.RoutingPage.ZoneLabels.Any(t => t.Contents.ToString() == "符号"), "Legend header '符号' missing");
         Assert(res.RoutingPage.ZoneLabels.Any(t => t.Contents.ToString() == "名称"), "Legend header '名称' missing");
+        Assert(res.RoutingPage.ZoneLabels.Any(t => t.Contents.ToString() == "走线图例与敷设汇总"), "Bottom-middle routing summary box missing");
         Assert(res.RoutingPage.ZoneLabels.Any(t => t.Contents.ToString().Contains("-W10") && t.Contents.ToString().Contains("5G6 / 18 m")), "Power cable callout missing");
         Assert(res.RoutingPage.ZoneLabels.Any(t => t.Contents.ToString().Contains("-W11") && t.Contents.ToString().Contains("CAT6A / 20 m")), "Control cable callout missing");
+        Assert(rects.Any(r => r.Pen.ColorId == 0 && Math.Abs(r.BottomLeft.X - 18.0) < 0.1 && Math.Abs(r.TopRight.X - 402.0) < 0.1),
+            "Neat R05 outer border frame (18,42..402,274) missing");
+    }
+
+    private static void RunOverviewR05AndAntiOverlap()
+    {
+        var project = new Project();
+        var cfg = new D.OverviewAndRoutingConfig
+        {
+            Plant = "P1",
+            Location = "c01",
+            Frame = "STANDARD_IEC_A4_LANDSCAPE",
+            BottomLeft = new PointD(16.0, 40.0),
+            TopRight = new PointD(404.0, 280.0),
+            GridMm = 4.0,
+            ZoneTitle = "自动产线核心工艺区",
+            SummaryNotes = new[]
+            {
+                "· 动力电缆 50W1 沿主桥架直达工艺主机（15 m）",
+                "· 控制/通信 200W1 与强电分层隔离敷设（16 m）"
+            },
+            IncludeLegend = true,
+            Blocks = new[]
+            {
+                new D.OverviewBlockSpec { Id = "CAB1", Label = "+c01 主控柜", Category = "Cabinet", ShapeKind = "Cabinet", GridX = 28, GridY = 148, WidthMm = 44, HeightMm = 40 },
+                new D.OverviewBlockSpec { Id = "PRESS1", Label = "压机单元", Category = "Machine", ShapeKind = "Press", ZoneGroup = "成形区", GridX = 116, GridY = 188, WidthMm = 68, HeightMm = 56 },
+                new D.OverviewBlockSpec { Id = "FURN1", Label = "加热炉", Category = "Machine", ShapeKind = "Furnace", ZoneGroup = "热处理区", GridX = 224, GridY = 188, WidthMm = 72, HeightMm = 56 },
+                new D.OverviewBlockSpec { Id = "TRK1", Label = "输送轨道", Category = "Machine", ShapeKind = "Track", GridX = 116, GridY = 148, WidthMm = 180, HeightMm = 20 },
+                new D.OverviewBlockSpec { Id = "FB1", Label = "+f01 现场箱", Category = "FieldBox", GridX = 336, GridY = 148, WidthMm = 44, HeightMm = 36 }
+            },
+            Routes = new[]
+            {
+                // Intentionally share the EXACT same horizontal corridor y=116 from x=52 to x=356!
+                new D.RoutingSegmentSpec
+                {
+                    FromBlockId = "CAB1", ToBlockId = "FB1", Kind = "Power", CableTag = "50W1", Label = "4G4 / 15 m",
+                    Waypoints = new[] { new PointD(52, 116), new PointD(356, 116) }
+                },
+                new D.RoutingSegmentSpec
+                {
+                    FromBlockId = "CAB1", ToBlockId = "FB1", Kind = "Control", CableTag = "200W1", Label = "LIYY 12x0.75 / 16 m",
+                    Waypoints = new[] { new PointD(52, 116), new PointD(356, 116) }
+                },
+                new D.RoutingSegmentSpec
+                {
+                    FromBlockId = "CAB1", ToBlockId = "FB1", Kind = "Network", CableTag = "105W1", Label = "CAT6A / 16 m",
+                    Waypoints = new[] { new PointD(52, 116), new PointD(356, 116) }
+                }
+            }
+        };
+
+        var res = D.BuildOverviewAndRoutingPages(project, cfg);
+        Assert(res.RoutingPage != null && res.RenderedRouteCount == 3, "Expected 3 shared-corridor routes");
+
+        // Verify ZoneTitle, ZoneGroup frames, and custom SummaryNotes box.
+        Assert(res.RoutingPage.ZoneLabels.Any(t => t.Contents.ToString() == "自动产线核心工艺区"), "ZoneTitle missing");
+        Assert(res.RoutingPage.ZoneLabels.Any(t => t.Contents.ToString() == "成形区"), "ZoneGroup '成形区' missing");
+        Assert(res.RoutingPage.ZoneLabels.Any(t => t.Contents.ToString() == "热处理区"), "ZoneGroup '热处理区' missing");
+        Assert(res.RoutingPage.ZoneLabels.Any(t => t.Contents.ToString().Contains("动力电缆 50W1")), "Custom SummaryNotes missing");
+
+        // Verify Press (2 black circles) + Furnace (3 black chamber circles) = 5 black circles, plus Track gray ties.
+        var blackCircles = res.RoutingPage.AllPlacements.OfType<G.Arc>().Where(a => a.Pen.ColorId == 0 && a.IsCircle).ToArray();
+        Assert(blackCircles.Length >= 5, "Expected Press (2) + Furnace (3) circles, got " + blackCircles.Length);
+        var trackTies = res.RoutingPage.AllPlacements.OfType<G.Line>().Where(l => l.Pen.ColorId == 7 && Math.Abs(l.StartPoint.X - l.EndPoint.X) < 0.01).ToArray();
+        Assert(trackTies.Length >= 8, "Expected Track rail tie ticks, got " + trackTies.Length);
+
+        // Verify blue Network/Fiber route line & label.
+        Assert(res.RoutingPage.AllPlacements.OfType<G.Line>().Any(l => l.Pen.ColorId == 5 && l.Pen.StyleId == 1),
+            "Expected blue dashed Network route");
+
+        // CRITICAL ANTI-OVERLAP CHECK: 50W1 (power), 200W1 (control), and 105W1 (network) share y=116
+        // and MUST NOT overlap!
+        var lbl50 = res.RoutingPage.ZoneLabels.Single(t => t.Contents.ToString().Contains("50W1 4G4"));
+        var lbl200 = res.RoutingPage.ZoneLabels.Single(t => t.Contents.ToString().Contains("200W1 LIYY"));
+        var lbl105 = res.RoutingPage.ZoneLabels.Single(t => t.Contents.ToString().Contains("105W1 CAT6A"));
+        Assert(lbl50.Location.Y >= 116.0 + 4.0, "Power label 50W1 must offset above corridor (+4.5 mm)");
+        Assert(lbl200.Location.Y <= 116.0 - 5.0, "Control label 200W1 must offset below corridor (-5.5 mm)");
+        Assert(Math.Abs(lbl50.Location.Y - lbl200.Location.Y) >= 9.0, "50W1 and 200W1 labels must be clearly separated");
+        Assert(Math.Abs(lbl105.Location.Y - lbl200.Location.Y) >= 4.0 && Math.Abs(lbl105.Location.Y - lbl50.Location.Y) >= 4.0,
+            "Third shared-corridor label 105W1 must stagger to a distinct non-overlapping band");
+
+        // QA REGRESSION CHECK: Auto-routed control cable between ZoneGroup "控制柜区" and "现场加工区"
+        // must NEVER clip the top 10 mm zone header band of either zone!
+        var zoneProj = new Project();
+        var zoneCfg = new D.OverviewAndRoutingConfig
+        {
+            Plant = "LINE01",
+            Location = "c01",
+            Frame = "STANDARD_IEC_A4_LANDSCAPE",
+            BottomLeft = new PointD(16.0, 40.0),
+            TopRight = new PointD(404.0, 280.0),
+            GridMm = 4.0,
+            IncludeLegend = true,
+            Blocks = new[]
+            {
+                new D.OverviewBlockSpec { Id = "CAB1", Label = "+c01 主控柜", Category = "Cabinet", ShapeKind = "Cabinet", ZoneGroup = "控制柜区", GridX = 28, GridY = 148, WidthMm = 48, HeightMm = 40 },
+                new D.OverviewBlockSpec { Id = "MACH1", Label = "加工单元", Category = "Machine", ShapeKind = "Press", ZoneGroup = "现场加工区", GridX = 156, GridY = 144, WidthMm = 80, HeightMm = 52 },
+                new D.OverviewBlockSpec { Id = "FB1", Label = "+f01 现场箱", Category = "FieldBox", ZoneGroup = "现场加工区", GridX = 284, GridY = 148, WidthMm = 48, HeightMm = 40 }
+            },
+            Routes = new[]
+            {
+                new D.RoutingSegmentSpec { FromBlockId = "CAB1", ToBlockId = "FB1", Kind = "Power", CableTag = "=LINE01+c01-50W1", Label = "4G4 / 15 m" },
+                new D.RoutingSegmentSpec { FromBlockId = "CAB1", ToBlockId = "FB1", Kind = "Control", CableTag = "=LINE01+c01-200W1", Label = "LIYY 12x0.75 / 16 m" }
+            }
+        };
+        var zoneRes = D.BuildOverviewAndRoutingPages(zoneProj, zoneCfg);
+        Assert(zoneRes.RoutingPage != null && zoneRes.RenderedRouteCount == 2, "Expected 2 auto-routed zone-group cables");
+        // Zone "控制柜区" top 10 mm header band: [24..80, 188..198]; "现场加工区": [152..336, 196..206].
+        var zoneRouteLines = zoneRes.RoutingPage.AllPlacements.OfType<G.Line>()
+            .Where(l => (l.Pen.ColorId == 14 && l.Pen.StyleId == 0) || (l.Pen.ColorId == 134 && l.Pen.StyleId == 1))
+            .Where(l => !(l.StartPoint.X > 300 && l.StartPoint.Y < 90))
+            .ToArray();
+        Assert(zoneRouteLines.Length >= 4, "Expected rendered auto-routed lines for zone-group test");
+        foreach (var seg in zoneRouteLines)
+        {
+            Assert(!SegmentIntersectsInterior(seg.StartPoint, seg.EndPoint, 24.0, 188.0, 80.0, 198.0),
+                "Auto-routed cable clipped top 10 mm header band of 控制柜区!");
+            Assert(!SegmentIntersectsInterior(seg.StartPoint, seg.EndPoint, 152.0, 196.0, 336.0, 206.0),
+                "Auto-routed cable clipped top 10 mm header band of 现场加工区!");
+        }
     }
 
     private static void RunOverviewPartialModes(string tempDir)
@@ -1738,6 +1875,9 @@ class RackBackboneOverviewBehaviorTests(unittest.TestCase):
 
     def test_overview_dxf_autofit_and_orthogonal_routing_with_legend(self):
         self.run_case("overview_build")
+
+    def test_overview_r05_shapes_zones_summary_and_anti_overlap_labels(self):
+        self.run_case("overview_r05_anti_overlap")
 
     def test_overview_partial_modes_and_vendor_enclosure(self):
         self.run_case("overview_partial")

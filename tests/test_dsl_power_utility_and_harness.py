@@ -177,6 +177,7 @@ namespace Eplan.EplApi.DataModel
         public readonly List<Tuple<string, string, string, string, string>> FinalizedStrips =
             new List<Tuple<string, string, string, string, string>>();
         public int PowerCombCallCount;
+        public EplanEngineering.Runtime.EplanSchematicDsl.Power24VCombConfig LastCombConfig;
     }
 
     public class Project
@@ -268,19 +269,27 @@ namespace EplanEngineering.Runtime
             public int ReturnTargets = 1, PositiveTargets = 1;
         }
 
+        public enum PowerCombLayoutStyle { R05Industrial = 0, ClassicMirror = 1 }
+
         public sealed class Power24VCombConfig
         {
             public PointD BottomLeft, TopRight;
             public double GridMm = 4;
             public int Group = 1;
+            public PowerCombLayoutStyle LayoutStyle = PowerCombLayoutStyle.R05Industrial;
             public string AcBreakerTag, SupplyTag, DcBreakerTag, StripTag;
             public string AcBreakerPart, SupplyPart, DcBreakerPart;
+            public string SupplyMacroPath;
+            public int SupplyMacroVariant = 0;
             public string[] AcNetworks, AcSupplyPins;
             public string[] AcBreakerPins, DcBreakerPins;
             public string EarthNetwork, EarthPin, ReturnPin, PositivePin;
             public bool ClassII;
             public string PinEvidence, Note;
             public string ReturnColor = "BU", PositiveColor = "BU";
+            public string WireCrossSection = "1.5mm²";
+            public string[] NoteLines;
+            public string ReturnGroupCaption, PositiveGroupCaption;
             public PowerCombBranch[] Branches;
         }
 
@@ -462,6 +471,7 @@ namespace EplanEngineering.Runtime
         public static CircuitBlockResult AddPower24VComb(Page page, Power24VCombConfig config)
         {
             page.PowerCombCallCount++;
+            page.LastCombConfig = config;
             var res = new CircuitBlockResult();
             res.Functions.Add(AddDeviceBox(page, config.SupplyTag, new PointD(100, 180), new PointD(140, 200),
                 "AC / 24 V DC", config.SupplyPart));
@@ -980,13 +990,53 @@ public static class PowerUtilityHarnessDriver
                 }
             }), "duplicate third-level subNumber");
 
+            // Verify R05 Power24V pass-through fields and optional DcBreakerTag = null.
+            var r05Comb = MakeComb("c03", 1, 20, "1");
+            r05Comb.DcBreakerTag = null;
+            r05Comb.LayoutStyle = D.PowerCombLayoutStyle.R05Industrial;
+            r05Comb.SupplyMacroPath = "$(MD_MACROS)\\PSU_24V_10A.ema";
+            r05Comb.SupplyMacroVariant = 2;
+            r05Comb.WireCrossSection = "2.5mm²";
+            r05Comb.NoteLines = new[] { "输入: AC220V 50Hz", "输出: DC24V 10A / 240W" };
+            r05Comb.ReturnGroupCaption = "0V01 负极分路";
+            r05Comb.PositiveGroupCaption = "24V01 正极分路";
+            var r05Res = D.BuildPower24VPages(proj, new D.Power24VTreeConfig
+            {
+                Plant = "P1",
+                BottomLeft = new PointD(20, 40),
+                TopRight = new PointD(380, 260),
+                Supplies = new[]
+                {
+                    new D.Power24VSupplyUnitConfig
+                    {
+                        Location = "c03",
+                        Title = "R05 无DC开关 24V电源",
+                        Group = 1,
+                        Comb = r05Comb
+                    }
+                }
+            });
+            Check(r05Res.Pages.Length == 1, "R05 single PSU page built");
+            var forwarded = r05Res.Pages[0].LastCombConfig;
+            Check(forwarded != null, "LastCombConfig recorded");
+            Check(forwarded.DcBreakerTag == null, "Optional DcBreakerTag preserved as null");
+            Check(forwarded.LayoutStyle == D.PowerCombLayoutStyle.R05Industrial, "LayoutStyle forwarded");
+            Check(forwarded.SupplyMacroPath == "$(MD_MACROS)\\PSU_24V_10A.ema", "SupplyMacroPath forwarded");
+            Check(forwarded.SupplyMacroVariant == 2, "SupplyMacroVariant forwarded");
+            Check(forwarded.WireCrossSection == "2.5mm²", "WireCrossSection forwarded");
+            Check(forwarded.NoteLines != null && forwarded.NoteLines.Length == 2, "NoteLines forwarded");
+            Check(forwarded.ReturnGroupCaption == "0V01 负极分路", "ReturnGroupCaption forwarded");
+            Check(forwarded.PositiveGroupCaption == "24V01 正极分路", "PositiveGroupCaption forwarded");
+
             Console.WriteLine(json.Serialize(new
             {
                 pageCount = res.Pages.Length,
                 pages = res.Pages.Select(p => p.Location + "/" + p.Counter).ToArray(),
                 stripCount = res.TerminalStrips.Length,
                 subInterruptions = subIps.Select(ip => ip.Name).ToArray(),
-                allocatedCount = res.AllocatedDesignations.Length
+                allocatedCount = res.AllocatedDesignations.Length,
+                r05ForwardedWireSection = forwarded.WireCrossSection,
+                r05OptionalDcBreaker = forwarded.DcBreakerTag == null
             }));
             return 0;
         }
@@ -1316,6 +1366,8 @@ class PowerUtilityAndHarnessCompiledTests(unittest.TestCase):
         self.assertIn("0V010301", data["subInterruptions"])
         self.assertIn("24V010302", data["subInterruptions"])
         self.assertIn("0V010302", data["subInterruptions"])
+        self.assertEqual(data["r05ForwardedWireSection"], "2.5mm²")
+        self.assertTrue(data["r05OptionalDcBreaker"])
 
     def test_cabinet_utility_full_page_iec_symbols_pe_bypass_lbu_and_strip(self):
         data = self.run_driver("cabinet-utility")

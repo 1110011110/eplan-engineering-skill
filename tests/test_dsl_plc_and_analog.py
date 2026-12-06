@@ -102,6 +102,7 @@ namespace Eplan.EplApi.DataModel
         public string Frame;
         public readonly List<SymbolReference> Placed = new List<SymbolReference>();
         public readonly List<string> Graphics = new List<string>();
+        public readonly List<Graphics.Text> ZoneLabels = new List<Graphics.Text>();
         public int ArrangeContactImagesCalls;
         public readonly List<Function> ArrangedCoils = new List<Function>();
     }
@@ -713,7 +714,9 @@ namespace EplanEngineering.Runtime
         public static G.Text AddZoneLabel(Page page, string text, PointD anchor, double height = 1.6)
         {
             page.Graphics.Add("TEXT:" + text);
-            return new G.Text { Value = text, Location = anchor, Height = height };
+            var lbl = new G.Text { Value = text, Location = anchor, Height = height };
+            page.ZoneLabels.Add(lbl);
+            return lbl;
         }
 
         internal static void MarkPending(Function function, string description, PointD offset, double height = 1.6)
@@ -907,7 +910,12 @@ public static class PlcAndAnalogTests
         };
 
         var slices = D.PlanPlcPagination(cfg);
+        Check(cfg.PlacePowerPinsOnRight, "PlacePowerPinsOnRight must default to true");
         Check(slices.Count == 2, "12 DI + 10 DO with MaxChannelsPerSide=8 must split into 2 pages, got " + slices.Count);
+        Check(slices[0].UpperPowerPinX.All(px => px > slices[0].UpperChannelX.Max()),
+            "Default PlacePowerPinsOnRight=true places upper power pins strictly to the right of DI channels");
+        Check(slices[0].LowerPowerPinX.All(px => px > slices[0].LowerChannelX.Max()),
+            "Default PlacePowerPinsOnRight=true places lower power pins strictly to the right of DO channels");
         Check(slices[0].PageCounter == "150" && slices[0].PageNumber == 150 && slices[0].IsMainPlcPage, "First page /150");
         Check(slices[1].PageCounter == "151" && slices[1].PageNumber == 151 && !slices[1].IsMainPlcPage, "Second page /151");
         Check(slices[0].UpperChannels.Length == 8 && slices[0].LowerChannels.Length == 8, "Page 1 counts 8 DI + 8 DO");
@@ -1454,6 +1462,216 @@ public static class PlcAndAnalogTests
         }, "Cable WireCount smaller than signal core count");
     }
 
+    private static void TestR05RightPowerConnectorsAndZoneBoxes()
+    {
+        var channels = new List<D.PlcChannelSpec>();
+        for (int i = 0; i < 8; i++)
+        {
+            channels.Add(new D.PlcChannelSpec
+            {
+                Role = D.PlcChannelRole.DigitalInput,
+                Plug = i < 4 ? "X10" : "X11",
+                Pin = (4 + (i % 4)).ToString(CultureInfo.InvariantCulture),
+                Address = "I0." + i.ToString(CultureInfo.InvariantCulture),
+                Description = "DI-" + i.ToString(CultureInfo.InvariantCulture),
+                FieldKind = D.PlcFieldDeviceKind.PushButtonNO,
+                FieldDeviceTag = "=P5+F1-150SB" + (i + 1).ToString(CultureInfo.InvariantCulture),
+                TerminalNumber = (i + 1).ToString(CultureInfo.InvariantCulture),
+                CommonNet = "24V0102"
+            });
+            channels.Add(new D.PlcChannelSpec
+            {
+                Role = D.PlcChannelRole.DigitalOutput,
+                Plug = i < 4 ? "X12" : "X13",
+                Pin = (4 + (i % 4)).ToString(CultureInfo.InvariantCulture),
+                Address = "Q0." + i.ToString(CultureInfo.InvariantCulture),
+                Description = "DO-" + i.ToString(CultureInfo.InvariantCulture),
+                FieldKind = i < 4 ? D.PlcFieldDeviceKind.RelayCoil : D.PlcFieldDeviceKind.PilotLamp,
+                FieldDeviceTag = "=P5+C1-150OUT" + (i + 1).ToString(CultureInfo.InvariantCulture),
+                CommonNet = "0V0102"
+            });
+        }
+
+        var cfg = new D.PlcStationConfig
+        {
+            Plant = "P5",
+            Location = "C1",
+            FieldLocation = "F1",
+            StartPageNumber = 150,
+            PlcTag = "=P5+C1-150IO1",
+            PlcDescription = "8入8出集中I/O模块",
+            StripTag = "=P5+C1-150XT1",
+            UpperZoneCaption = "柜门操作按钮与现场输入区",
+            LowerZoneCaption = "指示灯与中间继电器输出区",
+            PowerPins = new[]
+            {
+                new D.PlcPowerPinSpec { Plug = "X10", Pin = "3", Label = "1M", NetName = "0V0102", UpperSide = true, Group = 2, Kind = 6 },
+                new D.PlcPowerPinSpec { Plug = "X11", Pin = "3", Label = "2M", NetName = "0V0102", UpperSide = true, Group = 2, Kind = 6 },
+                new D.PlcPowerPinSpec { Plug = "X12", Pin = "2", Label = "3L+", NetName = "24V0102", UpperSide = false, Group = 2, Kind = 5 },
+                new D.PlcPowerPinSpec { Plug = "X13", Pin = "2", Label = "4L+", NetName = "24V0102", UpperSide = false, Group = 2, Kind = 5 },
+                new D.PlcPowerPinSpec { Plug = "X12", Pin = "3", Label = "3M", NetName = "0V0102", UpperSide = false, Group = 2, Kind = 6 },
+                new D.PlcPowerPinSpec { Plug = "X13", Pin = "3", Label = "4M", NetName = "0V0102", UpperSide = false, Group = 2, Kind = 6 }
+            },
+            Channels = channels.ToArray()
+        };
+
+        var slices = D.PlanPlcPagination(cfg);
+        Check(slices.Count == 1, "R05 8DI+8DO fits on 1 page");
+        VerifySliceGeometry(slices[0], cfg);
+        Check(slices[0].UpperPowerPinX.Min() > slices[0].UpperChannelX.Max(),
+            "1M/2M must sit strictly on right side of PLCC frame");
+        Check(slices[0].LowerPowerPinX.Min() > slices[0].LowerChannelX.Max(),
+            "3L+/4L+/3M/4M must sit strictly on right side of PLCC frame");
+
+        var proj = new Project();
+        D.BuildPlcPages(proj, cfg);
+        var page = proj.Pages[0];
+        VerifyPlccpLabelsInset(page, slices[0]);
+
+        // Connector group headers X10/X11/X12/X13
+        Check(page.Graphics.Any(g => g.StartsWith("TEXT:X10 (I0.0-I0.3)")), "X10 connector group caption missing");
+        Check(page.Graphics.Any(g => g.StartsWith("TEXT:X11 (I0.4-I0.7)")), "X11 connector group caption missing");
+        Check(page.Graphics.Any(g => g.StartsWith("TEXT:X12 (Q0.0-Q0.3)")), "X12 connector group caption missing");
+        Check(page.Graphics.Any(g => g.StartsWith("TEXT:X13 (Q0.4-Q0.7)")), "X13 connector group caption missing");
+
+        // Cyan dashed upper & lower zone boxes + non-overlapping bounds
+        Check(page.Graphics.Contains("TEXT:柜门操作按钮与现场输入区"), "UpperZoneCaption missing");
+        Check(page.Graphics.Contains("TEXT:指示灯与中间继电器输出区"), "LowerZoneCaption missing");
+        var rectEntries = page.Graphics.Where(g => g.StartsWith("RECT:")).ToArray();
+        Check(rectEntries.Length == 2, "Expected exactly 2 cyan dashed zone rectangles (upper + lower)");
+        Func<string, double[]> parseRect = s =>
+        {
+            var body = s.Substring("RECT:".Length);
+            var parts = body.Split(new[] { "->" }, StringSplitOptions.None);
+            var p1 = parts[0].Split(',');
+            var p2 = parts[1].Split(',');
+            return new[]
+            {
+                Double.Parse(p1[0], CultureInfo.InvariantCulture),
+                Double.Parse(p1[1], CultureInfo.InvariantCulture),
+                Double.Parse(p2[0], CultureInfo.InvariantCulture),
+                Double.Parse(p2[1], CultureInfo.InvariantCulture)
+            };
+        };
+        var upperRect = parseRect(rectEntries[0]);
+        var lowerRect = parseRect(rectEntries[1]);
+        Check(upperRect[3] <= slices[0].UpperBusY - 3.9,
+            "Upper cyan zone box top must sit strictly below top +24V horizontal busbar");
+        Check(lowerRect[0] <= slices[0].LowerChannelX.Min() - 28.0 || Math.Abs(lowerRect[0] - (cfg.AreaLeft + 2.0)) < 0.01,
+            "Lower DO cyan box left edge must expand left to enclose relay labels");
+        Check(lowerRect[1] > slices[0].LowerBusY && lowerRect[1] <= slices[0].LowerFieldY - 20.0,
+            "Lower DO cyan box bottom must drop below relay contact mirror while staying above 0V rail");
+
+        // Horizontal 24V / 0V busbar wire numbers offset +2.2 mm ABOVE the horizontal rail
+        var busCdps = page.Placed.OfType<ConnectionDefinitionPoint>()
+            .Where(c => Math.Abs(c.Location.Y - slices[0].UpperBusY) < 0.01 || Math.Abs(c.Location.Y - slices[0].LowerBusY) < 0.01)
+            .ToArray();
+        Check(busCdps.Length >= 2, "Expected horizontal 24V and 0V busbar wire number CDPs");
+        foreach (var cdp in busCdps)
+        {
+            var activeLbl = cdp.PropertyPlacements.SingleOrDefault(p => !p.Removed && p.IsVisible && p.DisplayedProperty.AsInt == 31011);
+            Check(activeLbl != null && activeLbl.Location.Y >= 2.0 &&
+                  activeLbl.Justification == Eplan.EplApi.DataModel.Graphics.TextBase.JustificationType.BottomCenter,
+                "Horizontal busbar wire label must sit >= 2.0 mm ABOVE rail (BottomCenter)");
+        }
+
+        // No double-nested cyan boxes when FieldBoxCaption already encloses upper DI buttons AND long DO caption expands boxRight!
+        var cfgNoDouble = new D.PlcStationConfig
+        {
+            Plant = "P5", Location = "C1", FieldLocation = "F1", StartPageNumber = 151,
+            PlcTag = "=P5+C1-151IO1", PlcDescription = "NoDoubleBoxCheck",
+            StripTag = "=P5+C1-151XT1",
+            UpperZoneCaption = "冗余上区标题",
+            LowerZoneCaption = "主控柜下排超长中文描述中间继电器与现场指示灯输出控制分区",
+            Channels = new[]
+            {
+                new D.PlcChannelSpec
+                {
+                    Role = D.PlcChannelRole.DigitalInput, Plug = "X10", Pin = "4", Address = "I0.0",
+                    Description = "启动按钮", FieldKind = D.PlcFieldDeviceKind.PushButtonNO,
+                    FieldDeviceTag = "=P5+F1-151SB1", TerminalNumber = "1", CommonNet = "24V0101",
+                    FieldBoxCaption = "柜门按钮盒"
+                },
+                new D.PlcChannelSpec
+                {
+                    Role = D.PlcChannelRole.DigitalOutput, Plug = "X12", Pin = "4", Address = "Q0.0",
+                    Description = "继电器1", FieldKind = D.PlcFieldDeviceKind.RelayCoil,
+                    FieldDeviceTag = "=P5+C1-151KA1", CommonNet = "0V0101"
+                }
+            }
+        };
+        var projNoDouble = new Project();
+        D.BuildPlcPages(projNoDouble, cfgNoDouble);
+        var pgNoDouble = projNoDouble.Pages[0];
+        var ndSlices = D.PlanPlcPagination(cfgNoDouble);
+        Check(pgNoDouble.Placed.OfType<LocationBox>().Count() == 1, "Upper FieldBoxCaption draws 1 LocationBox");
+        Check(pgNoDouble.Placed.OfType<LocationBox>().Single().TopRight.Y <= ndSlices[0].UpperBusY - 3.9,
+            "Upper FieldLocationBox must sit strictly below top +24V busbar");
+        Check(!pgNoDouble.Graphics.Contains("TEXT:冗余上区标题"),
+            "UpperZoneCaption must not draw a second colliding cyan box over channels covered by FieldBoxCaption");
+        var ndRects = pgNoDouble.Graphics.Where(g => g.StartsWith("RECT:")).ToArray();
+        Check(ndRects.Length == 1, "Only lower DO cyan box drawn (no double-nested upper cyan rect)");
+        var wideLower = parseRect(ndRects[0]);
+        Check(wideLower[2] - wideLower[0] >= 70.0,
+            "Lower DO cyan box must expand right to contain long LowerZoneCaption without overflow");
+
+        // Single-relay DO zone + neighboring CrossPageOnly Q0.1: DO box expands >= maxRelayX + 26 mm for contact mirror
+        // without swallowing Q0.1, and DO caption sits in a vertical-wire-free span clear of Q0.0 wire!
+        var cfgSingleDo = new D.PlcStationConfig
+        {
+            Plant = "P5", Location = "C1", FieldLocation = "F1", StartPageNumber = 152,
+            PlcTag = "=P5+C1-152IO1", PlcDescription = "SingleRelayDoZoneCheck",
+            StripTag = "=P5+C1-152XT1",
+            LowerZoneCaption = "数字量输出与中间继电器驱动区 (DO)",
+            Channels = new[]
+            {
+                new D.PlcChannelSpec
+                {
+                    Role = D.PlcChannelRole.DigitalOutput, Plug = "X12", Pin = "4", Address = "Q0.0",
+                    Description = "伺服运行使能", FieldKind = D.PlcFieldDeviceKind.RelayCoil,
+                    FieldDeviceTag = "=P5+C1-152KA1", CommonNet = "0V0101", WireNumber = "15221"
+                },
+                new D.PlcChannelSpec
+                {
+                    Role = D.PlcChannelRole.DigitalOutput, Plug = "X12", Pin = "5", Address = "Q0.1",
+                    Description = "压装伸出电磁阀", FieldKind = D.PlcFieldDeviceKind.CrossPageOnly
+                },
+                new D.PlcChannelSpec
+                {
+                    Role = D.PlcChannelRole.DigitalOutput, Plug = "X12", Pin = "6", Address = "Q0.2",
+                    Description = "压装回退电磁阀", FieldKind = D.PlcFieldDeviceKind.CrossPageOnly
+                }
+            }
+        };
+        var projSingleDo = new Project();
+        D.BuildPlcPages(projSingleDo, cfgSingleDo);
+        var pgSingleDo = projSingleDo.Pages[0];
+        var sdSlices = D.PlanPlcPagination(cfgSingleDo);
+        double relayX = sdSlices[0].LowerChannelX[0];
+        double nextDoX = sdSlices[0].LowerChannelX[1];
+        var sdRects = pgSingleDo.Graphics.Where(g => g.StartsWith("RECT:")).ToArray();
+        Check(sdRects.Length == 1, "Expected 1 lower DO cyan dashed box");
+        var sdLower = parseRect(sdRects[0]);
+        Check(sdLower[2] >= relayX + 26.0,
+            "Lower DO cyan box right edge must extend >= maxRelayX + 26 mm so contact mirror stays inside border");
+        Check(sdLower[2] <= nextDoX - 4.9,
+            "Lower DO cyan box right edge must stay strictly clear of neighboring CrossPageOnly wire Q0.1");
+        var doCap = pgSingleDo.ZoneLabels.Single(t => t.Value == "数字量输出与中间继电器驱动区 (DO)");
+        Check(doCap.Location.X >= relayX + 2.0 && doCap.Location.X < sdLower[2] - 4.0,
+            "DO cyan zone caption must avoid vertical wire 15221 by sitting in wire-free span right of relay wire");
+
+        // Right-side multi-pin jumpers (TOUR for upper 1M/2M, TOUL for lower 3L+/4L+)
+        Check(page.Placed.Any(s => s.Symbol == "TOUR"), "Upper right 1M/2M jumper should use TOUR");
+        Check(page.Placed.Any(s => s.Symbol == "TOUL"), "Lower right 3L+/4L+ jumper should use TOUL");
+
+        // Legacy opt-out: PlacePowerPinsOnRight = false puts non-FE power pins on left of channels
+        cfg.PlacePowerPinsOnRight = false;
+        var leftSlices = D.PlanPlcPagination(cfg);
+        VerifySliceGeometry(leftSlices[0], cfg);
+        Check(leftSlices[0].UpperPowerPinX.Max() < leftSlices[0].UpperChannelX.Min(),
+            "PlacePowerPinsOnRight=false must place non-FE power pins on left");
+    }
+
     public static int Main(string[] args)
     {
         try
@@ -1476,12 +1694,16 @@ public static class PlcAndAnalogTests
                 case "inline-analog":
                     TestInlineAnalogAndMultiRailOrdering();
                     break;
+                case "r05-layout":
+                    TestR05RightPowerConnectorsAndZoneBoxes();
+                    break;
                 case "all":
                     TestPagination12Di10Do();
                     TestBrandAgnosticTopologies();
                     TestAllFiveAnalogSignalKinds();
                     TestAnalogValidationFailures();
                     TestInlineAnalogAndMultiRailOrdering();
+                    TestR05RightPowerConnectorsAndZoneBoxes();
                     break;
                 default:
                     throw new ArgumentException("Unknown test mode: " + mode);
@@ -1518,6 +1740,9 @@ public static class PlcAndAnalogSdkContract
 
     public static IList<D.CircuitBlockResult> Build(Project project, D.PlcStationConfig config)
     {
+        config.PlacePowerPinsOnRight = true;
+        config.UpperZoneCaption = "Field Inputs";
+        config.LowerZoneCaption = "Indicators";
         return D.BuildPlcPages(project, config);
     }
 
@@ -1606,6 +1831,9 @@ class PlcPaginationAndAnalogBehaviorTests(unittest.TestCase):
 
     def test_inline_analog_and_non_crossing_multi_power_rails(self):
         self.run_mode("inline-analog")
+
+    def test_r05_right_power_connectors_and_zone_boxes(self):
+        self.run_mode("r05-layout")
 
 
 @unittest.skipUnless(POWERSHELL and CSC.is_file(), "Requires PowerShell and .NET Framework C# 5 compiler")

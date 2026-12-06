@@ -7,6 +7,7 @@ using System.Linq;
 using System.Reflection;
 using System.Text;
 using System.Web.Script.Serialization;
+using System.Xml;
 using Eplan.EplApi.Base;
 using Eplan.EplApi.DataModel;
 using Eplan.EplApi.DataModel.EObjects;
@@ -25,6 +26,7 @@ namespace EplanEngineering.Runtime
             {
                 RunStandardReports = false;
                 ThrowOnUnpairedInterruptions = false;
+                AllowProceduralFallback = false;
             }
 
             public string ResolvedPartsPath { get; set; }
@@ -32,6 +34,7 @@ namespace EplanEngineering.Runtime
             public string BaseDirectory { get; set; }
             public bool RunStandardReports { get; set; }
             public bool ThrowOnUnpairedInterruptions { get; set; }
+            public bool AllowProceduralFallback { get; set; }
         }
 
         /// <summary>
@@ -44,6 +47,7 @@ namespace EplanEngineering.Runtime
             {
                 PagesCreated = new string[0];
                 ExecutedStages = new string[0];
+                NeedsUserDecisionParts = new string[0];
             }
 
             public bool Passed { get; set; }
@@ -51,6 +55,8 @@ namespace EplanEngineering.Runtime
             public string Frame { get; set; }
             public string[] PagesCreated { get; set; }
             public int HydratedArticles { get; set; }
+            public int NeedsUserDecisionCount { get; set; }
+            public string[] NeedsUserDecisionParts { get; set; }
             public string[] ExecutedStages { get; set; }
             public InterruptionBalanceReport BalanceSummary { get; set; }
             public StandardReportsResult ReportSummary { get; set; }
@@ -128,7 +134,8 @@ namespace EplanEngineering.Runtime
                     ? options.BaseDirectory
                     : Path.GetDirectoryName(fullPath),
                 RunStandardReports = options != null && options.RunStandardReports,
-                ThrowOnUnpairedInterruptions = options != null && options.ThrowOnUnpairedInterruptions
+                ThrowOnUnpairedInterruptions = options != null && options.ThrowOnUnpairedInterruptions,
+                AllowProceduralFallback = options != null && options.AllowProceduralFallback
             };
 
             string jsonText = File.ReadAllText(fullPath, Encoding.UTF8);
@@ -189,6 +196,7 @@ namespace EplanEngineering.Runtime
                 public string BaseDirectory;
                 public string MacroDirectory;
                 public string ResolvedPartsPath;
+                public bool AllowProceduralFallback;
                 public EplanApiToolkit.CableCoreMap CoreMap;
             }
 
@@ -309,7 +317,7 @@ namespace EplanEngineering.Runtime
                 ValidateOptionalObjectStage(root, "overview", stages, errors);
                 ValidateOptionalArrayOrObjectStage(root, "acInlets", stages, errors, ValidateAcInletItem);
                 ValidateOptionalArrayOrObjectStage(root, "acFeeders", stages, errors, ValidateAcFeederItem);
-                ValidateOptionalObjectStage(root, "dcPowerTree", stages, errors);
+                ValidateOptionalObjectStage(root, "dcPowerTree", stages, errors, ValidateDcPowerTreeSection);
                 ValidateOptionalObjectStage(root, "cabinetUtilities", stages, errors);
 
                 int driveCount = 0;
@@ -467,6 +475,33 @@ namespace EplanEngineering.Runtime
                     AcInletSystem parsed;
                     if (!TryParseEnum<AcInletSystem>(sys, out parsed))
                         errors.Add(path + ".system has unknown AcInletSystem value '" + sys + "'.");
+                }
+                string layoutStyle = GetString(cfg, "layoutStyle");
+                if (layoutStyle != null)
+                {
+                    AcInletLayoutStyle parsedStyle;
+                    if (!TryParseEnum<AcInletLayoutStyle>(layoutStyle, out parsedStyle))
+                        errors.Add(path + ".layoutStyle has unknown AcInletLayoutStyle value '" + layoutStyle + "'.");
+                }
+            }
+
+            private static void ValidateDcPowerTreeSection(IDictionary<string, object> section, string path, List<string> errors)
+            {
+                IList supplies = GetList(section, "supplies");
+                if (supplies == null) return;
+                for (int i = 0; i < supplies.Count; i++)
+                {
+                    var s = supplies[i] as IDictionary<string, object>;
+                    if (s == null) continue;
+                    IDictionary<string, object> comb = GetDict(s, "comb") ?? s;
+                    string layoutStyle = GetString(comb, "layoutStyle");
+                    if (layoutStyle != null)
+                    {
+                        PowerCombLayoutStyle parsedStyle;
+                        if (!TryParseEnum<PowerCombLayoutStyle>(layoutStyle, out parsedStyle))
+                            errors.Add(path + ".supplies[" + i.ToString(CultureInfo.InvariantCulture) +
+                                "].comb.layoutStyle has unknown PowerCombLayoutStyle value '" + layoutStyle + "'.");
+                    }
                 }
             }
 
@@ -672,8 +707,17 @@ namespace EplanEngineering.Runtime
 
                 // Stage 1: hydrate
                 IDictionary<string, object> hydrateObj = GetDict(root, "hydrate");
-                int hydrated = ExecuteHydrateStage(project, projectObj, hydrateObj, opts, defaults, executedStages);
+                var needsUserDecisionParts = new List<string>();
+                int needsUserDecisionCount = 0;
+                int hydrated = ExecuteHydrateStage(project, projectObj, hydrateObj, opts, defaults, executedStages,
+                    needsUserDecisionParts, out needsUserDecisionCount);
                 result.HydratedArticles = hydrated;
+                result.NeedsUserDecisionCount = needsUserDecisionCount;
+                result.NeedsUserDecisionParts = needsUserDecisionParts.ToArray();
+
+                // Atomic vendor-macro preflight BEFORE creating any page:
+                // refuse missing vendor macros upfront so zero half-built pages are ever created.
+                PreflightRequiredVendorMacros(project, root, projectObj, defaults);
 
                 // Stage 2: overview (/1, /2)
                 IDictionary<string, object> overviewObj = GetDict(root, "overview");
@@ -900,6 +944,8 @@ namespace EplanEngineering.Runtime
                     ? opts.ResolvedPartsPath
                     : GetString(projectObj, "resolvedPartsPath");
                 string resolvedParts = ResolveRelativePath(rawResolvedParts, baseDir);
+                bool jsonAllowProceduralFallback = GetBool(projectObj, "allowProceduralFallback", false);
+                bool effectiveAllowProceduralFallback = (opts != null && opts.AllowProceduralFallback) || jsonAllowProceduralFallback;
 
                 return new ProjectDefaults
                 {
@@ -913,6 +959,7 @@ namespace EplanEngineering.Runtime
                     BaseDirectory = baseDir,
                     MacroDirectory = resolvedMacro,
                     ResolvedPartsPath = resolvedParts,
+                    AllowProceduralFallback = effectiveAllowProceduralFallback,
                     CoreMap = new EplanApiToolkit.CableCoreMap()
                 };
             }
@@ -923,8 +970,11 @@ namespace EplanEngineering.Runtime
                 IDictionary<string, object> hydrateObj,
                 ProjectBlueprintBuildOptions opts,
                 ProjectDefaults defaults,
-                List<string> executedStages)
+                List<string> executedStages,
+                List<string> needsUserDecisionParts,
+                out int needsUserDecisionCount)
             {
+                needsUserDecisionCount = 0;
                 string resolvedPartsPath = !String.IsNullOrWhiteSpace(opts.ResolvedPartsPath)
                     ? ResolveRelativePath(opts.ResolvedPartsPath, defaults.BaseDirectory)
                     : ResolveRelativePath(GetString(hydrateObj, "resolvedPartsPath"), defaults.BaseDirectory) ?? defaults.ResolvedPartsPath;
@@ -938,7 +988,8 @@ namespace EplanEngineering.Runtime
                     BaseDirectory = defaults.BaseDirectory,
                     MacroDirectory = macroDir,
                     OverwriteExistingDimensions = GetBool(hydrateObj, "overwriteExistingDimensions", false),
-                    BindMacros = GetBool(hydrateObj, "bindMacros", true)
+                    BindMacros = GetBool(hydrateObj, "bindMacros", true),
+                    ThrowOnNeedsUserDecision = !defaults.AllowProceduralFallback
                 };
 
                 var inlineRecords = new List<ResolvedPartRecord>();
@@ -949,15 +1000,36 @@ namespace EplanEngineering.Runtime
                     return 0;
 
                 int totalHydrated = 0;
+                var seenNeedsDecision = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 if (!String.IsNullOrWhiteSpace(resolvedPartsPath))
                 {
                     HydrateReport fileReport = HydrateFromResolvedParts(project, resolvedPartsPath, hydrateOpts);
                     totalHydrated += fileReport.HydratedCount;
+                    needsUserDecisionCount += fileReport.NeedsUserDecisionCount;
+                    if (fileReport.NeedsUserDecisionParts != null)
+                    {
+                        for (int i = 0; i < fileReport.NeedsUserDecisionParts.Count; i++)
+                        {
+                            string part = fileReport.NeedsUserDecisionParts[i];
+                            if (!String.IsNullOrWhiteSpace(part) && seenNeedsDecision.Add(part))
+                                needsUserDecisionParts.Add(part);
+                        }
+                    }
                 }
                 if (inlineRecords.Count > 0)
                 {
                     HydrateReport inlineReport = HydrateFromRecords(project, inlineRecords, hydrateOpts);
                     totalHydrated += inlineReport.HydratedCount;
+                    needsUserDecisionCount += inlineReport.NeedsUserDecisionCount;
+                    if (inlineReport.NeedsUserDecisionParts != null)
+                    {
+                        for (int i = 0; i < inlineReport.NeedsUserDecisionParts.Count; i++)
+                        {
+                            string part = inlineReport.NeedsUserDecisionParts[i];
+                            if (!String.IsNullOrWhiteSpace(part) && seenNeedsDecision.Add(part))
+                                needsUserDecisionParts.Add(part);
+                        }
+                    }
                 }
 
                 executedStages.Add("hydrate");
@@ -978,6 +1050,9 @@ namespace EplanEngineering.Runtime
                     double w = GetPositiveDouble(row, "widthMm", GetPositiveDouble(row, "width", GetPositiveDouble(dims, "widthMm", GetPositiveDouble(dims, "width", 0.0))));
                     double h = GetPositiveDouble(row, "heightMm", GetPositiveDouble(row, "height", GetPositiveDouble(dims, "heightMm", GetPositiveDouble(dims, "height", 0.0))));
                     double d = GetPositiveDouble(row, "depthMm", GetPositiveDouble(row, "depth", GetPositiveDouble(dims, "depthMm", GetPositiveDouble(dims, "depth", 0.0))));
+                    string source = GetString(row, "source") ?? "blueprint";
+                    bool requiresDecision = GetBool(row, "requiresUserDecision", false) ||
+                        String.Equals(source, "needs_user_decision", StringComparison.OrdinalIgnoreCase);
 
                     target.Add(new ResolvedPartRecord
                     {
@@ -986,7 +1061,8 @@ namespace EplanEngineering.Runtime
                         OrderNumber = GetString(row, "orderNumber") ?? GetString(row, "orderNr"),
                         TypeNumber = GetString(row, "typeNumber") ?? GetString(row, "typeNr") ?? GetString(row, "model"),
                         Description = GetString(row, "description"),
-                        Source = GetString(row, "source") ?? "blueprint",
+                        Source = source,
+                        RequiresUserDecision = requiresDecision,
                         WidthMm = w,
                         HeightMm = h,
                         DepthMm = d,
@@ -994,6 +1070,896 @@ namespace EplanEngineering.Runtime
                         GroupSymbolMacroPath = ResolveRelativePath(GetString(row, "groupSymbolMacroPath") ?? GetString(row, "panelMacroPath"), baseDir)
                     });
                 }
+            }
+
+            private sealed class PlannedMacroCheckItem
+            {
+                public string Tag;
+                public string PartNumber;
+                public string Variant;
+                public bool IsTerminal;
+            }
+
+            private static void PreflightRequiredVendorMacros(
+                Project project,
+                IDictionary<string, object> root,
+                IDictionary<string, object> projectObj,
+                ProjectDefaults defaults)
+            {
+                if (defaults.AllowProceduralFallback)
+                    return;
+
+                var articleIndex = BuildProjectArticleIndex(project);
+                string imageRoot = SafeSubstitutePath("$(MD_IMG)");
+                var missing = new List<string>();
+                var missingSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+                PreflightNetworkSwitches(root, defaults, articleIndex, imageRoot, missing, missingSet);
+                PreflightOperatorDoors(root, defaults, articleIndex, imageRoot, missing, missingSet);
+                PreflightCabinetPanels(root, projectObj, defaults, articleIndex, imageRoot, missing, missingSet);
+
+                if (missing.Count > 0)
+                {
+                    throw new InvalidOperationException(
+                        "MISSING_VENDOR_MACRO_USER_DECISION_REQUIRED: Blueprint preflight halted before creating any page because " +
+                        missing.Count.ToString(CultureInfo.InvariantCulture) +
+                        " planned device(s) lack verified vendor .ema macro(s): " +
+                        String.Join(", ", missing.ToArray()) +
+                        ". Ask the user whether to provide official macros, swap to in-stock models, or explicitly authorize AI procedural drawing (--allow-procedural-fallback / AllowProceduralFallback = true).");
+                }
+            }
+
+            private static Dictionary<string, Article> BuildProjectArticleIndex(Project project)
+            {
+                var index = new Dictionary<string, Article>(StringComparer.OrdinalIgnoreCase);
+                Article[] articles = EplanProjectCli.SafeProjectArticles(project);
+                if (articles == null) return index;
+                for (int i = 0; i < articles.Length; i++)
+                {
+                    Article art = articles[i];
+                    if (art == null || !art.IsValid || String.IsNullOrWhiteSpace(art.PartNr))
+                        continue;
+                    string variant = String.IsNullOrWhiteSpace(art.VariantNr) ? "1" : art.VariantNr.Trim();
+                    string key = art.PartNr.Trim() + "|" + variant;
+                    if (!index.ContainsKey(key))
+                        index[key] = art;
+                }
+                return index;
+            }
+
+            private static void AddMissingVendorMacro(List<string> missing, HashSet<string> missingSet, string entry)
+            {
+                if (!String.IsNullOrWhiteSpace(entry) && missingSet.Add(entry))
+                    missing.Add(entry);
+            }
+
+            private static void PreflightNetworkSwitches(
+                IDictionary<string, object> root,
+                ProjectDefaults defaults,
+                Dictionary<string, Article> articleIndex,
+                string imageRoot,
+                List<string> missing,
+                HashSet<string> missingSet)
+            {
+                IList<IDictionary<string, object>> networkItems = GetDictItems(root, "network");
+                for (int i = 0; i < networkItems.Count; i++)
+                {
+                    IDictionary<string, object> item = networkItems[i];
+                    string netPlant = GetString(item, "plant") ?? defaults.Plant;
+                    if (HasKey(item, "cabinets") || HasKey(item, "trunks"))
+                    {
+                        IList cabinets = GetList(item, "cabinets");
+                        if (cabinets == null) continue;
+                        for (int c = 0; c < cabinets.Count; c++)
+                        {
+                            var cab = cabinets[c] as IDictionary<string, object>;
+                            if (cab == null) continue;
+                            string loc = (GetString(cab, "location") ?? defaults.Location).Trim().TrimStart('+');
+                            IDictionary<string, object> swDict = GetDict(cab, "switchConfig") ?? cab;
+                            CheckOneSwitchVendorMacro(swDict, netPlant, loc, defaults, articleIndex, imageRoot, missing, missingSet);
+                        }
+                    }
+                    else if (HasKey(item, "switches"))
+                    {
+                        IList switches = GetList(item, "switches");
+                        if (switches == null) continue;
+                        for (int s = 0; s < switches.Count; s++)
+                        {
+                            var sw = switches[s] as IDictionary<string, object>;
+                            if (sw == null) continue;
+                            string loc = (GetString(sw, "location") ?? defaults.Location).Trim().TrimStart('+');
+                            IDictionary<string, object> swDict = GetDict(sw, "switchConfig") ?? sw;
+                            CheckOneSwitchVendorMacro(swDict, GetString(sw, "plant") ?? netPlant, loc, defaults, articleIndex, imageRoot, missing, missingSet);
+                        }
+                    }
+                    else
+                    {
+                        string loc = (GetString(item, "location") ?? defaults.Location).Trim().TrimStart('+');
+                        IDictionary<string, object> swDict = GetDict(item, "switchConfig") ?? item;
+                        CheckOneSwitchVendorMacro(swDict, netPlant, loc, defaults, articleIndex, imageRoot, missing, missingSet);
+                    }
+                }
+            }
+
+            private static void CheckOneSwitchVendorMacro(
+                IDictionary<string, object> swDict,
+                string plant,
+                string loc,
+                ProjectDefaults defaults,
+                Dictionary<string, Article> articleIndex,
+                string imageRoot,
+                List<string> missing,
+                HashSet<string> missingSet)
+            {
+                if (swDict == null) return;
+                if (defaults.AllowProceduralFallback || GetBool(swDict, "allowProceduralFallback", false))
+                    return;
+                string switchTag = QualifyTag(GetString(swDict, "switchTag"), plant, loc) ?? GetString(swDict, "switchTag");
+                string switchPart = GetString(swDict, "switchPartNumber");
+                string switchVar = GetString(swDict, "switchArticleVariant") ?? "1";
+                if (String.IsNullOrWhiteSpace(switchTag) && String.IsNullOrWhiteSpace(switchPart))
+                    return;
+                string fallbackPath = ResolveAssetPath(GetString(swDict, "fallbackMacroPath"), defaults);
+                if (!HasHealthyVendorMacro(articleIndex, switchPart, switchVar, 1, false,
+                    defaults.MacroDirectory, fallbackPath, defaults, imageRoot))
+                {
+                    AddMissingVendorMacro(missing, missingSet,
+                        "switch " + (switchTag ?? "unknown") + " (" + (switchPart ?? "unknown") + ") [RT=1]");
+                }
+            }
+
+            private static void PreflightOperatorDoors(
+                IDictionary<string, object> root,
+                ProjectDefaults defaults,
+                Dictionary<string, Article> articleIndex,
+                string imageRoot,
+                List<string> missing,
+                HashSet<string> missingSet)
+            {
+                IList<IDictionary<string, object>> opItems = GetDictItems(root, "operatorDoors");
+                for (int i = 0; i < opItems.Count; i++)
+                {
+                    IDictionary<string, object> op = opItems[i];
+                    if (!GetBool(op, "generateDoorLayout", true)) continue;
+                    if (defaults.AllowProceduralFallback || GetBool(op, "allowProceduralFallback", false))
+                        continue;
+
+                    string plant = GetString(op, "plant") ?? defaults.Plant;
+                    string cabLoc = (GetString(op, "cabinetLocation") ?? GetString(op, "location") ?? defaults.Location).Trim().TrimStart('+');
+                    string doorLoc = (GetString(op, "doorLocation") ?? cabLoc).Trim().TrimStart('+');
+                    string macroDir = ResolveRelativePath(GetString(op, "macroDirectory"), defaults.BaseDirectory) ?? defaults.MacroDirectory;
+
+                    IList devices = GetList(op, "devices");
+                    if (devices == null) continue;
+                    for (int d = 0; d < devices.Count; d++)
+                    {
+                        var dev = devices[d] as IDictionary<string, object>;
+                        if (dev == null) continue;
+                        string devTag = QualifyTag(GetString(dev, "deviceTag"), plant, doorLoc) ?? GetString(dev, "deviceTag") ?? "unknown";
+                        string partNr = GetString(dev, "partNumber");
+                        string partVar = GetString(dev, "articleVariant") ?? "1";
+                        if (!HasHealthyVendorMacro(articleIndex, partNr, partVar, 6, false,
+                            macroDir, null, defaults, imageRoot))
+                        {
+                            AddMissingVendorMacro(missing, missingSet,
+                                "door " + devTag + " (" + (partNr ?? "unparted") + ") [RT=6]");
+                        }
+                    }
+                }
+            }
+
+            private static void PreflightCabinetPanels(
+                IDictionary<string, object> root,
+                IDictionary<string, object> projectObj,
+                ProjectDefaults defaults,
+                Dictionary<string, Article> articleIndex,
+                string imageRoot,
+                List<string> missing,
+                HashSet<string> missingSet)
+            {
+                var dummyErrors = new List<string>();
+                if (!IsPanelsEnabled(root, projectObj, dummyErrors))
+                    return;
+
+                var panelChecks = new List<Tuple<string, string>>();
+                object rawPanels = GetRaw(root, "panels");
+                var list = rawPanels as IList;
+                if (list != null)
+                {
+                    for (int i = 0; i < list.Count; i++)
+                    {
+                        var pd = list[i] as IDictionary<string, object>;
+                        if (pd == null || !GetBool(pd, "enabled", true)) continue;
+                        if (defaults.AllowProceduralFallback || GetBool(pd, "allowProceduralFallback", false))
+                            continue;
+                        string macroDir = ResolveRelativePath(GetString(pd, "macroDirectory"), defaults.BaseDirectory) ?? defaults.MacroDirectory;
+                        panelChecks.Add(Tuple.Create(macroDir, GetString(pd, "cabinetPrefix")));
+                    }
+                }
+                else
+                {
+                    var pd = rawPanels as IDictionary<string, object>;
+                    bool allow = defaults.AllowProceduralFallback || (pd != null && GetBool(pd, "allowProceduralFallback", false));
+                    if (!allow)
+                    {
+                        string macroDir = pd != null
+                            ? (ResolveRelativePath(GetString(pd, "macroDirectory"), defaults.BaseDirectory) ?? defaults.MacroDirectory)
+                            : defaults.MacroDirectory;
+                        string prefix = pd != null ? GetString(pd, "cabinetPrefix") : null;
+                        panelChecks.Add(Tuple.Create(macroDir, prefix));
+                    }
+                }
+
+                if (panelChecks.Count == 0)
+                    return;
+
+                var plannedCabinetItems = CollectPlannedCabinetPanelItems(root, defaults);
+                for (int c = 0; c < panelChecks.Count; c++)
+                {
+                    string macroDir = panelChecks[c].Item1;
+                    string prefix = panelChecks[c].Item2;
+                    for (int i = 0; i < plannedCabinetItems.Count; i++)
+                    {
+                        var item = plannedCabinetItems[i];
+                        if (!String.IsNullOrWhiteSpace(prefix) &&
+                            !String.IsNullOrWhiteSpace(item.Tag) &&
+                            !item.Tag.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+                            continue;
+                        if (!HasHealthyVendorMacro(articleIndex, item.PartNumber, item.Variant, 6, item.IsTerminal,
+                            macroDir, null, defaults, imageRoot))
+                        {
+                            AddMissingVendorMacro(missing, missingSet,
+                                "panel " + item.Tag + " (" + item.PartNumber + ") [RT=6]");
+                        }
+                    }
+                }
+            }
+
+            private static List<PlannedMacroCheckItem> CollectPlannedCabinetPanelItems(
+                IDictionary<string, object> root,
+                ProjectDefaults defaults)
+            {
+                var items = new List<PlannedMacroCheckItem>();
+                var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+                Action<string, string, string, bool> addItem = delegate(string tag, string partNr, string variant, bool isTerminal)
+                {
+                    if (String.IsNullOrWhiteSpace(partNr)) return;
+                    string cleanTag = String.IsNullOrWhiteSpace(tag) ? partNr.Trim() : tag.Trim();
+                    string cleanPart = partNr.Trim();
+                    string cleanVar = String.IsNullOrWhiteSpace(variant) ? "1" : variant.Trim();
+                    string key = cleanTag + "|" + cleanPart + "|" + cleanVar + "|" + (isTerminal ? "T" : "D");
+                    if (!seen.Add(key)) return;
+                    items.Add(new PlannedMacroCheckItem
+                    {
+                        Tag = cleanTag,
+                        PartNumber = cleanPart,
+                        Variant = cleanVar,
+                        IsTerminal = isTerminal
+                    });
+                };
+
+                // acInlets
+                IList<IDictionary<string, object>> acInlets = GetDictItems(root, "acInlets");
+                for (int i = 0; i < acInlets.Count; i++)
+                {
+                    var item = acInlets[i];
+                    var cfg = GetDict(item, "config") ?? item;
+                    string plant = GetString(item, "plant") ?? defaults.Plant;
+                    string loc = (GetString(item, "location") ?? defaults.Location).Trim().TrimStart('+');
+                    addItem(QualifyTag(GetString(cfg, "breakerTag"), plant, loc), GetString(cfg, "breakerPart"), "1", false);
+                    string strip = QualifyTag(GetString(cfg, "stripTag"), plant, loc);
+                    addItem(strip, GetString(cfg, "feedTerminalPart"), "1", true);
+                    addItem(strip, GetString(cfg, "neutralTerminalPart"), "1", true);
+                    addItem(strip, GetString(cfg, "earthTerminalPart"), "1", true);
+                    var spd = GetDict(cfg, "spd");
+                    if (spd != null)
+                    {
+                        addItem(QualifyTag(GetString(spd, "tag"), plant, loc), GetString(spd, "partNumber"), "1", false);
+                        addItem(QualifyTag(GetString(spd, "backupBreakerTag"), plant, loc), GetString(spd, "backupBreakerPart"), "1", false);
+                    }
+                }
+
+                // acFeeders
+                IList<IDictionary<string, object>> acFeeders = GetDictItems(root, "acFeeders");
+                for (int i = 0; i < acFeeders.Count; i++)
+                {
+                    var item = acFeeders[i];
+                    string plant = GetString(item, "plant") ?? defaults.Plant;
+                    string loc = (GetString(item, "location") ?? defaults.Location).Trim().TrimStart('+');
+                    IList branches = GetList(item, "branches");
+                    if (branches == null) continue;
+                    for (int b = 0; b < branches.Count; b++)
+                    {
+                        var br = branches[b] as IDictionary<string, object>;
+                        if (br == null) continue;
+                        addItem(QualifyTag(GetString(br, "breakerTag"), plant, loc), GetString(br, "breakerPart"), "1", false);
+                    }
+                }
+
+                // dcPowerTree
+                IDictionary<string, object> dcTree = GetDict(root, "dcPowerTree");
+                if (dcTree != null && GetBool(dcTree, "enabled", true))
+                {
+                    string plant = GetString(dcTree, "plant") ?? defaults.Plant;
+                    IList supplies = GetList(dcTree, "supplies");
+                    if (supplies != null)
+                    {
+                        for (int i = 0; i < supplies.Count; i++)
+                        {
+                            var s = supplies[i] as IDictionary<string, object>;
+                            if (s == null) continue;
+                            string loc = (GetString(s, "location") ?? defaults.Location).Trim().TrimStart('+');
+                            var comb = GetDict(s, "comb") ?? s;
+                            addItem(QualifyTag(GetString(comb, "acBreakerTag"), plant, loc), GetString(comb, "acBreakerPart"), "1", false);
+                            addItem(QualifyTag(GetString(comb, "supplyTag"), plant, loc), GetString(comb, "supplyPart"), "1", false);
+                            addItem(QualifyTag(GetString(comb, "dcBreakerTag"), plant, loc), GetString(comb, "dcBreakerPart"), "1", false);
+                            string strip = QualifyTag(GetString(comb, "stripTag"), plant, loc);
+                            addItem(strip, GetString(s, "feedTerminalPart"), "1", true);
+                            addItem(strip, GetString(s, "neutralTerminalPart"), "1", true);
+                            addItem(strip, GetString(s, "earthTerminalPart"), "1", true);
+                            IList subs = GetList(s, "subDistributions");
+                            if (subs != null)
+                            {
+                                for (int j = 0; j < subs.Count; j++)
+                                {
+                                    var sub = subs[j] as IDictionary<string, object>;
+                                    if (sub == null) continue;
+                                    string tLoc = (GetString(sub, "targetLocation") ?? loc).Trim().TrimStart('+');
+                                    addItem(QualifyTag(GetString(sub, "subStripTag"), plant, tLoc),
+                                        GetString(sub, "feedTerminalPart") ?? GetString(s, "feedTerminalPart"), "1", true);
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // cabinetUtilities
+                IDictionary<string, object> utilObj = GetDict(root, "cabinetUtilities");
+                if (utilObj != null && GetBool(utilObj, "enabled", true))
+                {
+                    string plant = GetString(utilObj, "plant") ?? defaults.Plant;
+                    IList pages = GetList(utilObj, "pages");
+                    if (pages != null)
+                    {
+                        for (int i = 0; i < pages.Count; i++)
+                        {
+                            var p = pages[i] as IDictionary<string, object>;
+                            if (p == null) continue;
+                            string loc = (GetString(p, "location") ?? defaults.Location).Trim().TrimStart('+');
+                            var u = GetDict(p, "utility") ?? p;
+                            addItem(QualifyTag(GetString(u, "mainBreakerTag"), plant, loc), GetString(u, "mainBreakerPart"), "1", false);
+                            addItem(QualifyTag(GetString(u, "transformerTag"), plant, loc), GetString(u, "transformerPart"), "1", false);
+                            addItem(QualifyTag(GetString(u, "lightBreakerTag"), plant, loc), GetString(u, "lightBreakerPart"), "1", false);
+                            addItem(QualifyTag(GetString(u, "socketBreakerTag"), plant, loc), GetString(u, "socketBreakerPart"), "1", false);
+                            addItem(QualifyTag(GetString(u, "fanBreakerTag"), plant, loc), GetString(u, "fanBreakerPart"), "1", false);
+                            addItem(QualifyTag(GetString(u, "heaterBreakerTag"), plant, loc), GetString(u, "heaterBreakerPart"), "1", false);
+                            string strip = QualifyTag(GetString(u, "stripTag"), plant, loc);
+                            addItem(strip, GetString(u, "feedTerminalPart"), "1", true);
+                            addItem(strip, GetString(u, "neutralTerminalPart"), "1", true);
+                            addItem(strip, GetString(u, "earthTerminalPart"), "1", true);
+                        }
+                    }
+                }
+
+                // drives
+                IList<IDictionary<string, object>> driveBatches = GetDictItems(root, "drives");
+                for (int b = 0; b < driveBatches.Count; b++)
+                {
+                    var batch = driveBatches[b];
+                    string plant = GetString(batch, "plant") ?? defaults.Plant;
+                    string loc = (GetString(batch, "location") ?? defaults.Location).Trim().TrimStart('+');
+                    string batchFeed = GetString(batch, "feedTerminalPart");
+                    string batchEarth = GetString(batch, "earthTerminalPart");
+                    IList entries = GetList(batch, "entries");
+                    if (entries == null) continue;
+                    for (int e = 0; e < entries.Count; e++)
+                    {
+                        var entry = entries[e] as IDictionary<string, object>;
+                        if (entry == null) continue;
+                        DriveKind kind = ParseEnum(GetString(entry, "kind"), DriveKind.DirectOnLine);
+                        if (kind == DriveKind.DirectOnLine)
+                        {
+                            var dol = GetDict(entry, "directOnLine") ?? entry;
+                            addItem(QualifyTag(GetString(dol, "breakerTag"), plant, loc), GetString(dol, "breakerPart"), "1", false);
+                            addItem(QualifyTag(GetString(dol, "contactorTag"), plant, loc), GetString(dol, "contactorPart"), "1", false);
+                            string strip = QualifyTag(GetString(dol, "stripTag"), plant, loc);
+                            addItem(strip, GetString(dol, "feedTerminalPart") ?? GetString(entry, "feedTerminalPart") ?? batchFeed, "1", true);
+                            addItem(strip, GetString(dol, "earthTerminalPart") ?? GetString(entry, "earthTerminalPart") ?? batchEarth, "1", true);
+                        }
+                        else if (kind == DriveKind.Reversing)
+                        {
+                            var rev = GetDict(entry, "reversing") ?? entry;
+                            addItem(QualifyTag(GetString(rev, "breakerTag"), plant, loc), GetString(rev, "breakerPart"), "1", false);
+                            addItem(QualifyTag(GetString(rev, "forwardContactorTag"), plant, loc), GetString(rev, "forwardContactorPart"), "1", false);
+                            addItem(QualifyTag(GetString(rev, "reverseContactorTag"), plant, loc), GetString(rev, "reverseContactorPart"), "1", false);
+                        }
+                        else if (kind == DriveKind.StarDelta)
+                        {
+                            var sd = GetDict(entry, "starDelta") ?? entry;
+                            addItem(QualifyTag(GetString(sd, "breakerTag"), plant, loc), GetString(sd, "breakerPart"), "1", false);
+                            addItem(QualifyTag(GetString(sd, "mainContactorTag"), plant, loc), GetString(sd, "mainContactorPart"), "1", false);
+                            addItem(QualifyTag(GetString(sd, "deltaContactorTag"), plant, loc), GetString(sd, "deltaContactorPart"), "1", false);
+                            addItem(QualifyTag(GetString(sd, "starContactorTag"), plant, loc), GetString(sd, "starContactorPart"), "1", false);
+                            addItem(QualifyTag(GetString(sd, "timerTag"), plant, loc), GetString(sd, "timerPart"), "1", false);
+                        }
+                        else if (kind == DriveKind.Vfd)
+                        {
+                            var vfd = GetDict(entry, "vfd") ?? entry;
+                            addItem(QualifyTag(GetString(vfd, "driveTag"), plant, loc), GetString(vfd, "drivePart"), "1", false);
+                            addItem(QualifyTag(GetString(vfd, "breakerTag"), plant, loc), GetString(vfd, "breakerPart"), "1", false);
+                            addItem(QualifyTag(GetString(vfd, "contactorTag"), plant, loc), GetString(vfd, "contactorPart"), "1", false);
+                            var br = GetDict(vfd, "brakeResistor");
+                            if (br != null)
+                                addItem(QualifyTag(GetString(br, "tag"), plant, loc), GetString(br, "partNumber"), "1", false);
+                            string strip = QualifyTag(GetString(vfd, "stripTag"), plant, loc);
+                            addItem(strip, GetString(vfd, "feedTerminalPart"), "1", true);
+                            addItem(strip, GetString(vfd, "earthTerminalPart"), "1", true);
+                        }
+                        else if (kind == DriveKind.Servo)
+                        {
+                            var srv = GetDict(entry, "servo") ?? entry;
+                            addItem(QualifyTag(GetString(srv, "driveTag"), plant, loc), GetString(srv, "drivePart"), "1", false);
+                            addItem(QualifyTag(GetString(srv, "breakerTag"), plant, loc), GetString(srv, "breakerPart"), "1", false);
+                            addItem(QualifyTag(GetString(srv, "controlBreakerTag"), plant, loc), GetString(srv, "controlBreakerPart"), "1", false);
+                            var brake = GetDict(srv, "brake");
+                            if (brake != null)
+                                addItem(QualifyTag(GetString(brake, "relayTag"), plant, loc), GetString(brake, "relayPart"), "1", false);
+                        }
+                    }
+                }
+
+                // plcRacks
+                IDictionary<string, object> racksObj = GetDict(root, "plcRacks");
+                if (racksObj != null && GetBool(racksObj, "enabled", true))
+                {
+                    string plant = GetString(racksObj, "plant") ?? defaults.Plant;
+                    IList stations = GetList(racksObj, "stations");
+                    if (stations != null)
+                    {
+                        for (int i = 0; i < stations.Count; i++)
+                        {
+                            var st = stations[i] as IDictionary<string, object>;
+                            if (st == null) continue;
+                            string loc = (GetString(st, "location") ?? defaults.Location).Trim().TrimStart('+');
+                            IList slots = GetList(st, "slots");
+                            if (slots == null) continue;
+                            for (int s = 0; s < slots.Count; s++)
+                            {
+                                var sl = slots[s] as IDictionary<string, object>;
+                                if (sl == null || !GetBool(sl, "isMainFunction", false)) continue;
+                                addItem(QualifyTag(GetString(sl, "moduleTag"), plant, loc),
+                                    GetString(sl, "partNumber"), GetString(sl, "articleVariant") ?? "1", false);
+                            }
+                        }
+                    }
+                }
+
+                // network switches and converters
+                IList<IDictionary<string, object>> netItems = GetDictItems(root, "network");
+                for (int i = 0; i < netItems.Count; i++)
+                {
+                    var item = netItems[i];
+                    string plant = GetString(item, "plant") ?? defaults.Plant;
+                    if (HasKey(item, "cabinets") || HasKey(item, "trunks"))
+                    {
+                        IList cabinets = GetList(item, "cabinets");
+                        if (cabinets != null)
+                        {
+                            for (int c = 0; c < cabinets.Count; c++)
+                            {
+                                var cab = cabinets[c] as IDictionary<string, object>;
+                                if (cab == null) continue;
+                                string loc = (GetString(cab, "location") ?? defaults.Location).Trim().TrimStart('+');
+                                var sw = GetDict(cab, "switchConfig") ?? cab;
+                                addItem(QualifyTag(GetString(sw, "switchTag"), plant, loc),
+                                    GetString(sw, "switchPartNumber"), GetString(sw, "switchArticleVariant") ?? "1", false);
+                            }
+                        }
+                        IList trunks = GetList(item, "trunks");
+                        if (trunks != null)
+                        {
+                            for (int t = 0; t < trunks.Count; t++)
+                            {
+                                var tr = trunks[t] as IDictionary<string, object>;
+                                if (tr == null) continue;
+                                var sc = GetDict(tr, "sourceConverter");
+                                if (sc != null)
+                                    addItem(QualifyTag(GetString(sc, "deviceTag"), plant, (GetString(tr, "sourceCabinet") ?? defaults.Location).Trim().TrimStart('+')),
+                                        GetString(sc, "partNumber"), GetString(sc, "articleVariant") ?? "1", false);
+                                var tc = GetDict(tr, "targetConverter");
+                                if (tc != null)
+                                    addItem(QualifyTag(GetString(tc, "deviceTag"), plant, (GetString(tr, "targetCabinet") ?? defaults.Location).Trim().TrimStart('+')),
+                                        GetString(tc, "partNumber"), GetString(tc, "articleVariant") ?? "1", false);
+                            }
+                        }
+                    }
+                    else if (HasKey(item, "switches"))
+                    {
+                        IList switches = GetList(item, "switches");
+                        if (switches != null)
+                        {
+                            for (int s = 0; s < switches.Count; s++)
+                            {
+                                var swItem = switches[s] as IDictionary<string, object>;
+                                if (swItem == null) continue;
+                                string loc = (GetString(swItem, "location") ?? defaults.Location).Trim().TrimStart('+');
+                                var sw = GetDict(swItem, "switchConfig") ?? swItem;
+                                addItem(QualifyTag(GetString(sw, "switchTag"), GetString(swItem, "plant") ?? plant, loc),
+                                    GetString(sw, "switchPartNumber"), GetString(sw, "switchArticleVariant") ?? "1", false);
+                            }
+                        }
+                    }
+                    else
+                    {
+                        string loc = (GetString(item, "location") ?? defaults.Location).Trim().TrimStart('+');
+                        var sw = GetDict(item, "switchConfig") ?? item;
+                        addItem(QualifyTag(GetString(sw, "switchTag"), plant, loc),
+                            GetString(sw, "switchPartNumber"), GetString(sw, "switchArticleVariant") ?? "1", false);
+                    }
+                }
+
+                // plcStations
+                IList<IDictionary<string, object>> plcStations = GetDictItems(root, "plcStations");
+                for (int i = 0; i < plcStations.Count; i++)
+                {
+                    var st = plcStations[i];
+                    string plant = GetString(st, "plant") ?? defaults.Plant;
+                    string loc = (GetString(st, "location") ?? defaults.Location).Trim().TrimStart('+');
+                    addItem(QualifyTag(GetString(st, "plcTag"), plant, loc),
+                        GetString(st, "plcPartNumber"), GetString(st, "plcArticleVariant") ?? "1", false);
+                    addItem(QualifyTag(GetString(st, "stripTag"), plant, loc), GetString(st, "terminalPartNumber"), "1", true);
+                    IList channels = GetList(st, "channels");
+                    if (channels != null)
+                    {
+                        for (int c = 0; c < channels.Count; c++)
+                        {
+                            var ch = channels[c] as IDictionary<string, object>;
+                            if (ch == null) continue;
+                            if (ParseEnum(GetString(ch, "fieldKind"), PlcFieldDeviceKind.CrossPageOnly) == PlcFieldDeviceKind.RelayCoil)
+                            {
+                                addItem(QualifyTag(GetString(ch, "fieldDeviceTag"), plant, loc),
+                                    GetString(ch, "fieldPartNumber"), GetString(ch, "fieldPartVariant") ?? "1", false);
+                            }
+                        }
+                    }
+                }
+
+                // fieldMechanisms (cabinet-side strips, relays, heater breakers/SSRs)
+                IList<IDictionary<string, object>> mechBatches = GetDictItems(root, "fieldMechanisms");
+                for (int i = 0; i < mechBatches.Count; i++)
+                {
+                    var batch = mechBatches[i];
+                    string plant = GetString(batch, "plant") ?? defaults.Plant;
+                    string loc = (GetString(batch, "location") ?? defaults.Location).Trim().TrimStart('+');
+                    string stripPrefix = QualifyTag(GetString(batch, "stripTagPrefix"), plant, loc);
+                    addItem(stripPrefix, GetString(batch, "feedTerminalPart"), "1", true);
+                    addItem(stripPrefix, GetString(batch, "neutralTerminalPart"), "1", true);
+                    addItem(stripPrefix, GetString(batch, "earthTerminalPart"), "1", true);
+                    IList entries = GetList(batch, "entries");
+                    if (entries == null) continue;
+                    for (int e = 0; e < entries.Count; e++)
+                    {
+                        var entry = entries[e] as IDictionary<string, object>;
+                        if (entry == null) continue;
+                        FieldMechanismKind kind = ParseEnum(GetString(entry, "kind"), FieldMechanismKind.DoubleCoilCylinder);
+                        if (kind == FieldMechanismKind.SingleCoilValve)
+                        {
+                            var scv = GetDict(entry, "singleCoilValve") ?? entry;
+                            var valve = GetDict(scv, "valve");
+                            var relay = valve != null ? GetDict(valve, "relay") : null;
+                            if (relay != null)
+                                addItem(QualifyTag(GetString(relay, "tag"), plant, loc), GetString(relay, "partNumber"), "1", false);
+                        }
+                        else if (kind == FieldMechanismKind.HeaterZone)
+                        {
+                            var hz = GetDict(entry, "heaterZone") ?? entry;
+                            addItem(QualifyTag(GetString(hz, "breakerTag"), plant, loc), GetString(hz, "breakerPart"), "1", false);
+                            addItem(QualifyTag(GetString(hz, "ssrTag"), plant, loc), GetString(hz, "ssrPart"), "1", false);
+                        }
+                    }
+                }
+
+                // safety
+                IList<IDictionary<string, object>> safetyItems = GetDictItems(root, "safety");
+                for (int i = 0; i < safetyItems.Count; i++)
+                {
+                    var sf = safetyItems[i];
+                    string plant = GetString(sf, "plant") ?? defaults.Plant;
+                    string loc = (GetString(sf, "location") ?? defaults.Location).Trim().TrimStart('+');
+                    addItem(QualifyTag(GetString(sf, "controllerTag"), plant, loc), GetString(sf, "controllerPartNumber"), "1", false);
+                    string stripPrefix = QualifyTag(GetString(sf, "stripTagPrefix"), plant, loc);
+                    addItem(stripPrefix, GetString(sf, "feedTerminalPart"), "1", true);
+                    addItem(stripPrefix, GetString(sf, "earthTerminalPart"), "1", true);
+                    IList zones = GetList(sf, "outputZones");
+                    if (zones != null)
+                    {
+                        for (int z = 0; z < zones.Count; z++)
+                        {
+                            var zone = zones[z] as IDictionary<string, object>;
+                            if (zone == null) continue;
+                            addItem(QualifyTag(GetString(zone, "contactor1Tag"), plant, loc), GetString(zone, "contactor1Part"), "1", false);
+                            addItem(QualifyTag(GetString(zone, "contactor2Tag"), plant, loc), GetString(zone, "contactor2Part"), "1", false);
+                        }
+                    }
+                }
+
+                // operatorDoors (cabinet-side strip and supply breakers)
+                IList<IDictionary<string, object>> opItems = GetDictItems(root, "operatorDoors");
+                for (int i = 0; i < opItems.Count; i++)
+                {
+                    var op = opItems[i];
+                    string plant = GetString(op, "plant") ?? defaults.Plant;
+                    string cabLoc = (GetString(op, "cabinetLocation") ?? GetString(op, "location") ?? defaults.Location).Trim().TrimStart('+');
+                    string strip = QualifyTag(GetString(op, "stripTag"), plant, cabLoc);
+                    addItem(strip, GetString(op, "feedTerminalPart"), "1", true);
+                    addItem(strip, GetString(op, "earthTerminalPart"), "1", true);
+                    IList devs = GetList(op, "devices");
+                    if (devs == null) continue;
+                    for (int d = 0; d < devs.Count; d++)
+                    {
+                        var dev = devs[d] as IDictionary<string, object>;
+                        if (dev == null) continue;
+                        addItem(QualifyTag(GetString(dev, "supplyBreakerTag"), plant, cabLoc),
+                            GetString(dev, "supplyBreakerPart"), "1", false);
+                    }
+                }
+
+                return items;
+            }
+
+            private static bool HasHealthyVendorMacro(
+                Dictionary<string, Article> articleIndex,
+                string partNr,
+                string partVar,
+                int requiredFuncType,
+                bool isTerminal,
+                string macroDirectory,
+                string explicitMacroPath,
+                ProjectDefaults defaults,
+                string imageRoot)
+            {
+                if (!String.IsNullOrWhiteSpace(explicitMacroPath))
+                {
+                    string resolvedExplicit = ResolveMacroCandidatePath(explicitMacroPath, defaults);
+                    if (IsHealthyVendorMacroFile(resolvedExplicit, requiredFuncType, imageRoot))
+                        return true;
+                }
+
+                Article article = null;
+                string normPart = String.IsNullOrWhiteSpace(partNr) ? null : partNr.Trim();
+                string normVar = String.IsNullOrWhiteSpace(partVar) ? "1" : partVar.Trim();
+                if (normPart != null)
+                    articleIndex.TryGetValue(normPart + "|" + normVar, out article);
+
+                if (article != null)
+                {
+                    string groupMacro = SafeArticlePropString(article.Properties.ARTICLE_GROUPSYMBOLMACRO);
+                    string primaryMacro = SafeArticlePropString(article.Properties.ARTICLE_MACRO);
+                    string[] ordered = isTerminal
+                        ? new[] { groupMacro, primaryMacro }
+                        : new[] { primaryMacro, groupMacro };
+                    for (int i = 0; i < ordered.Length; i++)
+                    {
+                        if (String.IsNullOrWhiteSpace(ordered[i])) continue;
+                        string resolved = ResolveMacroCandidatePath(ordered[i], defaults);
+                        if (IsHealthyVendorMacroFile(resolved, requiredFuncType, imageRoot))
+                            return true;
+                    }
+                }
+
+                if (!String.IsNullOrWhiteSpace(macroDirectory) && Directory.Exists(macroDirectory) && normPart != null)
+                {
+                    string dirFull = Path.GetFullPath(macroDirectory);
+                    string varSuffix = String.Equals(normVar, "1", StringComparison.OrdinalIgnoreCase) ? "" : "-" + normVar;
+                    var baseNames = new List<string>();
+                    string safePart = SafeMacroFileName(normPart);
+                    string safeOrder = article != null ? SafeMacroFileName(SafeArticlePropString(article.Properties.ARTICLE_ORDERNR)) : null;
+                    if (safePart != null) baseNames.Add(safePart);
+                    if (safeOrder != null && !String.Equals(safeOrder, safePart, StringComparison.OrdinalIgnoreCase))
+                        baseNames.Add(safeOrder);
+
+                    var dirCandidates = new List<string>();
+                    if (isTerminal)
+                    {
+                        for (int b = 0; b < baseNames.Count; b++)
+                        {
+                            if (varSuffix.Length > 0)
+                                dirCandidates.Add(Path.Combine(dirFull, "single-" + baseNames[b] + varSuffix + ".ema"));
+                            dirCandidates.Add(Path.Combine(dirFull, "single-" + baseNames[b] + ".ema"));
+                        }
+                    }
+                    for (int b = 0; b < baseNames.Count; b++)
+                    {
+                        if (varSuffix.Length > 0)
+                            dirCandidates.Add(Path.Combine(dirFull, baseNames[b] + varSuffix + ".ema"));
+                        dirCandidates.Add(Path.Combine(dirFull, baseNames[b] + ".ema"));
+                    }
+                    for (int i = 0; i < dirCandidates.Count; i++)
+                    {
+                        if (IsHealthyVendorMacroFile(dirCandidates[i], requiredFuncType, imageRoot))
+                            return true;
+                    }
+                }
+
+                return false;
+            }
+
+            private static string SafeArticlePropString(PropertyValue value)
+            {
+                if (value == null) return "";
+                try { return value.IsEmpty ? "" : (value.ToString() ?? "").Trim(); }
+                catch (BaseException) { return ""; }
+                catch (InvalidCastException) { return ""; }
+            }
+
+            private static string SafeSubstitutePath(string raw)
+            {
+                if (String.IsNullOrWhiteSpace(raw)) return null;
+                try
+                {
+                    string substituted = PathMap.SubstitutePath(raw.Trim());
+                    if (String.IsNullOrWhiteSpace(substituted) || substituted.StartsWith("$(", StringComparison.Ordinal))
+                        return null;
+                    return substituted.Trim();
+                }
+                catch (BaseException) { return null; }
+                catch (ArgumentException) { return null; }
+            }
+
+            private static string SafeMacroFileName(string name)
+            {
+                if (String.IsNullOrWhiteSpace(name)) return null;
+                string trimmed = name.Trim();
+                if (trimmed.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0 ||
+                    !String.Equals(trimmed, Path.GetFileName(trimmed), StringComparison.Ordinal))
+                    return null;
+                return trimmed;
+            }
+
+            private static string ResolveMacroCandidatePath(string rawPath, ProjectDefaults defaults)
+            {
+                if (String.IsNullOrWhiteSpace(rawPath)) return null;
+                string trimmed = rawPath.Trim().Trim('"');
+                if (trimmed.Length == 0 || trimmed.IndexOf("://", StringComparison.Ordinal) >= 0)
+                    return null;
+                try
+                {
+                    string expanded = PathMap.SubstitutePath(trimmed);
+                    if (String.IsNullOrWhiteSpace(expanded)) return null;
+                    expanded = expanded.Trim();
+                    if (expanded.StartsWith("$(", StringComparison.Ordinal))
+                        return null;
+                    if (!Path.IsPathRooted(expanded))
+                    {
+                        string mdMacros = SafeSubstitutePath("$(MD_MACROS)");
+                        if (!String.IsNullOrWhiteSpace(mdMacros))
+                        {
+                            string underMd = Path.GetFullPath(Path.Combine(mdMacros, expanded));
+                            if (File.Exists(underMd)) return underMd;
+                        }
+                        if (!String.IsNullOrWhiteSpace(defaults.MacroDirectory))
+                        {
+                            string underDir = Path.GetFullPath(Path.Combine(defaults.MacroDirectory, expanded));
+                            if (File.Exists(underDir)) return underDir;
+                        }
+                        if (!String.IsNullOrWhiteSpace(defaults.BaseDirectory))
+                        {
+                            string underBase = Path.GetFullPath(Path.Combine(defaults.BaseDirectory, expanded));
+                            if (File.Exists(underBase)) return underBase;
+                        }
+                        return Path.GetFullPath(expanded);
+                    }
+                    return Path.GetFullPath(expanded);
+                }
+                catch (BaseException) { return null; }
+                catch (ArgumentException) { return null; }
+                catch (IOException) { return null; }
+                catch (NotSupportedException) { return null; }
+            }
+
+            private static bool IsHealthyVendorMacroFile(string fullPath, int requiredFuncType, string imageRoot)
+            {
+                if (String.IsNullOrWhiteSpace(fullPath)) return false;
+                if (!String.Equals(Path.GetExtension(fullPath), ".ema", StringComparison.OrdinalIgnoreCase))
+                    return false;
+                if (!File.Exists(fullPath)) return false;
+                try
+                {
+                    var settings = new XmlReaderSettings
+                    {
+                        DtdProcessing = DtdProcessing.Prohibit,
+                        XmlResolver = null
+                    };
+                    var doc = new XmlDocument();
+                    doc.XmlResolver = null;
+                    using (var reader = XmlReader.Create(fullPath, settings))
+                        doc.Load(reader);
+                    if (doc.DocumentElement == null) return false;
+                    string targetRt = requiredFuncType.ToString(CultureInfo.InvariantCulture);
+                    string macroDir = Path.GetDirectoryName(fullPath);
+                    foreach (XmlNode node in doc.DocumentElement.ChildNodes)
+                    {
+                        var elem = node as XmlElement;
+                        if (elem == null || !String.Equals(elem.LocalName, "MacroVariant", StringComparison.Ordinal))
+                            continue;
+                        if (!String.Equals(elem.GetAttribute("MacroFuncType"), targetRt, StringComparison.Ordinal))
+                            continue;
+                        bool hasContent = false;
+                        bool brokenImage = false;
+                        WalkMacroVariantNodes(elem, macroDir, imageRoot, requiredFuncType == 6, ref hasContent, ref brokenImage);
+                        if (hasContent && !brokenImage)
+                            return true;
+                    }
+                    return false;
+                }
+                catch (XmlException) { return false; }
+                catch (IOException) { return false; }
+                catch (UnauthorizedAccessException) { return false; }
+                catch (ArgumentException) { return false; }
+            }
+
+            private static void WalkMacroVariantNodes(
+                XmlElement parent,
+                string macroDir,
+                string imageRoot,
+                bool checkImages,
+                ref bool hasContent,
+                ref bool brokenImage)
+            {
+                foreach (XmlNode child in parent.ChildNodes)
+                {
+                    var elem = child as XmlElement;
+                    if (elem == null) continue;
+                    string name = elem.LocalName;
+                    if (name.Length >= 2 && name[0] == 'O' && !String.Equals(name, "O4", StringComparison.Ordinal))
+                    {
+                        bool allDigits = true;
+                        for (int i = 1; i < name.Length; i++)
+                        {
+                            if (!Char.IsDigit(name[i])) { allDigits = false; break; }
+                        }
+                        if (allDigits) hasContent = true;
+                    }
+                    if (checkImages && String.Equals(name, "O91", StringComparison.Ordinal))
+                    {
+                        string imgRef = elem.GetAttribute("A1671");
+                        if (!String.IsNullOrWhiteSpace(imgRef) && !MacroImageFileExists(imgRef, macroDir, imageRoot))
+                            brokenImage = true;
+                    }
+                    if (elem.HasChildNodes)
+                        WalkMacroVariantNodes(elem, macroDir, imageRoot, checkImages, ref hasContent, ref brokenImage);
+                }
+            }
+
+            private static bool MacroImageFileExists(string rawRef, string macroDir, string imageRoot)
+            {
+                string trimmed = rawRef.Trim().Trim('"');
+                if (trimmed.Length == 0) return true;
+                try
+                {
+                    string expanded = PathMap.SubstitutePath(trimmed);
+                    if (!String.IsNullOrWhiteSpace(expanded) && !expanded.StartsWith("$(", StringComparison.Ordinal))
+                    {
+                        if (Path.IsPathRooted(expanded))
+                            return File.Exists(expanded) && new FileInfo(expanded).Length > 0;
+                        if (!String.IsNullOrWhiteSpace(macroDir))
+                        {
+                            string relMacro = Path.Combine(macroDir, expanded);
+                            if (File.Exists(relMacro) && new FileInfo(relMacro).Length > 0) return true;
+                        }
+                        if (!String.IsNullOrWhiteSpace(imageRoot))
+                        {
+                            string relImg = Path.Combine(imageRoot, expanded);
+                            if (File.Exists(relImg) && new FileInfo(relImg).Length > 0) return true;
+                        }
+                    }
+                }
+                catch (BaseException) { return false; }
+                catch (ArgumentException) { return false; }
+                catch (IOException) { return false; }
+                catch (NotSupportedException) { return false; }
+                return false;
             }
 
             private static void ExecuteAcInletsStage(
@@ -1282,7 +2248,9 @@ namespace EplanEngineering.Runtime
                     MechanicalScaleNote = GetString(d, "mechanicalScaleNote"),
                     DxfEvidence = GetString(d, "dxfEvidence"),
                     RoutingTitle = GetString(d, "routingTitle") ?? "设备分布与动力弱电走线总览",
-                    IncludeLegend = GetBool(d, "includeLegend", true)
+                    IncludeLegend = GetBool(d, "includeLegend", true),
+                    ZoneTitle = GetString(d, "zoneTitle"),
+                    SummaryNotes = GetStringArray(d, "summaryNotes")
                 };
 
                 IList blocks = GetList(d, "blocks");
@@ -1298,6 +2266,8 @@ namespace EplanEngineering.Runtime
                             Id = GetString(b, "id"),
                             Label = GetString(b, "label"),
                             Category = GetString(b, "category"),
+                            ShapeKind = GetString(b, "shapeKind"),
+                            ZoneGroup = GetString(b, "zoneGroup"),
                             GridX = GetDouble(b, "gridX", 0.0),
                             GridY = GetDouble(b, "gridY", 0.0),
                             WidthMm = GetDouble(b, "widthMm", 0.0),
@@ -1374,6 +2344,13 @@ namespace EplanEngineering.Runtime
                     WarningText = GetString(d, "warningText") ?? "进线侧带电\n检修前隔离上游电源并验电",
                     PinEvidence = GetString(d, "pinEvidence")
                 };
+
+                string inletLayoutText = GetString(d, "layoutStyle");
+                if (inletLayoutText != null)
+                    cfg.LayoutStyle = ParseEnum(inletLayoutText, cfg.LayoutStyle);
+                string supplyCaption = GetString(d, "supplyCaption");
+                if (supplyCaption != null)
+                    cfg.SupplyCaption = supplyCaption;
 
                 IDictionary<string, object> spdDict = GetDict(d, "spd");
                 if (spdDict != null)
@@ -1584,6 +2561,28 @@ namespace EplanEngineering.Runtime
                     ReturnColor = GetString(d, "returnColor") ?? "BU",
                     PositiveColor = GetString(d, "positiveColor") ?? "BU"
                 };
+
+                string combLayoutText = GetString(d, "layoutStyle");
+                if (combLayoutText != null)
+                    comb.LayoutStyle = ParseEnum(combLayoutText, comb.LayoutStyle);
+                string supplyMacroPath = ResolveAssetPath(GetString(d, "supplyMacroPath"), defaults);
+                if (supplyMacroPath != null)
+                    comb.SupplyMacroPath = supplyMacroPath;
+                int supplyMacroVar;
+                if (TryGetInt(d, "supplyMacroVariant", out supplyMacroVar))
+                    comb.SupplyMacroVariant = supplyMacroVar;
+                string wireCrossSection = GetString(d, "wireCrossSection");
+                if (wireCrossSection != null)
+                    comb.WireCrossSection = wireCrossSection;
+                string[] combNoteLines = GetStringArray(d, "noteLines");
+                if (combNoteLines != null)
+                    comb.NoteLines = combNoteLines;
+                string returnGroupCaption = GetString(d, "returnGroupCaption");
+                if (returnGroupCaption != null)
+                    comb.ReturnGroupCaption = returnGroupCaption;
+                string positiveGroupCaption = GetString(d, "positiveGroupCaption");
+                if (positiveGroupCaption != null)
+                    comb.PositiveGroupCaption = positiveGroupCaption;
 
                 IList branches = GetList(d, "branches");
                 var list = new List<PowerCombBranch>();
@@ -1846,6 +2845,8 @@ namespace EplanEngineering.Runtime
                     CoilPins = GetStringArray(d, "coilPins") ?? new[] { "A1", "A2" },
                     CoilCommand = GetString(d, "coilCommand"),
                     CoilReturn = GetString(d, "coilReturn"),
+                    FieldLocationCaption = GetString(d, "fieldLocationCaption"),
+                    NoteLines = GetStringArray(d, "noteLines"),
                     CoreMap = defaults.CoreMap
                 };
             }
@@ -2006,8 +3007,14 @@ namespace EplanEngineering.Runtime
                     SidePaddingMm = GetPositiveDouble(d, "sidePaddingMm", 8.0),
                     MinBoxWidthMm = GetPositiveDouble(d, "minBoxWidthMm", 40.0),
                     BoxHeightMm = GetPositiveDouble(d, "boxHeightMm", 24.0),
-                    PinEvidence = GetString(d, "pinEvidence")
+                    PinEvidence = GetString(d, "pinEvidence"),
+                    DriveMacroPath = ResolveAssetPath(GetString(d, "driveMacroPath"), defaults),
+                    NoteLines = GetStringArray(d, "noteLines")
                 };
+
+                int vfdMacroVar;
+                if (TryGetInt(d, "driveMacroVariant", out vfdMacroVar))
+                    cfg.DriveMacroVariant = vfdMacroVar;
 
                 IDictionary<string, object> br = GetDict(d, "brakeResistor");
                 if (br != null)
@@ -2072,8 +3079,16 @@ namespace EplanEngineering.Runtime
                     SidePaddingMm = GetPositiveDouble(d, "sidePaddingMm", 8.0),
                     MinBoxWidthMm = GetPositiveDouble(d, "minBoxWidthMm", 48.0),
                     BoxHeightMm = GetPositiveDouble(d, "boxHeightMm", 24.0),
-                    PinEvidence = GetString(d, "pinEvidence")
+                    PinEvidence = GetString(d, "pinEvidence"),
+                    DriveMacroPath = ResolveAssetPath(GetString(d, "driveMacroPath"), defaults),
+                    KitNote = GetString(d, "kitNote"),
+                    FieldLocationCaption = GetString(d, "fieldLocationCaption"),
+                    HarnessCheckNotes = GetStringArray(d, "harnessCheckNotes")
                 };
+
+                int servoMacroVar;
+                if (TryGetInt(d, "driveMacroVariant", out servoMacroVar))
+                    cfg.DriveMacroVariant = servoMacroVar;
 
                 IDictionary<string, object> brake = GetDict(d, "brake");
                 if (brake != null)
@@ -2480,8 +3495,10 @@ namespace EplanEngineering.Runtime
                     CoreMap = defaults.CoreMap,
                     FallbackPortDistribution = (distText != null && TryParseEnum<SwitchPortDistribution>(distText, out dist))
                         ? (SwitchPortDistribution?)dist : null,
-                    FallbackPowerDirection = ParseEnum(GetString(d, "fallbackPowerDirection"), PinBase.Directions.Down)
+                    FallbackPowerDirection = ParseEnum(GetString(d, "fallbackPowerDirection"), PinBase.Directions.Down),
+                    AllowProceduralFallback = defaults.AllowProceduralFallback || GetBool(d, "allowProceduralFallback", false)
                 };
+                cfg.UseR05CardStyle = GetBool(d, "useR05CardStyle", cfg.UseR05CardStyle);
 
                 IList feeds = GetList(d, "powerFeeds");
                 if (feeds != null)
@@ -2579,6 +3596,11 @@ namespace EplanEngineering.Runtime
                     BoxTopY = GetDouble(d, "boxTopY", 168.0),
                     RepeatPowerPinsOnAllPages = GetBool(d, "repeatPowerPinsOnAllPages", false)
                 };
+                cfg.PlacePowerPinsOnRight = GetBool(d, "placePowerPinsOnRight", cfg.PlacePowerPinsOnRight);
+                string upperZoneCaption = GetString(d, "upperZoneCaption");
+                if (upperZoneCaption != null) cfg.UpperZoneCaption = upperZoneCaption;
+                string lowerZoneCaption = GetString(d, "lowerZoneCaption");
+                if (lowerZoneCaption != null) cfg.LowerZoneCaption = lowerZoneCaption;
 
                 IList pwr = GetList(d, "powerPins");
                 var pwrList = new List<PlcPowerPinSpec>();
@@ -2742,6 +3764,7 @@ namespace EplanEngineering.Runtime
                     TopRight = GetPoint(d, "topRight", defaults.TopRight),
                     GridMm = GetPositiveDouble(d, "gridMm", defaults.GridMm),
                     MaxColumnsPerPage = GetInt(d, "maxColumnsPerPage", 4),
+                    NoteLines = GetStringArray(d, "noteLines"),
                     CoreMap = defaults.CoreMap
                 };
 
@@ -3055,8 +4078,14 @@ namespace EplanEngineering.Runtime
                     MaxOutputZonesPerPage = GetInt(d, "maxOutputZonesPerPage", 2),
                     CoreMap = defaults.CoreMap,
                     PinEvidence = GetString(d, "pinEvidence"),
-                    SafetyCategoryNote = GetString(d, "safetyCategoryNote") ?? "PL d / Cat. 3"
+                    SafetyCategoryNote = GetString(d, "safetyCategoryNote") ?? "PL d / Cat. 3",
+                    ControllerMacroPath = ResolveAssetPath(GetString(d, "controllerMacroPath"), defaults),
+                    NoteLines = GetStringArray(d, "noteLines")
                 };
+                int safetyMacroVar;
+                if (TryGetInt(d, "controllerMacroVariant", out safetyMacroVar))
+                    cfg.ControllerMacroVariant = safetyMacroVar;
+                cfg.UseR05CompactLayout = GetBool(d, "useR05CompactLayout", cfg.UseR05CompactLayout);
 
                 IList estops = GetList(d, "emergencyStops");
                 if (estops != null)
@@ -3274,8 +4303,15 @@ namespace EplanEngineering.Runtime
                     GridMm = GetPositiveDouble(d, "gridMm", defaults.GridMm),
                     MaxSchematicColumnsPerPage = GetInt(d, "maxSchematicColumnsPerPage", 6),
                     GenerateSchematic = GetBool(d, "generateSchematic", true),
-                    GenerateDoorLayout = GetBool(d, "generateDoorLayout", true)
+                    GenerateDoorLayout = GetBool(d, "generateDoorLayout", true),
+                    AllowProceduralFallback = defaults.AllowProceduralFallback || GetBool(d, "allowProceduralFallback", false),
+                    HmiMacroPath = ResolveAssetPath(GetString(d, "hmiMacroPath"), defaults),
+                    HmiNoteLines = GetStringArray(d, "hmiNoteLines"),
+                    DoorNoteLines = GetStringArray(d, "doorNoteLines")
                 };
+                int hmiMacroVar;
+                if (TryGetInt(d, "hmiMacroVariant", out hmiMacroVar))
+                    cfg.HmiMacroVariant = hmiMacroVar;
 
                 IList devices = GetList(d, "devices");
                 var list = new List<OperatorDoorDeviceSpec>();
@@ -3337,7 +4373,8 @@ namespace EplanEngineering.Runtime
                 var opts = new CabinetPanelOptions
                 {
                     Frame = GetString(d, "frame") ?? defaults.Frame,
-                    MacroDirectory = ResolveRelativePath(GetString(d, "macroDirectory"), defaults.BaseDirectory) ?? defaults.MacroDirectory
+                    MacroDirectory = ResolveRelativePath(GetString(d, "macroDirectory"), defaults.BaseDirectory) ?? defaults.MacroDirectory,
+                    AllowProceduralFallback = defaults.AllowProceduralFallback || (d != null && GetBool(d, "allowProceduralFallback", false))
                 };
                 if (d == null) return opts;
 
@@ -3358,6 +4395,13 @@ namespace EplanEngineering.Runtime
                 opts.GroupTerminalStrips = GetBool(d, "groupTerminalStrips", opts.GroupTerminalStrips);
                 opts.IncludeIoReserve = GetBool(d, "includeIoReserve", opts.IncludeIoReserve);
                 opts.IoReserveWidthMm = GetDouble(d, "ioReserveWidthMm", opts.IoReserveWidthMm);
+                opts.DrawR05DuctDiagonals = GetBool(d, "drawR05DuctDiagonals", opts.DrawR05DuctDiagonals);
+                opts.DrawDinRails = GetBool(d, "drawDinRails", opts.DrawDinRails);
+                opts.AlternateDenseItemNumbers = GetBool(d, "alternateDenseItemNumbers", opts.AlternateDenseItemNumbers);
+                string sheetHeaderText = GetString(d, "sheetHeaderText");
+                if (!String.IsNullOrWhiteSpace(sheetHeaderText)) opts.SheetHeaderText = sheetHeaderText;
+                string ductSpecLabel = GetString(d, "ductSpecLabel");
+                if (!String.IsNullOrWhiteSpace(ductSpecLabel)) opts.DuctSpecLabel = ductSpecLabel;
                 string[] zones = GetStringArray(d, "zoneLabels");
                 if (zones != null && zones.Length > 0) opts.ZoneLabels = zones;
                 string prefix = GetString(d, "cabinetPrefix");

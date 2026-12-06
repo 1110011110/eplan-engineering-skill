@@ -961,6 +961,7 @@ namespace EplanEngineering.Runtime
 
             bool hasPower = false;
             bool hasControl = false;
+            var occupiedLabelBoxes = new List<double[]>();
 
             for (int r = 0; r < routes.Length; r++)
             {
@@ -1026,9 +1027,8 @@ namespace EplanEngineering.Runtime
 
                     double midX = (a.X + b.X) / 2.0;
                     double midY = (a.Y + b.Y) / 2.0;
-                    var anchor = sameY
-                        ? new RoutingPoint(midX, midY + (isPower ? 2.2 : -2.6))
-                        : new RoutingPoint(midX + (isPower ? 2.4 : -2.4), midY);
+                    RoutingPoint anchor = ResolveNonOverlappingRoutingLabelAnchor(
+                        segLabel, midX, midY, sameY, isPower, occupiedLabelBoxes);
 
                     plan.Segments.Add(new RoutingPlannedSegment
                     {
@@ -1107,6 +1107,116 @@ namespace EplanEngineering.Runtime
             }
 
             return plan;
+        }
+
+        private static double EstimateRoutingLabelWidth(string text, double heightMm)
+        {
+            if (String.IsNullOrEmpty(text)) return 0.0;
+            double width = 0.0;
+            for (int i = 0; i < text.Length; i++)
+                width += text[i] > 127 ? heightMm * 1.15 : heightMm * 0.68;
+            return Math.Max(width, heightMm * 2.0);
+        }
+
+        private static double[] BuildRoutingLabelBox(
+            string text, double anchorX, double anchorY, bool horizontal, bool isAboveOrRight)
+        {
+            const double textHeight = 1.55;
+            double w = EstimateRoutingLabelWidth(text, textHeight);
+            double h = textHeight * 1.5;
+            if (horizontal)
+            {
+                double left = anchorX - w / 2.0;
+                double bottom = isAboveOrRight ? anchorY : anchorY - h;
+                return new[] { left, bottom, left + w, bottom + h };
+            }
+            double vLeft = isAboveOrRight ? anchorX : anchorX - w;
+            double vBottom = anchorY - h / 2.0;
+            return new[] { vLeft, vBottom, vLeft + w, vBottom + h };
+        }
+
+        private static bool RoutingLabelBoxOverlapsAny(double[] candidate, IList<double[]> occupied)
+        {
+            const double pad = 0.6;
+            for (int i = 0; i < occupied.Count; i++)
+            {
+                var other = occupied[i];
+                if (candidate[0] < other[2] + pad && candidate[2] + pad > other[0] &&
+                    candidate[1] < other[3] + pad && candidate[3] + pad > other[1])
+                    return true;
+            }
+            return false;
+        }
+
+        private static RoutingPoint ResolveNonOverlappingRoutingLabelAnchor(
+            string labelText,
+            double midX,
+            double midY,
+            bool horizontal,
+            bool isPower,
+            IList<double[]> occupied)
+        {
+            if (String.IsNullOrWhiteSpace(labelText))
+            {
+                return horizontal
+                    ? new RoutingPoint(midX, midY + (isPower ? 4.5 : -5.5))
+                    : new RoutingPoint(midX + (isPower ? 3.0 : -3.0), midY);
+            }
+
+            if (horizontal)
+            {
+                double[] yOffsets = isPower
+                    ? new[] { 4.5, 9.0, -5.5, 13.5, -10.0, 18.0, -14.5 }
+                    : new[] { -5.5, -10.0, 4.5, -14.5, 9.0, -19.0, 13.5 };
+                double[] xShifts = new[] { 0.0, 18.0, -18.0, 36.0, -36.0 };
+
+                double bestX = midX;
+                double bestY = midY + yOffsets[0];
+                double[] bestBox = BuildRoutingLabelBox(labelText, bestX, bestY, true, yOffsets[0] >= 0.0);
+
+                for (int xi = 0; xi < xShifts.Length; xi++)
+                {
+                    for (int yi = 0; yi < yOffsets.Length; yi++)
+                    {
+                        double cx = midX + xShifts[xi];
+                        double cy = midY + yOffsets[yi];
+                        double[] box = BuildRoutingLabelBox(labelText, cx, cy, true, yOffsets[yi] >= 0.0);
+                        if (!RoutingLabelBoxOverlapsAny(box, occupied))
+                        {
+                            occupied.Add(box);
+                            return new RoutingPoint(cx, cy);
+                        }
+                    }
+                }
+                occupied.Add(bestBox);
+                return new RoutingPoint(bestX, bestY);
+            }
+            else
+            {
+                double[] xOffsets = isPower ? new[] { 3.0, -3.0 } : new[] { -3.0, 3.0 };
+                double[] yShifts = new[] { 0.0, 4.5, -4.5, 9.0, -9.0, 13.5, -13.5 };
+
+                double bestX = midX + xOffsets[0];
+                double bestY = midY;
+                double[] bestBox = BuildRoutingLabelBox(labelText, bestX, bestY, false, xOffsets[0] >= 0.0);
+
+                for (int xi = 0; xi < xOffsets.Length; xi++)
+                {
+                    for (int yi = 0; yi < yShifts.Length; yi++)
+                    {
+                        double cx = midX + xOffsets[xi];
+                        double cy = midY + yShifts[yi];
+                        double[] box = BuildRoutingLabelBox(labelText, cx, cy, false, xOffsets[xi] >= 0.0);
+                        if (!RoutingLabelBoxOverlapsAny(box, occupied))
+                        {
+                            occupied.Add(box);
+                            return new RoutingPoint(cx, cy);
+                        }
+                    }
+                }
+                occupied.Add(bestBox);
+                return new RoutingPoint(bestX, bestY);
+            }
         }
 
         private static bool IsFiniteDouble(double value)
@@ -2107,6 +2217,16 @@ namespace EplanEngineering.Runtime
                 config.PageType,
                 frame);
 
+            // 0. R05 neat outer border frame enclosing the overview area.
+            double frameLeft = 18.0;
+            double frameBottom = 42.0;
+            double frameRight = 402.0;
+            double frameTop = 274.0;
+            var outerBorder = new G.Rectangle();
+            outerBorder.Create(page);
+            outerBorder.SetArea(new PointD(frameLeft, frameBottom), new PointD(frameRight, frameTop));
+            outerBorder.Pen = new G.Pen(0, 0, 1.0, 0.25, outerBorder.Pen.LineEndType);
+
             // 1. Equipment outlines.
             var equipments = config.EquipmentOutlines ?? new RoutingEquipmentOutline[0];
             foreach (var eq in equipments)
@@ -2198,9 +2318,18 @@ namespace EplanEngineering.Runtime
                 if (!String.IsNullOrWhiteSpace(seg.LabelText))
                 {
                     var lbl = AddZoneLabel(page, seg.LabelText, new PointD(seg.LabelAnchor.X, seg.LabelAnchor.Y), 1.55);
-                    lbl.Justification = seg.Horizontal
-                        ? G.TextBase.JustificationType.MiddleCenter
-                        : G.TextBase.JustificationType.MiddleLeft;
+                    if (seg.Horizontal)
+                    {
+                        lbl.Justification = seg.LabelAnchor.Y >= seg.Start.Y
+                            ? G.TextBase.JustificationType.BottomCenter
+                            : G.TextBase.JustificationType.TopCenter;
+                    }
+                    else
+                    {
+                        lbl.Justification = seg.LabelAnchor.X >= seg.Start.X
+                            ? G.TextBase.JustificationType.MiddleLeft
+                            : G.TextBase.JustificationType.MiddleRight;
+                    }
                     lbl.TextColorId = seg.ColorId;
                 }
             }
@@ -2211,7 +2340,7 @@ namespace EplanEngineering.Runtime
                 var center = new PointD(node.X, node.Y);
                 var outer = new G.Arc();
                 outer.Create(page);
-                outer.SetCircle(center, 1.6);
+                outer.SetCircle(center, 1.8);
                 outer.Pen = new G.Pen(14, 0, 1.0, 0.28, outer.Pen.LineEndType);
 
                 var inner = new G.Arc();
@@ -2224,15 +2353,36 @@ namespace EplanEngineering.Runtime
             if (plan.LegendRows.Count > 0)
                 DrawRoutingLegendBox(page, config, plan.LegendRows);
 
-            // 6. Optional page footnotes.
+            // 6. Optional bordered summary & footnote box.
             if (config.Notes != null && config.Notes.Length > 0)
             {
-                double noteY = 48.0 + (config.Notes.Length - 1) * 4.2;
-                for (int i = 0; i < config.Notes.Length; i++)
+                var cleanNotes = config.Notes.Where(n => !String.IsNullOrWhiteSpace(n)).Select(n => n.Trim()).ToArray();
+                if (cleanNotes.Length > 0)
                 {
-                    if (String.IsNullOrWhiteSpace(config.Notes[i])) continue;
-                    var note = AddZoneLabel(page, config.Notes[i], new PointD(34.0, noteY - i * 4.2), 1.6);
-                    note.TextColorId = 5;
+                    double boxLeft = 24.0;
+                    double boxRight = Math.Min(config.LegendOriginX - 6.0, 224.0);
+                    if (boxRight - boxLeft < 60.0) boxRight = boxLeft + 110.0;
+                    double boxBottom = 45.0;
+                    double headerBand = 5.6;
+                    double boxTop = boxBottom + headerBand + cleanNotes.Length * 4.2 + 2.6;
+                    var noteBorder = new G.Rectangle();
+                    noteBorder.Create(page);
+                    noteBorder.SetArea(new PointD(boxLeft, boxBottom), new PointD(boxRight, boxTop));
+                    noteBorder.Pen = new G.Pen(0, 0, 1.0, 0.18, noteBorder.Pen.LineEndType);
+                    var noteDiv = new G.Line();
+                    noteDiv.Create(page, new PointD(boxLeft, boxTop - headerBand), new PointD(boxRight, boxTop - headerBand));
+                    noteDiv.Pen = new G.Pen(7, 0, 1.0, 0.13, noteDiv.Pen.LineEndType);
+                    var noteTitle = AddZoneLabel(page, "走线与敷设说明", new PointD(boxLeft + 2.5, boxTop - 1.6), 1.55);
+                    noteTitle.Justification = G.TextBase.JustificationType.TopLeft;
+                    noteTitle.TextColorId = 0;
+
+                    double noteY = boxTop - headerBand - 1.8;
+                    for (int i = 0; i < cleanNotes.Length; i++)
+                    {
+                        var note = AddZoneLabel(page, cleanNotes[i], new PointD(boxLeft + 2.5, noteY - i * 4.2), 1.4);
+                        note.Justification = G.TextBase.JustificationType.TopLeft;
+                        note.TextColorId = 5;
+                    }
                 }
             }
 

@@ -122,8 +122,22 @@ namespace Eplan.EplApi.DataModel
         public bool IsPlaced = true;
         public ObjectIdentifier ObjectIdentifier = new ObjectIdentifier(Guid.NewGuid().ToString("N"));
         public PointD Location = new PointD(0, 0);
-        public virtual PointD[] GetBoundingBox() { return new[] { new PointD(0, 0), new PointD(10, 10) }; }
+        public PointD[] Bounds;
+        public virtual PointD[] GetBoundingBox()
+        {
+            if (Bounds != null) return Bounds;
+            return new[] { new PointD(0, 0), new PointD(10, 10) };
+        }
         public void LockObject() { }
+        public void Move(PointD delta)
+        {
+            Location = new PointD(Location.X + delta.X, Location.Y + delta.Y);
+            if (Bounds != null)
+            {
+                for (int i = 0; i < Bounds.Length; i++)
+                    Bounds[i] = new PointD(Bounds[i].X + delta.X, Bounds[i].Y + delta.Y);
+            }
+        }
         public void Remove() { IsValid = false; }
     }
 
@@ -131,6 +145,8 @@ namespace Eplan.EplApi.DataModel
     {
         public Placement[] SubPlacements = new Placement[0];
     }
+
+    public class ReportBlockReference : Group { }
 
     public class Block : Placement
     {
@@ -177,9 +193,15 @@ namespace Eplan.EplApi.DataModel
         public ArticleReference[] ArticleReferences = new ArticleReference[0];
         public FunctionProperties Properties = new FunctionProperties();
         public MasterData.FunctionDefinition FunctionDefinition;
-        public Graphics.PropertyPlacement[] PropertyPlacements = new Graphics.PropertyPlacement[0];
+        public readonly List<Graphics.PropertyPlacement> PropertyPlacementsList = new List<Graphics.PropertyPlacement>();
+        public Graphics.PropertyPlacement[] PropertyPlacements { get { return PropertyPlacementsList.Where(p => p.IsValid).ToArray(); } }
         public void SwitchLocalPropertyPlacements(bool local) { }
-        public void AddArticleReference(string partNr, string variant, int count) { }
+        public void AddArticleReference(string partNr, string variant, int count)
+        {
+            var list = ArticleReferences.ToList();
+            list.Add(new ArticleReference { PartNr = partNr, VariantNr = variant });
+            ArticleReferences = list.ToArray();
+        }
     }
 
     public sealed class Page
@@ -191,8 +213,13 @@ namespace Eplan.EplApi.DataModel
         public PagePropertyList Properties = new PagePropertyList();
         public PlotFrame PlotFrame = new PlotFrame();
         public double GridSize = 4.0;
-        public Function[] Functions = new Function[0];
-        public Placement[] AllFirstLevelPlacements = new Placement[0];
+        public readonly List<Function> FunctionsList = new List<Function>();
+        public readonly List<Placement> PlacementsList = new List<Placement>();
+        public readonly List<Graphics.Line> Lines = new List<Graphics.Line>();
+        public readonly List<Graphics.Rectangle> Rectangles = new List<Graphics.Rectangle>();
+        public readonly List<Graphics.Text> ZoneLabels = new List<Graphics.Text>();
+        public Function[] Functions { get { return FunctionsList.Where(f => f.IsValid).ToArray(); } }
+        public Placement[] AllFirstLevelPlacements { get { return PlacementsList.Where(p => p.IsValid).ToArray(); } }
         public void Create(Project project, DocumentTypeManager.DocumentType type, PagePropertyList props) { Project = project; PageType = type; }
         public void Remove() { IsValid = false; }
     }
@@ -201,7 +228,9 @@ namespace Eplan.EplApi.DataModel
     {
         public bool IsValid = true;
         public string ProjectDirectoryPath = "";
-        public Page[] Pages = new Page[0];
+        public readonly List<Page> PagesList = new List<Page>();
+        public Page[] Pages { get { return PagesList.Where(p => p.IsValid).ToArray(); } set { PagesList.Clear(); if (value != null) PagesList.AddRange(value); } }
+        public readonly Dictionary<string, MasterData.Article> ArticlesMap = new Dictionary<string, MasterData.Article>(StringComparer.OrdinalIgnoreCase);
     }
 
     namespace EObjects
@@ -257,8 +286,37 @@ namespace Eplan.EplApi.DataModel
             public Enums.RepresentationType RepresentationType = Enums.RepresentationType.ArticlePlacement;
             public Placement[] Objects = new Placement[0];
             public PointD Size = new PointD(0, 0);
-            public void Open(string path, Project project, Enums.RepresentationType type, int variant, bool flag) { }
-            public void Create(string path, Enums.RepresentationType type, int variant, Placement[] items, MultiLangString desc, PointD origin) { }
+            public void Open(string path, Project project, Enums.RepresentationType type, int variant, bool flag)
+            {
+                RepresentationType = type;
+                double w = 36.0, h = 85.0;
+                if (System.IO.File.Exists(path))
+                {
+                    string text = System.IO.File.ReadAllText(path);
+                    var mw = System.Text.RegularExpressions.Regex.Match(text, "MacroW=\"([0-9.]+)\"");
+                    var mh = System.Text.RegularExpressions.Regex.Match(text, "MacroH=\"([0-9.]+)\"");
+                    if (mw.Success) double.TryParse(mw.Groups[1].Value, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out w);
+                    if (mh.Success) double.TryParse(mh.Groups[1].Value, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out h);
+                }
+                Size = new PointD(w, h);
+                var outer = new Graphics.Rectangle { Bounds = new[] { new PointD(0, 0), new PointD(w, h) } };
+                var inner1 = new Graphics.Rectangle { Bounds = new[] { new PointD(w * 0.2, h * 0.2), new PointD(w * 0.8, h * 0.8) } };
+                var inner2 = new Graphics.Rectangle { Bounds = new[] { new PointD(w * 0.3, h * 0.3), new PointD(w * 0.7, h * 0.7) } };
+                Objects = new Placement[] { outer, inner1, inner2 };
+            }
+            public void Create(string path, Enums.RepresentationType type, int variant, Placement[] items, MultiLangString desc, PointD origin)
+            {
+                double maxX = 36.0, maxY = 85.0;
+                if (items != null && items.Length > 0)
+                {
+                    maxX = items.SelectMany(i => i.GetBoundingBox()).Max(p => p.X);
+                    maxY = items.SelectMany(i => i.GetBoundingBox()).Max(p => p.Y);
+                }
+                string xml = String.Format(System.Globalization.CultureInfo.InvariantCulture,
+                    "<?xml version=\"1.0\" encoding=\"utf-8\"?><EplanPxfRoot Source=\"test\" SourceProject=\"test\"><MacroVariant MacroW=\"{0:R}\" MacroH=\"{1:R}\"><O4><O30 A414=\"1\" /></O4></MacroVariant></EplanPxfRoot>",
+                    maxX, maxY);
+                System.IO.File.WriteAllText(path, xml);
+            }
             public void Dispose() { }
         }
     }
@@ -269,9 +327,18 @@ namespace Eplan.EplApi.DataModel
 
         public sealed class Pen
         {
+            public short ColorId;
+            public short StyleId;
+            public double Width;
             public int LineEndType = 0;
             public Pen() { }
-            public Pen(short color, short style, double scale, double width, int endType) { LineEndType = endType; }
+            public Pen(short color, short style, double scale, double width, int endType)
+            {
+                ColorId = color;
+                StyleId = style;
+                Width = width;
+                LineEndType = endType;
+            }
         }
 
         public class GraphicalPlacement : Placement
@@ -281,11 +348,12 @@ namespace Eplan.EplApi.DataModel
 
         public class TextBase : GraphicalPlacement
         {
-            public enum JustificationType { TopLeft, MiddleRight, BottomCenter }
+            public enum JustificationType { TopLeft, TopCenter, TopRight, BottomLeft, BottomCenter, BottomRight, MiddleLeft, MiddleCenter, MiddleRight }
             public MultiLangString Contents = new MultiLangString();
             public double Height;
             public double Rotation;
             public bool IsVisible = true;
+            public short TextColorId;
             public JustificationType Justification;
         }
 
@@ -294,19 +362,39 @@ namespace Eplan.EplApi.DataModel
         public sealed class PropertyPlacement : TextBase
         {
             public bool IsDocked;
-            public void Create(Function owner, int propId) { }
+            public int PropertyId;
+            public void Create(Function owner, int propId)
+            {
+                PropertyId = propId;
+                owner.PropertyPlacementsList.Add(this);
+            }
         }
 
         public sealed class Rectangle : GraphicalPlacement
         {
-            public void Create(Page page) { }
-            public void SetArea(PointD a, PointD b) { }
+            public PointD BottomLeft;
+            public PointD TopRight;
+            public void Create(Page page) { page.Rectangles.Add(this); page.PlacementsList.Add(this); }
+            public void SetArea(PointD a, PointD b)
+            {
+                BottomLeft = a;
+                TopRight = b;
+                Bounds = new[] { a, b };
+            }
         }
 
         public sealed class Line : GraphicalPlacement
         {
             public PointD StartPoint;
             public PointD EndPoint;
+            public void Create(Page page, PointD start, PointD end)
+            {
+                StartPoint = start;
+                EndPoint = end;
+                Bounds = new[] { start, end };
+                page.Lines.Add(this);
+                page.PlacementsList.Add(this);
+            }
         }
 
         public sealed class PolyLine : GraphicalPlacement
@@ -336,18 +424,51 @@ namespace EplanEngineering.Runtime
         public static Page CreatePage(Project project, string plant, string location, string counter, string title,
             DocumentTypeManager.DocumentType type = DocumentTypeManager.DocumentType.Circuit, string frame = null, double scale = 1)
         {
-            return new Page { Project = project, Name = "=" + plant + "+" + location + "/" + counter, PageType = type };
+            var page = new Page { Project = project, Name = "=" + plant + "+" + location + "/" + counter, PageType = type };
+            page.Properties.DESIGNATION_PLANT = plant;
+            page.Properties.DESIGNATION_LOCATION = location;
+            page.Properties.PAGE_COUNTER = counter;
+            page.Properties.PAGE_SCALE = scale;
+            project.PagesList.Add(page);
+            return page;
         }
         public static Function AddPanelPlate(Page page, string fullTag, PointD bottomLeft, PointD topRight, string text = null)
         {
-            return new Function { Name = fullTag };
+            var fn = new Function { Name = fullTag, Location = bottomLeft, Bounds = new[] { bottomLeft, topRight } };
+            // Seed default tiny unscaled 20010 placement on PAN to verify corner speck cleanup.
+            fn.PropertyPlacementsList.Add(new G.PropertyPlacement
+            {
+                PropertyId = 20010,
+                Location = new PointD(0.0, 0.0),
+                IsDocked = true,
+                IsVisible = true,
+                Height = 2.0
+            });
+            page.FunctionsList.Add(fn);
+            page.PlacementsList.Add(fn);
+            return fn;
         }
-        public static G.Line AddDinRail(Page page, PointD start, double length) { return new G.Line(); }
+        public static G.Line AddDinRail(Page page, PointD start, double length)
+        {
+            var line = new G.Line();
+            line.Create(page, start, new PointD(start.X + length, start.Y));
+            return line;
+        }
         public static G.Rectangle AddWireDuct(Page page, PointD bottomLeft, PointD topRight, string label = "40×60", double labelHeight = 1.6)
         {
-            return new G.Rectangle();
+            var rect = new G.Rectangle();
+            rect.Create(page);
+            rect.SetArea(bottomLeft, topRight);
+            rect.Pen = new G.Pen(7, 0, 1, 0.18, 0);
+            return rect;
         }
-        public static G.Text AddZoneLabel(Page page, string text, PointD anchor, double height = 1.6) { return new G.Text(); }
+        public static G.Text AddZoneLabel(Page page, string text, PointD anchor, double height = 1.6)
+        {
+            var lbl = new G.Text { Contents = Localized(text), Location = anchor, Height = height };
+            page.ZoneLabels.Add(lbl);
+            page.PlacementsList.Add(lbl);
+            return lbl;
+        }
         internal static MultiLangString Localized(string value)
         {
             var ml = new MultiLangString();
@@ -359,12 +480,22 @@ namespace EplanEngineering.Runtime
     public static class EplanProjectCli
     {
         internal static void EnsurePanelLegendForm(Project project, string form) { }
-        internal static Article[] SafeProjectArticles(Project project) { return new Article[0]; }
+        internal static Article[] SafeProjectArticles(Project project) { return project.ArticlesMap.Values.ToArray(); }
         public static Article GetOrCreateProjectArticle(Project project, string partNr, string variant = "1")
         {
-            return new Article { PartNr = partNr, VariantNr = variant };
+            string key = partNr + "|" + variant;
+            Article art;
+            if (!project.ArticlesMap.TryGetValue(key, out art))
+            {
+                art = new Article { PartNr = partNr, VariantNr = variant };
+                project.ArticlesMap[key] = art;
+            }
+            return art;
         }
-        internal static bool HealthyPanelMacro(string path, IEnumerable<int> variants, Func<string, string> expand, string imgRoot) { return false; }
+        internal static bool HealthyPanelMacro(string path, IEnumerable<int> variants, Func<string, string> expand, string imgRoot)
+        {
+            return !String.IsNullOrWhiteSpace(path) && System.IO.File.Exists(path);
+        }
         internal static double[] VerifiedDrawingBounds(Page page) { return null; }
     }
 
@@ -381,13 +512,34 @@ namespace EplanEngineering.Runtime
         }
         public static IList<Placement> RenderDxfGeometry(Page page, IEnumerable<DxfEntity> entities, PointD offset, double scale)
         {
-            return new List<Placement>();
+            var list = new List<Placement>();
+            foreach (var e in entities)
+            {
+                var pts = e.Points.Select(p => new PointD(offset.X + p.X * scale, offset.Y + p.Y * scale)).ToArray();
+                list.Add(new Placement { Location = pts[0], Bounds = new[] { new PointD(pts.Min(p => p.X), pts.Min(p => p.Y)), new PointD(pts.Max(p => p.X), pts.Max(p => p.Y)) } });
+            }
+            return list;
         }
         public static Function PlaceAlignedArticle(Function panel, Page page, string partNr, string variant,
             int macroVariant, PointD initial, PointD target, bool alignToLeft, double tol,
             MacroOriginOffsetCache cache, string sha)
         {
-            return new Function();
+            var art = EplanProjectCli.GetOrCreateProjectArticle(page.Project, partNr, variant);
+            double w = (double)art.Properties.ARTICLE_WIDTH;
+            double h = (double)art.Properties.ARTICLE_HEIGHT;
+            if (w <= 0) w = 36.0;
+            if (h <= 0) h = 85.0;
+            double left = alignToLeft ? target.X : target.X - w / 2.0;
+            double bottom = target.Y - h / 2.0;
+            var fn = new Function
+            {
+                Location = target,
+                Bounds = new[] { new PointD(left, bottom), new PointD(left + w, bottom + h) }
+            };
+            fn.AddArticleReference(partNr, variant, 1);
+            page.FunctionsList.Add(fn);
+            page.PlacementsList.Add(fn);
+            return fn;
         }
         public static int CleanMacroMetadata(IEnumerable<Placement> placements, Predicate<G.TextBase> isMetadata,
             Predicate<G.Image> isUnusableImage = null) { return 0; }
@@ -396,7 +548,22 @@ namespace EplanEngineering.Runtime
             return new List<G.Line>();
         }
         public static void NumberPanelRows(Function panel, IEnumerable<Function> articles, double tol) { }
-        public static void EmbedPanelLegend(Project project, Page page, Function panel, string formName, PointD position) { }
+        public static void EmbedPanelLegend(Project project, Page page, Function panel, string formName, PointD position)
+        {
+            double s = page.Properties.PAGE_SCALE;
+            if (s <= 0.0) s = 1.0;
+            // Simulate STANDARD_PANEL_4COL geometry (x = +12..+166 mm, y = -40..+10 mm paper).
+            var legendStub = new ReportBlockReference
+            {
+                Location = position,
+                Bounds = new[]
+                {
+                    new PointD(position.X + 12.0 * s, position.Y - 40.0 * s),
+                    new PointD(position.X + 166.0 * s, position.Y + 10.0 * s)
+                }
+            };
+            page.PlacementsList.Add(legendStub);
+        }
     }
 
     public static class EplanStandardGenerators
@@ -807,6 +974,12 @@ public static class PanelBuilderOfflineRunner
         Check(opts.IncludeIoReserve, "IncludeIoReserve default true");
         Near(opts.IoReserveWidthMm, 88.0, "IoReserveWidthMm");
         Check(opts.ZoneLabels != null && opts.ZoneLabels.Length == 5, "Default 5 ZoneLabels");
+        Check(!opts.AllowProceduralFallback, "AllowProceduralFallback must default to false");
+        Check(opts.DrawR05DuctDiagonals, "DrawR05DuctDiagonals must default to true");
+        Check(opts.DrawDinRails, "DrawDinRails must default to true");
+        Check(opts.AlternateDenseItemNumbers, "AlternateDenseItemNumbers must default to true");
+        Check(opts.SheetHeaderText == null, "SheetHeaderText defaults to null");
+        Check(opts.DuctSpecLabel == "线槽 40×60", "DuctSpecLabel default mismatch");
 
         Check(Dsl.ClassifyPanelDeviceRow("=P01+c01-20QF1", false) == 0, "QF -> 0");
         Check(Dsl.ClassifyPanelDeviceRow("=P01+c01-10QS1", false) == 0, "QS -> 0");
@@ -838,6 +1011,181 @@ public static class PanelBuilderOfflineRunner
             "maxLegendRowsPerPage <= 0 throws");
     }
 
+    static void Case08_HardNoSilentFallbackGateAndR05Visuals()
+    {
+        // Pure alternating item-number helper tests.
+        var denseFlags = Dsl.ComputeAlternatingPanelCaptionFlags(
+            new[] { 50.0, 100.0, 125.0, 150.0, 175.0, 230.0 },
+            new[] { 45.0, 15.8, 15.8, 15.8, 15.8, 15.8 },
+            new[] { false, false, false, false, false, false },
+            true);
+        Check(denseFlags.SequenceEqual(new[] { false, false, true, false, true, false }),
+            "Dense narrow non-terminal relays (< 32 mm pitch) must alternate above/below");
+
+        var termFlags = Dsl.ComputeAlternatingPanelCaptionFlags(
+            new[] { 100.0, 105.2, 110.4 },
+            new[] { 5.2, 5.2, 5.2 },
+            new[] { true, true, true },
+            true);
+        Check(termFlags.All(f => !f), "Terminals must never alternate below");
+
+        var disabledFlags = Dsl.ComputeAlternatingPanelCaptionFlags(
+            new[] { 100.0, 125.0, 150.0 },
+            new[] { 15.8, 15.8, 15.8 },
+            new[] { false, false, false },
+            false);
+        Check(disabledFlags.All(f => !f), "AlternateDenseItemNumbers=false keeps all captions above");
+
+        string tempDir = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "panel-r05-" + Guid.NewGuid().ToString("N"));
+        System.IO.Directory.CreateDirectory(tempDir);
+        try
+        {
+            var project = new Project { ProjectDirectoryPath = tempDir };
+            var schPage = Dsl.CreatePage(project, "LINE01", "c01", "10", "Power & Relays", DocumentTypeManager.DocumentType.Circuit);
+
+            Action<string, string, double, double, bool> addDev = (tag, partNr, w, h, isTerm) =>
+            {
+                Function fn = isTerm ? (Function)new Eplan.EplApi.DataModel.EObjects.Terminal { IsMainTerminal = true } : new Function();
+                fn.Name = tag;
+                fn.IsMainFunction = true;
+                fn.AddArticleReference(partNr, "1", 1);
+                schPage.FunctionsList.Add(fn);
+                var art = EplanEngineering.Runtime.EplanProjectCli.GetOrCreateProjectArticle(project, partNr, "1");
+                art.Properties.ARTICLE_WIDTH = w;
+                art.Properties.ARTICLE_HEIGHT = h;
+            };
+
+            addDev("=LINE01+c01-10QF1", "MCB-2P-16A", 36.0, 85.0, false);
+            addDev("=LINE01+c01-200KA1", "RELAY-15MM", 15.8, 78.0, false);
+            addDev("=LINE01+c01-200KA2", "RELAY-15MM", 15.8, 78.0, false);
+            addDev("=LINE01+c01-200KA3", "RELAY-15MM", 15.8, 78.0, false);
+            addDev("=LINE01+c01-10XT1:1", "TERM-5MM", 5.2, 48.5, true);
+            addDev("=LINE01+c01-10XT1:2", "TERM-5MM", 5.2, 48.5, true);
+
+            // 1. Default AllowProceduralFallback=false MUST refuse missing vendor macros and list ALL missing devices.
+            string refusalMsg = null;
+            try
+            {
+                Dsl.BuildCabinetPanels(project, new Dsl.CabinetPanelOptions { DeviceGapMm = 10.0 });
+            }
+            catch (InvalidOperationException ex)
+            {
+                refusalMsg = ex.Message;
+            }
+            Check(refusalMsg != null, "Default BuildCabinetPanels must refuse missing vendor macros");
+            Check(refusalMsg.Contains("MISSING_VENDOR_MACRO_USER_DECISION_REQUIRED"), "Refusal message code missing");
+            Check(refusalMsg.Contains("=LINE01+c01-10QF1 (MCB-2P-16A)"), "Missing breaker must be listed");
+            Check(refusalMsg.Contains("=LINE01+c01-200KA1 (RELAY-15MM)"), "Missing relay KA1 must be listed");
+            Check(refusalMsg.Contains("=LINE01+c01-200KA3 (RELAY-15MM)"), "Missing relay KA3 must be listed");
+            Check(refusalMsg.Contains("=LINE01+c01-10XT1:1 (TERM-5MM)"), "Missing terminal must be listed");
+            Check(project.Pages.Length == 1, "Refused panel build must not leave orphan /800 pages");
+            Check(!System.IO.Directory.Exists(System.IO.Path.Combine(tempDir, "DOC", "PanelMacros")),
+                "Refused panel build must not generate Tier 3 procedural macros");
+
+            // 2. Explicit AllowProceduralFallback=true succeeds and renders R05 visuals.
+            var res = Dsl.BuildCabinetPanels(project, new Dsl.CabinetPanelOptions
+            {
+                AllowProceduralFallback = true,
+                DeviceGapMm = 10.0
+            });
+            Check(res.TotalPages == 1, "Expected 1 panel page with AllowProceduralFallback=true");
+            var pageSummary = res.Pages[0];
+            var panelPage = pageSummary.Page;
+            Check(pageSummary.DuctDeviceIntersections == 0, "Zero duct-device intersections guaranteed");
+            Check(pageSummary.WireDuctCount >= 2, "Expected horizontal wire ducts");
+
+            // Sheet header caption & mounting-plate dimension caption.
+            var headerLbl = panelPage.ZoneLabels.Single(z => z.Contents.ToString().Contains("+c01 控制柜安装板 2D 布局（1:"));
+            int pScale = pageSummary.Scale;
+            // Fallback frame metrics for 420x297: OriginX=16, OriginY=38, Width=388, Height=247 (frameTop=285).
+            Near(headerLbl.Location.X / pScale, 16.0 + 13.0, "/800 header left margin must be OriginXPaper + 13.0 mm (>= 8.0 mm PDF)");
+            Near(headerLbl.Location.Y / pScale, 285.0 - 12.5, "/800 header top margin must be frameTop - 12.5 mm (>= 8.0 mm PDF)");
+            Check(pageSummary.Plate.PropertyPlacements.All(pp => !pp.IsVisible),
+                "/800 PAN mounting plate must hide default tiny unscaled 20010 tag speck");
+            var shellRect = panelPage.Rectangles[0];
+            double shellBottomPaper = shellRect.BottomLeft.Y / pScale;
+            Check(shellBottomPaper >= 54.0 - 1e-4 && shellBottomPaper <= 60.0 + 1e-4,
+                "/800 cabinet shell bottom must sit >= 12 mm above 42 mm title block and keep |centerY| <= 6 mm, got " + shellBottomPaper);
+            // Embedded legend right edge must be clamped <= OriginX + Width - 13.0 mm (>= 9.19 mm PDF right margin).
+            var embeddedLegendPlacement = panelPage.AllFirstLevelPlacements.OfType<ReportBlockReference>().Last();
+            double legendRightPaper = embeddedLegendPlacement.GetBoundingBox().Max(pt => pt.X) / pScale;
+            Check(legendRightPaper <= 16.0 + 388.0 - 13.0 + 1e-4,
+                "/800 embedded legend right edge must stay >= 13 mm inside right frame, got " + legendRightPaper);
+            Check(panelPage.ZoneLabels.Any(z => z.Contents.ToString().Contains("安装板 600×620mm（柜体 700×700mm · 比例 1:")),
+                "R05 top mounting-plate dimension caption missing");
+
+            // Visible 35 mm DIN rail parallel lines at yCenter - 17.5 and yCenter + 17.5.
+            foreach (double railY in pageSummary.MeasuredRailCenterYs)
+            {
+                Check(panelPage.Lines.Any(l => Math.Abs(l.StartPoint.Y - (railY - 17.5)) < 0.05 && Math.Abs(l.EndPoint.Y - (railY - 17.5)) < 0.05),
+                    "Missing lower DIN rail line at yCenter - 17.5");
+                Check(panelPage.Lines.Any(l => Math.Abs(l.StartPoint.Y - (railY + 17.5)) < 0.05 && Math.Abs(l.EndPoint.Y - (railY + 17.5)) < 0.05),
+                    "Missing upper DIN rail line at yCenter + 17.5");
+            }
+
+            // Diagonal cross-lines inside horizontal wire ducts & centered DuctSpecLabel ("线槽 40×60").
+            var diagonals = panelPage.Lines.Where(l =>
+                l.Pen.ColorId == 7 && Math.Abs(l.EndPoint.X - l.StartPoint.X) > 100.0 && Math.Abs(l.EndPoint.Y - l.StartPoint.Y) > 5.0).ToArray();
+            Check(diagonals.Length == pageSummary.WireDuctCount,
+                "Expected one bottom-left to top-right diagonal per horizontal wire duct, got " + diagonals.Length);
+            var ductLabels = panelPage.ZoneLabels.Where(z => z.Contents.ToString() == "线槽 40×60" &&
+                z.Justification == Eplan.EplApi.DataModel.Graphics.TextBase.JustificationType.MiddleCenter).ToArray();
+            Check(ductLabels.Length >= 2, "Expected centered DuctSpecLabel in top and bottom wire ducts, got " + ductLabels.Length);
+
+            // Dense narrow relays KA1/KA2/KA3 (15.8 mm wide, 25.8 mm pitch < 32 mm) alternate BottomCenter / TopCenter / BottomCenter.
+            var ka1 = pageSummary.LegendRepresentatives.Single(f => f.Name == "=LINE01+c01-200KA1");
+            var ka2 = pageSummary.LegendRepresentatives.Single(f => f.Name == "=LINE01+c01-200KA2");
+            var ka3 = pageSummary.LegendRepresentatives.Single(f => f.Name == "=LINE01+c01-200KA3");
+            Check(ka1.PropertyPlacements.Single().Justification == Eplan.EplApi.DataModel.Graphics.TextBase.JustificationType.BottomCenter,
+                "Even dense relay KA1 must place 20450 caption above (BottomCenter)");
+            var ka2Cap = ka2.PropertyPlacements.Single();
+            Check(ka2Cap.Justification == Eplan.EplApi.DataModel.Graphics.TextBase.JustificationType.TopCenter,
+                "Odd dense relay KA2 must place 20450 caption below (TopCenter)");
+            double ka2BotY = ka2.GetBoundingBox().Min(pt => pt.Y);
+            double ka2CapTopY = ka2.Location.Y + ka2Cap.Location.Y;
+            Near(ka2BotY - ka2CapTopY, 0.7 * pScale, "Downward alternating caption must sit at tight 0.7*scale offset below device");
+            double ka2CapBottomY = ka2CapTopY - 1.45 * 1.4 * pScale;
+            // Verify the wire duct immediately below the relay row stays strictly below ka2's downward item caption!
+            var lowerDucts = panelPage.Rectangles.Skip(1).Where(r => r.TopRight.Y < ka2BotY).ToArray();
+            Check(lowerDucts.Length >= 1, "Expected wire duct below dense relay row");
+            double closestDuctTopY = lowerDucts.Max(r => r.TopRight.Y);
+            Check(ka2CapBottomY > closestDuctTopY + 1.0,
+                "Alternating downward item number on KA2 must clear lower wire duct cleanly (capBot=" + ka2CapBottomY + ", ductTop=" + closestDuctTopY + ")");
+            Check(ka3.PropertyPlacements.Single().Justification == Eplan.EplApi.DataModel.Graphics.TextBase.JustificationType.BottomCenter,
+                "Even dense relay KA3 must place 20450 caption above (BottomCenter)");
+
+            // 3. Verified Tier-2 vendor macros work cleanly with default AllowProceduralFallback=false.
+            string vendorDir = System.IO.Path.Combine(tempDir, "VendorMacros");
+            System.IO.Directory.CreateDirectory(vendorDir);
+            System.IO.File.WriteAllText(System.IO.Path.Combine(vendorDir, "MCB-2P-16A.ema"),
+                "<EplanPxfRoot><MacroVariant MacroW=\"36\" MacroH=\"85\" /></EplanPxfRoot>");
+            var project2 = new Project { ProjectDirectoryPath = tempDir };
+            var sch2 = Dsl.CreatePage(project2, "LINE01", "c02", "10", "Vendor Only", DocumentTypeManager.DocumentType.Circuit);
+            var qf = new Function { Name = "=LINE01+c02-10QF1", IsMainFunction = true };
+            qf.AddArticleReference("MCB-2P-16A", "1", 1);
+            sch2.FunctionsList.Add(qf);
+            var res2 = Dsl.BuildCabinetPanels(project2, new Dsl.CabinetPanelOptions
+            {
+                MacroDirectory = vendorDir,
+                DrawDinRails = false,
+                DrawR05DuctDiagonals = false,
+                SheetHeaderText = "CUSTOM HEADER"
+            });
+            Check(res2.TotalPages == 1 && res2.Pages[0].FallbackVectorParts.Count == 0,
+                "Tier-2 vendor macro must succeed with default AllowProceduralFallback=false");
+            Check(res2.Pages[0].Page.ZoneLabels.Any(z => z.Contents.ToString() == "CUSTOM HEADER"),
+                "Custom SheetHeaderText must be honored");
+            Check(!res2.Pages[0].Page.Lines.Any(l => Math.Abs(l.EndPoint.Y - l.StartPoint.Y) < 0.01 &&
+                Math.Abs(l.StartPoint.Y - (res2.Pages[0].MeasuredRailCenterYs[0] - 17.5)) < 0.05),
+                "DrawDinRails=false must suppress DIN rail lines");
+        }
+        finally
+        {
+            try { if (System.IO.Directory.Exists(tempDir)) System.IO.Directory.Delete(tempDir, true); }
+            catch (System.IO.IOException) { }
+        }
+    }
+
     public static int Main(string[] args)
     {
         try
@@ -850,6 +1198,7 @@ public static class PanelBuilderOfflineRunner
             if (test == "all" || test == "case05") Case05_TerminalStripGroupingAndNumbering();
             if (test == "all" || test == "case06") Case06_RejectCommonCabinetAndPages();
             if (test == "all" || test == "case07") Case07_DefaultsClassifierIoReserveAndValidation();
+            if (test == "all" || test == "case08") Case08_HardNoSilentFallbackGateAndR05Visuals();
             return 0;
         }
         catch (Exception ex)
@@ -891,7 +1240,13 @@ public static class PanelBuilderApiContract
             RowClassifier = null,
             ZoneLabels = new[] { "A", "B", "C", "D", "E" },
             Descriptions = new Dictionary<string, string>(),
-            CabinetPrefix = null
+            CabinetPrefix = null,
+            AllowProceduralFallback = false,
+            DrawR05DuctDiagonals = true,
+            DrawDinRails = true,
+            AlternateDenseItemNumbers = true,
+            SheetHeaderText = null,
+            DuctSpecLabel = "线槽 40×60"
         };
     }
 
@@ -980,6 +1335,9 @@ class PanelBuilderFlowTests(unittest.TestCase):
 
     def test_07_defaults_classifier_io_reserve_and_validation(self):
         self.run_case("case07")
+
+    def test_08_hard_no_silent_fallback_gate_and_r05_visuals(self):
+        self.run_case("case08")
 
 
 @unittest.skipUnless(CSC.is_file(), "Requires Windows .NET Framework C# 5 compiler")

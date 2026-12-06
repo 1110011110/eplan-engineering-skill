@@ -120,20 +120,26 @@ def _load_resolved_parts(path: Path | None) -> tuple[list[dict], dict[str, dict]
                         return val
             return 0.0
 
+        needs_user_decision = (
+            row.get("requiresUserDecision") is True
+            or str(row.get("source") or "").strip().casefold() == "needs_user_decision"
+        )
         article = {
             "partNumber": part_nr,
             "variant": variant,
             "orderNumber": str(row.get("orderNumber") or row.get("orderNr") or portal.get("orderNumber") or "").strip() or None,
             "typeNumber": str(row.get("typeNumber") or row.get("typeNr") or row.get("model") or portal.get("typeNumber") or "").strip() or None,
             "description": str(row.get("description") or row.get("descr1") or row.get("name") or "").strip() or None,
-            "source": str(row.get("source") or row.get("tier") or row.get("identitySource") or "resolved-parts").strip(),
+            "source": "needs_user_decision" if needs_user_decision else str(row.get("source") or row.get("tier") or row.get("identitySource") or "resolved-parts").strip(),
             "widthMm": _dim("width"),
             "heightMm": _dim("height"),
             "depthMm": _dim("depth"),
             "macroPath": str(row.get("macroPath") or row.get("macro2dPath") or row.get("selectedMacro") or "").strip() or None,
             "groupSymbolMacroPath": str(row.get("groupSymbolMacroPath") or row.get("panelMacroPath") or "").strip() or None,
         }
-        article = {k: v for k, v in article.items() if v not in (None, "", 0.0) or k in ("partNumber", "variant")}
+        if needs_user_decision:
+            article["requiresUserDecision"] = True
+        article = {k: v for k, v in article.items() if v not in (None, "", 0.0) or k in ("partNumber", "variant", "requiresUserDecision")}
 
         key = (part_nr.casefold(), variant.casefold())
         if key not in seen:
@@ -235,6 +241,39 @@ def _is_spare_text(value: str) -> bool:
     return bool(re.search(r"备用|未接线|预留|spare", value or "", re.I))
 
 
+def _collect_note_lines(*values: str | None) -> list[str]:
+    lines: list[str] = []
+    seen: set[str] = set()
+    for raw in values:
+        if not raw:
+            continue
+        for part in re.split(r"[\r\n]+", str(raw)):
+            cleaned = part.strip()
+            if not cleaned or cleaned in intake.NON_REFERENCES:
+                continue
+            key = cleaned.casefold()
+            if key not in seen:
+                seen.add(key)
+                lines.append(cleaned)
+    return lines
+
+
+def _format_wire_cross_section(raw: str | None) -> str | None:
+    if not raw:
+        return None
+    text = str(raw).strip()
+    if not text or text in intake.NON_REFERENCES:
+        return None
+    num = spec_compiler.number(text)
+    if num is not None and num > 0:
+        formatted = f"{num:g}"
+        return f"{formatted}mm²"
+    match = re.search(r"(\d+(?:\.\d+)?)\s*(?:mm2|mm²|平方)", text, re.I)
+    if match:
+        return f"{match.group(1)}mm²"
+    return None
+
+
 def _relative_ref(target: Path | None, base_dir: Path | None) -> str | None:
     if target is None:
         return None
@@ -292,6 +331,13 @@ def compile_blueprint(
         unresolved.append(entry)
 
     resolved_articles, resolved_index = _load_resolved_parts(resolved_parts_path)
+    for art in resolved_articles:
+        if art.get("requiresUserDecision") or str(art.get("source") or "").casefold() == "needs_user_decision":
+            add_unresolved(
+                None, None, art["partNumber"], "resolved_part_needs_user_decision",
+                f"Resolved part '{art['partNumber']}' has no verified official 2D macro (needs_user_decision); "
+                "confirm official macro, swap model, or explicitly authorize procedural fallback with user approval."
+            )
 
     # 1. Plant, cabinet locations, and drawing defaults
     stations = tables["设备工位"]
@@ -418,6 +464,7 @@ def compile_blueprint(
             "id": cid,
             "label": rec.at(2) or cid,
             "category": "Cabinet",
+            "shapeKind": "Cabinet",
             "gridX": round(56.0 + idx * cab_step, 1),
             "gridY": 188.0,
             "widthMm": round(cab_w, 1),
@@ -432,6 +479,7 @@ def compile_blueprint(
             "id": sid,
             "label": rec.at(3) or sid,
             "category": "Machine",
+            "shapeKind": "Equipment",
             "gridX": round(56.0 + idx * st_step, 1),
             "gridY": 96.0,
             "widthMm": round(st_w, 1),
@@ -470,6 +518,14 @@ def compile_blueprint(
                 break
 
     if overview_blocks or mech_dxf:
+        overview_summary_notes = _collect_note_lines(
+            *(rec.at(9) for rec in stations.values()),
+            *(f"进出线方向：{rec.at(13)}" if rec.at(13) and rec.at(13) not in intake.NON_REFERENCES else None for _, rec in cabinet_list),
+            *(f"防护与环境：{rec.at(14)}" if rec.at(14) and rec.at(14) not in intake.NON_REFERENCES else None for _, rec in cabinet_list),
+            *(f"散热/分区：{rec.at(15)}" if rec.at(15) and rec.at(15) not in intake.NON_REFERENCES else None for _, rec in cabinet_list),
+            *(rec.at(16) for _, rec in cabinet_list),
+        )
+        zone_areas = _collect_note_lines(*(rec.at(6) for rec in stations.values()))
         overview_section = {
             "plant": chosen_plant,
             "location": primary_location,
@@ -478,6 +534,10 @@ def compile_blueprint(
             "routes": overview_routes,
             "includeLegend": True,
         }
+        if zone_areas:
+            overview_section["zoneTitle"] = zone_areas[0]
+        if overview_summary_notes:
+            overview_section["summaryNotes"] = overview_summary_notes
         if mech_dxf:
             overview_section["mechanicalDxfPath"] = mech_dxf
             overview_section["dxfEvidence"] = mech_evidence
@@ -512,11 +572,22 @@ def compile_blueprint(
             is_single = bool(re.search(r"单相|1p|220|230", f"{phase_text} {rec.at(8)}", re.I)) and not re.search(r"三相|3p|380|400", f"{phase_text} {rec.at(8)}", re.I)
             prot_dev = device_info.get(protector)
             cable_rec = cables_by_id.get(cable_id)
+            supply_caption_parts = []
+            if rec.at(8):
+                v_str = f"{voltage:g}V" if voltage is not None else rec.at(8)
+                supply_caption_parts.append(f"AC {v_str}")
+            if phase_text:
+                supply_caption_parts.append(phase_text)
+            if rec.at(10) and rec.at(10) not in intake.NON_REFERENCES:
+                supply_caption_parts.append(f"{rec.at(10)}A")
+            supply_caption = " ".join(supply_caption_parts).strip() or None
             inlet_item = {
                 "pageNumber": ac_inlet_page,
                 "location": target_cab,
                 "title": rec.at(7) or ("单相交流进线" if is_single else "三相五线进线与总开关"),
                 "system": "SinglePhaseThreeWire" if is_single else "ThreePhaseFiveWire",
+                "layoutStyle": "R05BottomUp",
+                "supplyCaption": supply_caption,
                 "upstreamTag": _qualify_tag(chosen_plant, field_location, rec.at(5).split(":")[0] or f"{ac_inlet_page}X1"),
                 "upstreamPins": ["L", "N", "PE"] if is_single else ["L1", "L2", "L3", "N", "PE"],
                 "stripTag": _qualify_tag(chosen_plant, target_cab, f"{ac_inlet_page}XT1"),
@@ -610,6 +681,18 @@ def compile_blueprint(
                     root_rec.sheet, root_rec.number, src_key, "dc_supply_missing_pin_evidence",
                     f"24V DC supply '{src_key}' requires verified AC/DC breaker tags, terminal numbers, and pinEvidence."
                 )
+            dc_cable_rec = cables_by_id.get(root_rec.at(14))
+            dc_wire_cs = (
+                _format_wire_cross_section(dc_cable_rec.at(11) if dc_cable_rec else None)
+                or _format_wire_cross_section(root_rec.at(17))
+            )
+            dc_note_lines = _collect_note_lines(
+                root_rec.at(12),
+                root_rec.at(13),
+                root_rec.at(15),
+                root_rec.at(17),
+                *(b_rec.at(17) for b_rec in info["branches"]),
+            )
             supplies_out.append({
                 "pageNumber": 20 + idx - 1,
                 "location": loc,
@@ -617,6 +700,7 @@ def compile_blueprint(
                 "group": idx,
                 "comb": {
                     "group": idx,
+                    "layoutStyle": "R05Industrial",
                     "acBreakerTag": _qualify_tag(chosen_plant, loc, f"{20 + idx - 1}QF1"),
                     "supplyTag": src_dev["fullTag"] if src_dev else _qualify_tag(chosen_plant, loc, src_key),
                     "supplyPart": src_dev["partNumber"] if src_dev else None,
@@ -628,6 +712,8 @@ def compile_blueprint(
                     "earthPin": "PE",
                     "returnPin": "-V",
                     "positivePin": "+V",
+                    "wireCrossSection": dc_wire_cs,
+                    "noteLines": dc_note_lines or None,
                     "pinEvidence": root_rec.at(16) or f"R01:{root_rec.at(1)}",
                     "note": "左 0 V / 右 +24 V",
                     "branches": branches_out,
@@ -662,6 +748,10 @@ def compile_blueprint(
         ]
         power_cable = matched_cables[0] if matched_cables else None
         entry: dict = {"kind": kind, "label": drv["description"] or axis_id}
+        drive_note_lines = _collect_note_lines(rec.at(15), rec.at(17))
+        motor_field_spot = mot["record"].at(5) if mot and mot.get("record") else ""
+        if motor_field_spot in intake.NON_REFERENCES:
+            motor_field_spot = ""
         if kind == "DirectOnLine":
             entry["directOnLine"] = {
                 "contactorTag": drv["fullTag"],
@@ -673,6 +763,8 @@ def compile_blueprint(
                 "cableType": power_cable[1].at(9) if power_cable else None,
                 "cableLength": (power_cable[1].at(7) or rec.at(14)) if power_cable else (rec.at(14) or None),
                 "incoming": ["1L1", "1L2", "1L3", "PE"],
+                "fieldLocationCaption": motor_field_spot or None,
+                "noteLines": drive_note_lines or None,
                 "pinEvidence": rec.at(12) or None,
             }
             entry["directOnLine"] = {k: v for k, v in entry["directOnLine"].items() if v is not None}
@@ -691,6 +783,7 @@ def compile_blueprint(
                 "cableTag": _qualify_tag(chosen_plant, drv["cabinet"], power_cable[0]) if power_cable else None,
                 "cableType": power_cable[1].at(9) if power_cable else None,
                 "cableLength": (power_cable[1].at(7) or rec.at(14)) if power_cable else (rec.at(14) or None),
+                "noteLines": drive_note_lines or None,
                 "pinEvidence": rec.at(12) or None,
             }
             entry["vfd"] = {k: v for k, v in entry["vfd"].items() if v is not None}
@@ -699,6 +792,7 @@ def compile_blueprint(
                 f"VFD axis '{axis_id}' requires verified powerInputPins, breakerTag, and controlPins from manufacturer manual."
             )
         elif kind == "Servo":
+            kit_parts = _collect_note_lines(rec.at(11), rec.at(12))
             entry["servo"] = {
                 "driveTag": drv["fullTag"],
                 "drivePart": drv["partNumber"],
@@ -709,6 +803,9 @@ def compile_blueprint(
                 "powerCableTag": _qualify_tag(chosen_plant, drv["cabinet"], power_cable[0]) if power_cable else None,
                 "powerCableType": power_cable[1].at(9) if power_cable else None,
                 "powerCableLength": (power_cable[1].at(7) or rec.at(14)) if power_cable else (rec.at(14) or None),
+                "kitNote": " / ".join(kit_parts) if kit_parts else None,
+                "fieldLocationCaption": motor_field_spot or None,
+                "harnessCheckNotes": drive_note_lines or None,
                 "pinEvidence": rec.at(12) or None,
             }
             entry["servo"] = {k: v for k, v in entry["servo"].items() if v is not None}
@@ -1052,6 +1149,10 @@ def compile_blueprint(
 
     field_mechanisms_section = None
     if mech_entries:
+        mech_note_lines = _collect_note_lines(
+            *(rec.at(14) for rec in cylinders_table.values()),
+            *(rec.at(15) for rec in cylinders_table.values()),
+        )
         field_mechanisms_section = {
             "plant": chosen_plant,
             "location": primary_location,
@@ -1060,6 +1161,8 @@ def compile_blueprint(
             "startPageNumber": 200,
             "entries": mech_entries,
         }
+        if mech_note_lines:
+            field_mechanisms_section["noteLines"] = mech_note_lines
 
     # 11. Safety (/600+) from 安全功能
     safety_sections = []
@@ -1101,6 +1204,7 @@ def compile_blueprint(
                 })
 
         controlled = spec_compiler.split_ids(rec.at(8))
+        safety_note_lines = _collect_note_lines(rec.at(10), rec.at(14), rec.at(16))
         sf_obj = {
             "plant": chosen_plant,
             "location": ctrl["cabinet"],
@@ -1113,6 +1217,8 @@ def compile_blueprint(
             "controllerPartNumber": ctrl["partNumber"],
             "controllerDescription": ctrl["description"],
             "safetyCategoryNote": rec.at(13) or "PL d / Cat. 3",
+            "useR05CompactLayout": True,
+            "noteLines": safety_note_lines or None,
             "pinEvidence": rec.at(15) or None,
             "emergencyStops": [{k: v for k, v in item.items() if v is not None} for item in estops] or None,
             "safetyDoors": [{k: v for k, v in item.items() if v is not None} for item in doors] or None,
@@ -1155,6 +1261,12 @@ def compile_blueprint(
         cab_rec = cabinets.get(cab_id)
         door_w = spec_compiler.number(cab_rec.at(9)) if cab_rec else None
         door_h = spec_compiler.number(cab_rec.at(10)) if cab_rec else None
+        cab_door_devs = [d for d in device_info.values() if d["face"] == "柜门" and d["cabinet"] == cab_id]
+        hmi_notes = _collect_note_lines(
+            *(d["record"].at(12) for d in cab_door_devs if _classify_operator_kind(d["category"], d["description"]) == "HmiPanel"),
+            *(d["record"].at(15) for d in cab_door_devs if _classify_operator_kind(d["category"], d["description"]) == "HmiPanel"),
+        )
+        door_notes = _collect_note_lines(*(d["record"].at(15) for d in cab_door_devs))
         op_cfg = {
             "plant": chosen_plant,
             "cabinetLocation": cab_id,
@@ -1165,6 +1277,10 @@ def compile_blueprint(
             "stripTag": _qualify_tag(chosen_plant, cab_id, "700XT1"),
             "devices": dev_list,
         }
+        if hmi_notes:
+            op_cfg["hmiNoteLines"] = hmi_notes
+        if door_notes:
+            op_cfg["doorNoteLines"] = door_notes
         if door_w:
             op_cfg["doorWidthMm"] = door_w
         if door_h:
@@ -1203,6 +1319,7 @@ def compile_blueprint(
         "bottomLeft": DEFAULT_BOTTOM_LEFT,
         "topRight": DEFAULT_TOP_RIGHT,
         "gridMm": DEFAULT_GRID_MM,
+        "allowProceduralFallback": False,
     }
     if resolved_parts_path is not None:
         project_block["resolvedPartsPath"] = _relative_ref(resolved_parts_path, output_dir)

@@ -199,6 +199,24 @@ namespace EplanEngineering.Runtime
             return page.PageType == DocumentType.PanelLayout || IsMountingPlatePage(page.Name);
         }
 
+        private static Function[] PanpFunctionsInGroup(Group group)
+        {
+            var found = new List<Function>();
+            if (group == null || !group.IsValid) return new Function[0];
+            foreach (var child in group.SubPlacements)
+            {
+                if (child == null || !child.IsValid) continue;
+                var nested = child as Group;
+                if (nested != null) found.AddRange(PanpFunctionsInGroup(nested));
+                else
+                {
+                    var fn = child as Function;
+                    if (fn != null && Symbol(fn) == "PANP") found.Add(fn);
+                }
+            }
+            return found.ToArray();
+        }
+
         private static IEnumerable<Placement> OrdinaryPanelGraphics(IEnumerable<Placement> placements, bool skipArticles)
         {
             foreach (var item in placements)
@@ -210,8 +228,7 @@ namespace EplanEngineering.Runtime
                 else
                 {
                     var children = group.SubPlacements;
-                    var articles = skipArticles ? children.OfType<Function>().Where(f => Symbol(f) == "PANP").ToArray() :
-                        new Function[0];
+                    var articles = skipArticles ? PanpFunctionsInGroup(group) : new Function[0];
                     var article = articles.Length == 1 ? Bounds.Of(articles[0].GetBoundingBox()) : null;
                     foreach (var nested in OrdinaryPanelGraphics(children, skipArticles))
                     {
@@ -251,15 +268,19 @@ namespace EplanEngineering.Runtime
 
         private static PanelOutlineReadback PanelOutline(Function placement, Dictionary<string, PanelMacroReadback> macros)
         {
-            // A mounted article saves its RT=6 graphics in the same group as its PANP.
+            // A mounted article saves its RT=6 graphics in the same group (or an enclosing single-PANP
+            // outer group in official vendor CAD macros) as its PANP.
             // The PANP's own GetGraphics() is always a rectangle, even on a correct detailed placement.
             var group = placement.Group;
+            while (group != null && group.IsValid && group.Group != null && group.Group.IsValid &&
+                PanpFunctionsInGroup(group.Group).Length == 1)
+                group = group.Group;
             var outline = Bounds.Of(placement.GetBoundingBox());
             int details = 0;
             var directions = new HashSet<string>(StringComparer.Ordinal);
             bool shaped = false;
             if (group != null && group.IsValid && outline != null &&
-                group.SubPlacements.OfType<Function>().Count(f => Symbol(f) == "PANP") == 1)
+                PanpFunctionsInGroup(group).Length == 1)
             {
                 Action<G.GraphicalPlacement, Bounds, double, double> countGraphic = (gItem, b, dx, dy) =>
                 {
@@ -470,15 +491,23 @@ namespace EplanEngineering.Runtime
                         ArticleText(row, "partNumber") == part &&
                         R05GateRules.IsVerifiedInterface(ArticleText(row, "role"),
                             ValuesFromInterface(row), pins));
+                    bool servoEncoderInterface = !reviewedModule && iec >= 2 && !String.IsNullOrWhiteSpace(part) &&
+                        pins.Count >= 4 && wired.Length >= 4 && wired.All(row => row.PeerPage == page.Name) &&
+                        devices.Any(f => IsElectricalIecFunction(f) && Read(() => f.FunctionCategory) == "Motor") &&
+                        (devices.Any(f => IsElectricalIecFunction(f) && Read(() => f.FunctionCategory) == "Motor" &&
+                            String.Equals(f.Name, box.Name, StringComparison.OrdinalIgnoreCase)) ||
+                         Read(() => box.Properties.FUNC_TEXT).IndexOf("编码器", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                         Read(() => box.Properties.FUNC_TEXT).IndexOf("encoder", StringComparison.OrdinalIgnoreCase) >= 0);
+                    bool verifiedInterface = reviewedModule || servoEncoderInterface;
                     bool reference = legacyInterfaces && R05GateRules.MatchesReferenceInterface(page.Name, box.Name, part,
                         edges.Select(row => row.Local + " > " + row.Peer));
                     bool network = interfaces.Any(pin => owned.Contains(Id(pin)) && Symbol(pin) == "NWB1CPPO" &&
                         wired.Any(row => row.ObjectId == Id(pin)));
                     string reason = R05GateRules.BlackboxEvidenceFailure(box.Name, iec, circuit,
-                        box.Pins.Length, wired.Length, reviewedModule, reference);
+                        box.Pins.Length, wired.Length, verifiedInterface, reference);
                     if (reason == null)
                     {
-                        bool verified = reviewedModule || network || (!String.IsNullOrWhiteSpace(part) &&
+                        bool verified = verifiedInterface || network || (!String.IsNullOrWhiteSpace(part) &&
                             R05GateRules.HasKnownModuleInterface(box.Name, pins.Count));
                         accepted.UnionWith(R05GateRules.AcceptedInterfacePins(verified, reference,
                             wired.Select(row => row.ObjectId), edges.Select(row => row.ObjectId)));

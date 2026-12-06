@@ -230,6 +230,8 @@ namespace EplanEngineering.Runtime
             public double HeightMm { get; set; }
             public string Note { get; set; }
             public bool DashedBoundary { get; set; }
+            public string ShapeKind;
+            public string ZoneGroup;
         }
 
         public sealed class RoutingSegmentSpec
@@ -270,6 +272,8 @@ namespace EplanEngineering.Runtime
             public OverviewBlockSpec[] Blocks { get; set; }
             public RoutingSegmentSpec[] Routes { get; set; }
             public bool IncludeLegend { get; set; }
+            public string[] SummaryNotes;
+            public string ZoneTitle;
         }
 
         public sealed class OverviewAndRoutingResult
@@ -321,6 +325,7 @@ namespace EplanEngineering.Runtime
         {
             private const double Tolerance = 0.001;
             private const short ColorBlack = 0;
+            private const short ColorBlue = 5;
             private const short ColorGray = 7;
             private const short ColorDarkRed = 14;
             private const short ColorDarkCyan = 134;
@@ -1153,7 +1158,9 @@ namespace EplanEngineering.Runtime
                     PowerFeeds = src.PowerFeeds == null ? new List<SwitchPowerFeedSpec>() : src.PowerFeeds.ToList(),
                     CoreMap = src.CoreMap ?? fallbackCoreMap,
                     FallbackPortDistribution = src.FallbackPortDistribution,
-                    FallbackPowerDirection = src.FallbackPowerDirection
+                    FallbackPowerDirection = src.FallbackPowerDirection,
+                    AllowProceduralFallback = src.AllowProceduralFallback,
+                    UseR05CardStyle = src.UseR05CardStyle
                 };
             }
 
@@ -1727,7 +1734,9 @@ namespace EplanEngineering.Runtime
                 string raw = TrimOrEmpty(kind);
                 if (String.Equals(raw, "Power", StringComparison.OrdinalIgnoreCase)) return "Power";
                 if (String.Equals(raw, "Control", StringComparison.OrdinalIgnoreCase)) return "Control";
-                throw new ArgumentException("RoutingSegmentSpec.Kind must be Power or Control (got '" + raw + "').", "config");
+                if (String.Equals(raw, "Network", StringComparison.OrdinalIgnoreCase) ||
+                    String.Equals(raw, "Fiber", StringComparison.OrdinalIgnoreCase)) return "Network";
+                throw new ArgumentException("RoutingSegmentSpec.Kind must be Power, Control, Network, or Fiber (got '" + raw + "').", "config");
             }
 
             public static OverviewAndRoutingResult BuildOverviewAndRoutingPages(Project project, OverviewAndRoutingConfig config)
@@ -1809,14 +1818,44 @@ namespace EplanEngineering.Runtime
                     var routingPage = CreatePage(project, plant, location, "2", routeTitle,
                         DocumentType.Graphics, config.Frame);
 
+                    RectBox outerFrame = ComputeOverviewOuterFrame(config.BottomLeft, config.TopRight, validatedBlocks);
+                    DrawRect(routingPage, new PointD(outerFrame.Left, outerFrame.Bottom),
+                        new PointD(outerFrame.Right, outerFrame.Top), ColorBlack, 0.25);
+
                     var legendRows = BuildLegendRows(validatedBlocks, validatedRoutes);
                     RectBox legendBox = config.IncludeLegend
-                        ? ChooseLegendBox(config.BottomLeft, config.TopRight, validatedBlocks, legendRows.Count)
+                        ? ChooseLegendBox(new PointD(outerFrame.Left, outerFrame.Bottom),
+                            new PointD(outerFrame.Right, outerFrame.Top), validatedBlocks, legendRows.Count)
                         : null;
+
+                    string[] summaryLines = ResolveSummaryNoteLines(config, validatedRoutes);
+                    RectBox summaryBox = (summaryLines != null && summaryLines.Length > 0)
+                        ? ChooseSummaryBox(outerFrame, validatedBlocks, legendBox, summaryLines.Length)
+                        : null;
+
+                    // Optional gray production-zone frames and ZoneTitle banner
+                    List<RectBox> zoneHeaderBands;
+                    List<RectBox> zoneLabelBoxes;
+                    DrawProductionZoneFrames(
+                        routingPage,
+                        outerFrame,
+                        config.ZoneTitle,
+                        validatedBlocks,
+                        legendBox,
+                        summaryBox,
+                        out zoneHeaderBands,
+                        out zoneLabelBoxes);
 
                     // Draw blocks first
                     for (int i = 0; i < validatedBlocks.Count; i++)
                         DrawOverviewBlock(routingPage, validatedBlocks[i]);
+
+                    // Track occupied label boxes across ALL routes to guarantee zero route label collisions.
+                    var occupiedLabelBoxes = new List<RectBox>();
+                    if (legendBox != null) occupiedLabelBoxes.Add(legendBox);
+                    if (summaryBox != null) occupiedLabelBoxes.Add(summaryBox);
+                    for (int i = 0; i < zoneLabelBoxes.Count; i++)
+                        occupiedLabelBoxes.Add(zoneLabelBoxes[i]);
 
                     // Compute & render orthogonal routes
                     var routeGridState = new Dictionary<long, int>();
@@ -1841,11 +1880,19 @@ namespace EplanEngineering.Runtime
 
                         PointD[] path = (route.Waypoints != null && route.Waypoints.Length > 0)
                             ? BuildExplicitOrthogonalRoute(fromBlock, toBlock, route.Waypoints, config.BottomLeft, config.TopRight)
-                            : AutoRouteOrthogonal(fromBlock, toBlock, validatedBlocks, legendBox,
+                            : AutoRouteOrthogonal(fromBlock, toBlock, validatedBlocks, legendBox, summaryBox,
+                                zoneHeaderBands, zoneLabelBoxes,
                                 config.BottomLeft, config.TopRight, config.GridMm, isPower, fromRank, toRank, routeGridState);
 
-                        RenderRoutingPath(routingPage, path, isPower, route.CableTag, route.Label);
+                        RenderRoutingPath(
+                            routingPage, path, kind, route.CableTag, route.Label, outerFrame, occupiedLabelBoxes);
                         renderedCount++;
+                    }
+
+                    // Render bottom-middle bordered routing legend & cable-length summary box
+                    if (summaryBox != null && summaryLines != null && summaryLines.Length > 0)
+                    {
+                        RenderSummaryNoteBox(routingPage, summaryBox, summaryLines);
                     }
 
                     // Render bottom-right "符号｜名称" legend table
@@ -2029,7 +2076,9 @@ namespace EplanEngineering.Runtime
                 if (routes.Any(r => r.Item2 == "Power"))
                     rows.Add(new LegendRowSpec { SymbolKind = "Power", Label = "动力电缆走线及节点", ColorId = ColorDarkRed });
                 if (routes.Any(r => r.Item2 == "Control"))
-                    rows.Add(new LegendRowSpec { SymbolKind = "Control", Label = "弱电 / 网络通信走线", ColorId = ColorDarkCyan });
+                    rows.Add(new LegendRowSpec { SymbolKind = "Control", Label = "弱电 / 控制信号走线", ColorId = ColorDarkCyan });
+                if (routes.Any(r => r.Item2 == "Network"))
+                    rows.Add(new LegendRowSpec { SymbolKind = "Network", Label = "光纤 / 工业以太网走线", ColorId = ColorBlue });
                 if (rows.Count == 0)
                     rows.Add(new LegendRowSpec { SymbolKind = "Cabinet", Label = "设备与电控布置", ColorId = ColorDarkCyan });
                 return rows;
@@ -2061,24 +2110,336 @@ namespace EplanEngineering.Runtime
                 return candidates[0];
             }
 
+            private static RectBox ComputeOverviewOuterFrame(
+                PointD areaBl, PointD areaTr, List<BlockLayout> blocks)
+            {
+                double left = Math.Max(areaBl.X, 18.0);
+                double bottom = Math.Max(areaBl.Y, 42.0);
+                double right = Math.Min(areaTr.X, 402.0);
+                double top = Math.Min(areaTr.Y, 274.0);
+                if (right <= left + 40.0 || top <= bottom + 40.0)
+                {
+                    left = areaBl.X;
+                    bottom = areaBl.Y;
+                    right = areaTr.X;
+                    top = areaTr.Y;
+                }
+                for (int i = 0; i < blocks.Count; i++)
+                {
+                    var bb = blocks[i].Bounds;
+                    if (bb.Left - 2.0 < left) left = Math.Max(areaBl.X, bb.Left - 2.0);
+                    if (bb.Bottom - 2.0 < bottom) bottom = Math.Max(areaBl.Y, bb.Bottom - 2.0);
+                    if (bb.Right + 2.0 > right) right = Math.Min(areaTr.X, bb.Right + 2.0);
+                    if (bb.Top + 2.0 > top) top = Math.Min(areaTr.Y, bb.Top + 2.0);
+                }
+                return new RectBox(left, bottom, right, top);
+            }
+
+            private static string[] ResolveSummaryNoteLines(
+                OverviewAndRoutingConfig config, List<Tuple<RoutingSegmentSpec, string>> routes)
+            {
+                if (config.SummaryNotes != null && config.SummaryNotes.Length > 0)
+                {
+                    return config.SummaryNotes
+                        .Where(s => !String.IsNullOrWhiteSpace(s))
+                        .Select(s => s.Trim())
+                        .ToArray();
+                }
+                if (!config.IncludeLegend || routes == null || routes.Count == 0)
+                    return new string[0];
+
+                var lines = new List<string>();
+                int powerCount = routes.Count(r => r.Item2 == "Power");
+                int ctrlCount = routes.Count(r => r.Item2 == "Control");
+                int netCount = routes.Count(r => r.Item2 == "Network");
+                if (powerCount > 0)
+                    lines.Add("· 动力主干：" + powerCount.ToString(CultureInfo.InvariantCulture) + " 条（暗红实线 + 双圆路径节点）");
+                if (ctrlCount > 0)
+                    lines.Add("· 控制信号：" + ctrlCount.ToString(CultureInfo.InvariantCulture) + " 条（深青虚线独立通道）");
+                if (netCount > 0)
+                    lines.Add("· 光纤/网络：" + netCount.ToString(CultureInfo.InvariantCulture) + " 条（蓝色通信主干）");
+                var cableSummaries = routes
+                    .Select(r =>
+                    {
+                        string tag = TrimOrEmpty(r.Item1.CableTag);
+                        string lbl = TrimOrEmpty(r.Item1.Label);
+                        if (tag.Length > 0 && lbl.Length > 0) return tag + "(" + lbl + ")";
+                        return tag.Length > 0 ? tag : lbl;
+                    })
+                    .Where(s => s.Length > 0)
+                    .Take(3)
+                    .ToArray();
+                if (cableSummaries.Length > 0)
+                    lines.Add("· 路径电缆：" + String.Join(" · ", cableSummaries));
+                return lines.ToArray();
+            }
+
+            private static RectBox ChooseSummaryBox(
+                RectBox outerFrame, List<BlockLayout> blocks, RectBox legendBox, int lineCount)
+            {
+                double h = Math.Max(18.0, 6.0 + lineCount * 4.2 + 2.6);
+                double pad = 2.0;
+                double rightLimit = legendBox != null && legendBox.Bottom <= outerFrame.Bottom + h + 10.0 && legendBox.Left > outerFrame.CenterX
+                    ? legendBox.Left - 4.0
+                    : outerFrame.Right - pad;
+
+                // Measure rightmost edge of any block sitting in the bottom-left band so we can tuck cleanly between it and legendBox.
+                double bottomBandTop = outerFrame.Bottom + pad + h + 2.0;
+                double leftClear = outerFrame.Left + pad;
+                for (int i = 0; i < blocks.Count; i++)
+                {
+                    var bb = blocks[i].Bounds;
+                    if (bb.Bottom < bottomBandTop && bb.Right < rightLimit - 40.0 && bb.Right + 4.0 > leftClear)
+                        leftClear = bb.Right + 4.0;
+                }
+
+                var candidates = new List<RectBox>();
+                double slotW = rightLimit - leftClear;
+                if (slotW >= 64.0)
+                {
+                    double w = Math.Min(138.0, slotW);
+                    candidates.Add(new RectBox(rightLimit - w, outerFrame.Bottom + pad, rightLimit, outerFrame.Bottom + pad + h));
+                }
+                double stdW = Math.Min(126.0, outerFrame.Width - 2.0 * pad);
+                candidates.Add(new RectBox(outerFrame.CenterX - stdW / 2.0, outerFrame.Bottom + pad,
+                    outerFrame.CenterX + stdW / 2.0, outerFrame.Bottom + pad + h));
+                candidates.Add(new RectBox(outerFrame.Left + pad, outerFrame.Bottom + pad,
+                    outerFrame.Left + pad + stdW, outerFrame.Bottom + pad + h));
+                candidates.Add(new RectBox(outerFrame.Left + pad, outerFrame.Top - pad - h,
+                    outerFrame.Left + pad + stdW, outerFrame.Top - pad));
+
+                for (int i = 0; i < candidates.Count; i++)
+                {
+                    var cand = candidates[i];
+                    if (cand.Left < outerFrame.Left + 0.5 || cand.Right > outerFrame.Right - 0.5 ||
+                        cand.Bottom < outerFrame.Bottom + 0.5 || cand.Top > outerFrame.Top - 0.5)
+                        continue;
+                    if (legendBox != null && cand.Overlaps(legendBox, 1.5))
+                        continue;
+                    if (!blocks.Any(b => b.Bounds.Overlaps(cand, 1.5)))
+                        return cand;
+                }
+                return null;
+            }
+
+            private static void RenderSummaryNoteBox(Page page, RectBox box, string[] lines)
+            {
+                DrawRect(page, new PointD(box.Left, box.Bottom), new PointD(box.Right, box.Top), ColorBlack, 0.20);
+                double headerY = box.Top - 5.6;
+                DrawLine(page, new PointD(box.Left, headerY), new PointD(box.Right, headerY), ColorGray, 0.14);
+                DrawLabel(page, "走线图例与敷设汇总", new PointD(box.Left + 2.5, box.Top - 1.6), 1.55,
+                    G.TextBase.JustificationType.TopLeft, ColorBlack);
+
+                double cursorY = headerY - 1.8;
+                for (int i = 0; i < lines.Length; i++)
+                {
+                    if (cursorY - 1.4 < box.Bottom + 0.8) break;
+                    DrawLabel(page, lines[i], new PointD(box.Left + 2.5, cursorY), 1.35,
+                        G.TextBase.JustificationType.TopLeft, ColorBlue);
+                    cursorY -= 4.2;
+                }
+            }
+
+            private static void DrawProductionZoneFrames(
+                Page page,
+                RectBox outerFrame,
+                string zoneTitle,
+                List<BlockLayout> blocks,
+                RectBox legendBox,
+                RectBox summaryBox,
+                out List<RectBox> zoneHeaderBands,
+                out List<RectBox> zoneLabelBoxes)
+            {
+                zoneHeaderBands = new List<RectBox>();
+                zoneLabelBoxes = new List<RectBox>();
+                bool hasZoneTitle = !String.IsNullOrWhiteSpace(zoneTitle);
+                double titleReserveTop = hasZoneTitle ? (outerFrame.Top - 11.5) : (outerFrame.Top - 2.0);
+
+                // Draw gray group enclosures for any blocks sharing a non-empty ZoneGroup,
+                // strictly reserving the top 10 mm inside each zone frame for its header title.
+                var groups = blocks
+                    .Where(b => !String.IsNullOrWhiteSpace(b.Spec.ZoneGroup))
+                    .GroupBy(b => b.Spec.ZoneGroup.Trim(), StringComparer.OrdinalIgnoreCase)
+                    .ToArray();
+                for (int g = 0; g < groups.Length; g++)
+                {
+                    var members = groups[g].ToArray();
+                    double membersMaxTop = members.Max(m => m.Bounds.Top);
+                    double minX = Math.Max(outerFrame.Left + 2.0, members.Min(m => m.Bounds.Left) - 4.0);
+                    double minY = Math.Max(outerFrame.Bottom + 2.0, members.Min(m => m.Bounds.Bottom) - 4.0);
+                    double maxX = Math.Min(outerFrame.Right - 2.0, members.Max(m => m.Bounds.Right) + 4.0);
+                    double maxY = Math.Min(titleReserveTop, membersMaxTop + 10.0);
+                    if (maxY < membersMaxTop + 4.0)
+                        maxY = Math.Min(outerFrame.Top - 2.0, membersMaxTop + 10.0);
+                    var zBox = new RectBox(minX, minY, maxX, maxY);
+                    if (legendBox != null && zBox.Overlaps(legendBox, 0.5))
+                        minY = Math.Max(minY, legendBox.Top + 2.0);
+                    if (summaryBox != null && zBox.Overlaps(summaryBox, 0.5))
+                        minY = Math.Max(minY, summaryBox.Top + 2.0);
+                    if (maxX > minX + 10.0 && maxY > minY + 10.0)
+                    {
+                        DrawRect(page, new PointD(minX, minY), new PointD(maxX, maxY), ColorGray, 0.16);
+                        var labelAnchor = new PointD((minX + maxX) / 2.0, maxY - 1.5);
+                        DrawLabel(page, groups[g].Key, labelAnchor, 1.7,
+                            G.TextBase.JustificationType.TopCenter, ColorBlue);
+
+                        double headerBottom = Math.Max(membersMaxTop, maxY - 10.0);
+                        if (maxY > headerBottom + 0.5)
+                            zoneHeaderBands.Add(new RectBox(minX, headerBottom, maxX, maxY));
+
+                        var rawLbl = EstimateLabelBox(groups[g].Key, labelAnchor, 1.7, G.TextBase.JustificationType.TopCenter);
+                        zoneLabelBoxes.Add(new RectBox(
+                            Math.Max(minX, rawLbl.Left - 2.0),
+                            Math.Max(headerBottom, rawLbl.Bottom - 1.5),
+                            Math.Min(maxX, rawLbl.Right + 2.0),
+                            Math.Min(maxY, rawLbl.Top + 1.5)));
+                    }
+                }
+
+                // Draw top production-zone header frame when ZoneTitle is provided.
+                if (hasZoneTitle)
+                {
+                    string title = zoneTitle.Trim();
+                    var titleBox = new RectBox(
+                        outerFrame.Left + 3.0, outerFrame.Top - 9.5, outerFrame.Right - 3.0, outerFrame.Top - 2.0);
+                    if (!blocks.Any(b => b.Bounds.Overlaps(titleBox, 0.5)))
+                    {
+                        DrawRect(page, new PointD(titleBox.Left, titleBox.Bottom),
+                            new PointD(titleBox.Right, titleBox.Top), ColorGray, 0.15);
+                        zoneHeaderBands.Add(titleBox);
+                    }
+                    var titleAnchor = new PointD(outerFrame.CenterX, outerFrame.Top - 3.4);
+                    DrawLabel(page, title, titleAnchor, 2.1,
+                        G.TextBase.JustificationType.TopCenter, ColorBlue);
+                    zoneLabelBoxes.Add(titleBox);
+                }
+            }
+
+            private static void DrawCircle(Page page, PointD center, double radius, short colorId, double width)
+            {
+                if (radius <= 0.1) return;
+                var arc = new G.Arc();
+                arc.Create(page);
+                arc.SetCircle(center, radius);
+                arc.Pen = new G.Pen(colorId, 0, 1.0, width, arc.Pen.LineEndType);
+            }
+
             private static void DrawOverviewBlock(Page page, BlockLayout block)
             {
                 var b = block.Bounds;
                 var bl = new PointD(b.Left, b.Bottom);
                 var tr = new PointD(b.Right, b.Top);
+                string shape = TrimOrEmpty(block.Spec.ShapeKind);
+                bool hasShape = shape.Length > 0;
+
+                if (hasShape && String.Equals(shape, "Press", StringComparison.OrdinalIgnoreCase))
+                {
+                    DrawRect(page, bl, tr, ColorBlack, 0.28);
+                    double minDim = Math.Min(b.Width, b.Height);
+                    DrawCircle(page, new PointD(b.CenterX, b.CenterY), minDim * 0.24, ColorBlack, 0.18);
+                    DrawCircle(page, new PointD(b.CenterX, b.CenterY), minDim * 0.08, ColorBlack, 0.16);
+                    double lblH = Math.Min(1.9, Math.Max(1.3, b.Height * 0.12));
+                    DrawLabel(page, block.Spec.Label.Trim(), new PointD(b.CenterX, b.Top - 1.8),
+                        lblH, G.TextBase.JustificationType.TopCenter, ColorBlack);
+                    if (!String.IsNullOrWhiteSpace(block.Spec.Note))
+                    {
+                        DrawLabel(page, block.Spec.Note.Trim(), new PointD(b.CenterX, b.Bottom + 1.8),
+                            Math.Max(1.15, lblH - 0.25), G.TextBase.JustificationType.BottomCenter, ColorGray);
+                    }
+                    return;
+                }
+
+                if (hasShape && String.Equals(shape, "Furnace", StringComparison.OrdinalIgnoreCase))
+                {
+                    DrawRect(page, bl, tr, ColorBlack, 0.28);
+                    double sideW = Math.Min(6.0, b.Width * 0.12);
+                    if (sideW >= 2.0 && b.Width > 3.0 * sideW)
+                    {
+                        DrawRect(page, bl, new PointD(b.Left + sideW, b.Top), ColorBlack, 0.18);
+                        DrawRect(page, new PointD(b.Right - sideW, b.Bottom), tr, ColorBlack, 0.18);
+                    }
+                    double innerW = Math.Max(4.0, b.Width - 2.0 * sideW);
+                    double r = Math.Min(innerW * 0.16, b.Height * 0.14);
+                    double dx = innerW * 0.24;
+                    double dy = b.Height * 0.16;
+                    DrawCircle(page, new PointD(b.CenterX, b.CenterY + dy), r, ColorBlack, 0.16);
+                    DrawCircle(page, new PointD(b.CenterX - dx, b.CenterY - dy), r, ColorBlack, 0.16);
+                    DrawCircle(page, new PointD(b.CenterX + dx, b.CenterY - dy), r, ColorBlack, 0.16);
+                    double lblH = Math.Min(1.9, Math.Max(1.3, b.Height * 0.12));
+                    DrawLabel(page, block.Spec.Label.Trim(), new PointD(b.CenterX, b.Top - 1.6),
+                        lblH, G.TextBase.JustificationType.TopCenter, ColorBlack);
+                    if (!String.IsNullOrWhiteSpace(block.Spec.Note))
+                    {
+                        DrawLabel(page, block.Spec.Note.Trim(), new PointD(b.CenterX, b.Bottom + 1.6),
+                            Math.Max(1.15, lblH - 0.25), G.TextBase.JustificationType.BottomCenter, ColorGray);
+                    }
+                    return;
+                }
+
+                if (hasShape && String.Equals(shape, "Track", StringComparison.OrdinalIgnoreCase))
+                {
+                    bool horizontalTrack = b.Width >= b.Height;
+                    if (horizontalTrack)
+                    {
+                        double bandH = Math.Max(1.8, b.Height * 0.22);
+                        DrawLine(page, new PointD(b.Left, b.Bottom), new PointD(b.Right, b.Bottom), ColorBlack, 0.22);
+                        DrawLine(page, new PointD(b.Left, b.Bottom + bandH), new PointD(b.Right, b.Bottom + bandH), ColorBlack, 0.20);
+                        DrawLine(page, new PointD(b.Left, b.Top - bandH), new PointD(b.Right, b.Top - bandH), ColorBlack, 0.20);
+                        DrawLine(page, new PointD(b.Left, b.Top), new PointD(b.Right, b.Top), ColorBlack, 0.22);
+                        double pitch = Math.Max(4.0, b.Width / 16.0);
+                        for (double x = b.Left + pitch * 0.5; x < b.Right - 0.5; x += pitch)
+                        {
+                            DrawLine(page, new PointD(x, b.Bottom), new PointD(x, b.Bottom + bandH), ColorGray, 0.12);
+                            DrawLine(page, new PointD(x, b.Top - bandH), new PointD(x, b.Top), ColorGray, 0.12);
+                        }
+                    }
+                    else
+                    {
+                        double bandW = Math.Max(1.8, b.Width * 0.22);
+                        DrawLine(page, new PointD(b.Left, b.Bottom), new PointD(b.Left, b.Top), ColorBlack, 0.22);
+                        DrawLine(page, new PointD(b.Left + bandW, b.Bottom), new PointD(b.Left + bandW, b.Top), ColorBlack, 0.20);
+                        DrawLine(page, new PointD(b.Right - bandW, b.Bottom), new PointD(b.Right - bandW, b.Top), ColorBlack, 0.20);
+                        DrawLine(page, new PointD(b.Right, b.Bottom), new PointD(b.Right, b.Top), ColorBlack, 0.22);
+                        double pitch = Math.Max(4.0, b.Height / 16.0);
+                        for (double y = b.Bottom + pitch * 0.5; y < b.Top - 0.5; y += pitch)
+                        {
+                            DrawLine(page, new PointD(b.Left, y), new PointD(b.Left + bandW, y), ColorGray, 0.12);
+                            DrawLine(page, new PointD(b.Right - bandW, y), new PointD(b.Right, y), ColorGray, 0.12);
+                        }
+                    }
+                    DrawLabel(page, block.Spec.Label.Trim(), new PointD(b.CenterX, b.CenterY),
+                        1.45, G.TextBase.JustificationType.MiddleCenter, ColorBlue);
+                    return;
+                }
+
+                if (hasShape && String.Equals(shape, "Zone", StringComparison.OrdinalIgnoreCase))
+                {
+                    DrawRect(page, bl, tr, ColorGray, 0.16);
+                    DrawLabel(page, block.Spec.Label.Trim(), new PointD(b.CenterX, b.Top - 1.8),
+                        1.75, G.TextBase.JustificationType.TopCenter, ColorBlue);
+                    if (!String.IsNullOrWhiteSpace(block.Spec.Note))
+                    {
+                        DrawLabel(page, block.Spec.Note.Trim(), new PointD(b.Right - 2.5, b.Top - 1.8),
+                            1.35, G.TextBase.JustificationType.TopRight, ColorGray);
+                    }
+                    return;
+                }
+
                 short color;
                 double width;
-                if (block.NormalizedCategory == "Cabinet")
+                bool isCabinetShape = hasShape && String.Equals(shape, "Cabinet", StringComparison.OrdinalIgnoreCase);
+                bool isEquipmentShape = hasShape && String.Equals(shape, "Equipment", StringComparison.OrdinalIgnoreCase);
+                if (isCabinetShape || (!isEquipmentShape && block.NormalizedCategory == "Cabinet"))
                 {
                     color = ColorDarkCyan;
-                    width = 0.30;
+                    width = isCabinetShape ? 0.34 : 0.30;
                 }
-                else if (block.NormalizedCategory == "FieldBox")
+                else if (!isEquipmentShape && block.NormalizedCategory == "FieldBox")
                 {
                     color = ColorDarkCyan;
                     width = 0.22;
                 }
-                else if (block.NormalizedCategory == "ExternalVendor")
+                else if (!isEquipmentShape && block.NormalizedCategory == "ExternalVendor")
                 {
                     color = ColorGray;
                     width = 0.22;
@@ -2089,21 +2450,21 @@ namespace EplanEngineering.Runtime
                     width = 0.28;
                 }
 
-                if (block.IsDashed)
+                if (block.IsDashed && !isCabinetShape && !isEquipmentShape)
                 {
                     EplanApiToolkit.DashedRectC(page, bl, tr, color, width, 3.0, 1.8);
                 }
                 else
                 {
                     DrawRect(page, bl, tr, color, width);
-                    if (block.NormalizedCategory == "Cabinet" && b.Width >= 14.0 && b.Height >= 14.0)
+                    if ((isCabinetShape || block.NormalizedCategory == "Cabinet") && b.Width >= 14.0 && b.Height >= 14.0)
                     {
                         DrawRect(page, new PointD(b.Left + 1.5, b.Bottom + 1.5),
                             new PointD(b.Right - 1.5, b.Top - 1.5), ColorDarkCyan, 0.14);
                     }
                 }
 
-                bool isOuterVendor = block.NormalizedCategory == "ExternalVendor";
+                bool isOuterVendor = !isCabinetShape && !isEquipmentShape && block.NormalizedCategory == "ExternalVendor";
                 double labelHeight = Math.Min(2.0, Math.Max(1.35, b.Height * 0.14));
                 if (isOuterVendor)
                 {
@@ -2180,8 +2541,61 @@ namespace EplanEngineering.Runtime
                 return cleaned;
             }
 
+            private static bool OrthogonalSegmentHitsBox(PointD a, PointD b, RectBox box)
+            {
+                const double eps = 0.05;
+                if (Near(a.Y, b.Y))
+                {
+                    double y = a.Y;
+                    if (y <= box.Bottom + eps || y >= box.Top - eps) return false;
+                    double minX = Math.Min(a.X, b.X);
+                    double maxX = Math.Max(a.X, b.X);
+                    return maxX > box.Left + eps && minX < box.Right - eps;
+                }
+                if (Near(a.X, b.X))
+                {
+                    double x = a.X;
+                    if (x <= box.Left + eps || x >= box.Right - eps) return false;
+                    double minY = Math.Min(a.Y, b.Y);
+                    double maxY = Math.Max(a.Y, b.Y);
+                    return maxY > box.Bottom + eps && minY < box.Top - eps;
+                }
+                return true;
+            }
+
+            private static bool ExitStubHitsObstacle(
+                RectBox ownBlock, PointD edgePt, PointD gridPt, List<RectBox> obstacles)
+            {
+                if (obstacles == null || obstacles.Count == 0) return false;
+                bool hasElbow = !Near(edgePt.X, gridPt.X) && !Near(edgePt.Y, gridPt.Y);
+                PointD elbow = gridPt;
+                if (hasElbow)
+                {
+                    bool horizEdge = Near(edgePt.Y, ownBlock.Top) || Near(edgePt.Y, ownBlock.Bottom);
+                    elbow = horizEdge ? new PointD(edgePt.X, gridPt.Y) : new PointD(gridPt.X, edgePt.Y);
+                }
+                for (int i = 0; i < obstacles.Count; i++)
+                {
+                    var obs = obstacles[i];
+                    if (ReferenceEquals(obs, ownBlock)) continue;
+                    if (!hasElbow)
+                    {
+                        if (OrthogonalSegmentHitsBox(edgePt, gridPt, obs)) return true;
+                    }
+                    else
+                    {
+                        if (OrthogonalSegmentHitsBox(edgePt, elbow, obs) ||
+                            OrthogonalSegmentHitsBox(elbow, gridPt, obs))
+                            return true;
+                    }
+                }
+                return false;
+            }
+
             private static PointD[] AutoRouteOrthogonal(BlockLayout fromBlock, BlockLayout toBlock,
-                List<BlockLayout> allBlocks, RectBox legendBox, PointD areaBl, PointD areaTr,
+                List<BlockLayout> allBlocks, RectBox legendBox, RectBox summaryBox,
+                List<RectBox> zoneHeaderBands, List<RectBox> zoneLabelBoxes,
+                PointD areaBl, PointD areaTr,
                 double gridMm, bool isPower, int fromRank, int toRank, Dictionary<long, int> usedCells)
             {
                 double areaW = areaTr.X - areaBl.X;
@@ -2194,21 +2608,39 @@ namespace EplanEngineering.Runtime
                 int rows = (int)Math.Floor(areaH / step) + 1;
 
                 // Collect obstacle rectangles (exclude ExternalVendor boundaries that enclose either endpoint).
-                var obstacles = new List<RectBox>();
+                var baseObstacles = new List<RectBox>();
                 for (int i = 0; i < allBlocks.Count; i++)
                 {
                     var blk = allBlocks[i];
                     if (blk.NormalizedCategory == "ExternalVendor" &&
                         (blk.Bounds.Encloses(fromBlock.Bounds) || blk.Bounds.Encloses(toBlock.Bounds)))
                         continue;
-                    obstacles.Add(blk.Bounds);
+                    baseObstacles.Add(blk.Bounds);
                 }
-                if (legendBox != null) obstacles.Add(legendBox);
+                if (legendBox != null) baseObstacles.Add(legendBox);
 
-                double[] clearances = new[] { Math.Min(step * 0.45, 1.8), 0.1 };
+                // Tier 0 & 1 protect the full 10 mm ZoneGroup header bands + summary box;
+                // Tier 2 falls back to protecting exact zone label bounding boxes only on cramped layouts.
+                double[] clearances = new[] { Math.Min(step * 0.45, 1.8), 0.1, 0.1 };
                 for (int attempt = 0; attempt < clearances.Length; attempt++)
                 {
                     double margin = clearances[attempt];
+                    var obstacles = new List<RectBox>(baseObstacles);
+                    if (attempt < 2)
+                    {
+                        if (summaryBox != null) obstacles.Add(summaryBox);
+                        if (zoneHeaderBands != null)
+                        {
+                            for (int z = 0; z < zoneHeaderBands.Count; z++)
+                                obstacles.Add(zoneHeaderBands[z]);
+                        }
+                    }
+                    else if (zoneLabelBoxes != null)
+                    {
+                        for (int z = 0; z < zoneLabelBoxes.Count; z++)
+                            obstacles.Add(zoneLabelBoxes[z]);
+                    }
+
                     var blocked = new bool[cols * rows];
                     for (int cy = 0; cy < rows; cy++)
                     {
@@ -2228,9 +2660,9 @@ namespace EplanEngineering.Runtime
                     }
 
                     var startCandidates = FindBlockExitCandidates(fromBlock.Bounds, toBlock.Bounds, areaBl, step, cols, rows,
-                        blocked, isPower, fromRank);
+                        blocked, obstacles, isPower, fromRank);
                     var endCandidates = FindBlockExitCandidates(toBlock.Bounds, fromBlock.Bounds, areaBl, step, cols, rows,
-                        blocked, isPower, toRank);
+                        blocked, obstacles, isPower, toRank);
 
                     double yOverlap = Math.Min(fromBlock.Bounds.Top, toBlock.Bounds.Top) -
                         Math.Max(fromBlock.Bounds.Bottom, toBlock.Bounds.Bottom);
@@ -2296,7 +2728,8 @@ namespace EplanEngineering.Runtime
             }
 
             private static List<Tuple<PointD, int, int>> FindBlockExitCandidates(RectBox block, RectBox peer,
-                PointD areaBl, double step, int cols, int rows, bool[] blocked, bool isPower, int rank)
+                PointD areaBl, double step, int cols, int rows, bool[] blocked, List<RectBox> obstacles,
+                bool isPower, int rank)
             {
                 // Side codes: 0=Bottom, 1=Top, 2=Left, 3=Right
                 var preferredSides = new List<int>();
@@ -2380,9 +2813,14 @@ namespace EplanEngineering.Runtime
                                     {
                                         double x = areaBl.X + cx * step;
                                         double clampedX = Math.Max(block.Left + 0.5, Math.Min(block.Right - 0.5, x));
-                                        result.Add(Tuple.Create(new PointD(clampedX, side == 0 ? block.Bottom : block.Top), cx, cy));
-                                        added = true;
-                                        break;
+                                        var edgePt = new PointD(clampedX, side == 0 ? block.Bottom : block.Top);
+                                        var gridPt = new PointD(x, areaBl.Y + cy * step);
+                                        if (!ExitStubHitsObstacle(block, edgePt, gridPt, obstacles))
+                                        {
+                                            result.Add(Tuple.Create(edgePt, cx, cy));
+                                            added = true;
+                                            break;
+                                        }
                                     }
                                 }
                             }
@@ -2424,9 +2862,14 @@ namespace EplanEngineering.Runtime
                                     {
                                         double y = areaBl.Y + cy * step;
                                         double clampedY = Math.Max(block.Bottom + 0.5, Math.Min(block.Top - 0.5, y));
-                                        result.Add(Tuple.Create(new PointD(side == 2 ? block.Left : block.Right, clampedY), cx, cy));
-                                        added = true;
-                                        break;
+                                        var edgePt = new PointD(side == 2 ? block.Left : block.Right, clampedY);
+                                        var gridPt = new PointD(areaBl.X + cx * step, y);
+                                        if (!ExitStubHitsObstacle(block, edgePt, gridPt, obstacles))
+                                        {
+                                            result.Add(Tuple.Create(edgePt, cx, cy));
+                                            added = true;
+                                            break;
+                                        }
                                     }
                                 }
                             }
@@ -2591,9 +3034,141 @@ namespace EplanEngineering.Runtime
                 return compressed.ToArray();
             }
 
-            private static void RenderRoutingPath(Page page, PointD[] path, bool isPower, string cableTag, string label)
+            private static double EstimateLabelWidthMm(string text, double height)
+            {
+                if (String.IsNullOrEmpty(text)) return 0.0;
+                double w = 0.0;
+                for (int i = 0; i < text.Length; i++)
+                    w += text[i] > 127 ? height * 1.15 : height * 0.68;
+                return Math.Max(w, height * 2.0);
+            }
+
+            private static RectBox EstimateLabelBox(
+                string text, PointD anchor, double height, G.TextBase.JustificationType align)
+            {
+                double w = EstimateLabelWidthMm(text, height);
+                double h = height * 1.5;
+                double left = anchor.X;
+                double bottom = anchor.Y;
+                switch (align)
+                {
+                    case G.TextBase.JustificationType.TopCenter:
+                        left = anchor.X - w / 2.0; bottom = anchor.Y - h; break;
+                    case G.TextBase.JustificationType.BottomCenter:
+                        left = anchor.X - w / 2.0; bottom = anchor.Y; break;
+                    case G.TextBase.JustificationType.MiddleCenter:
+                        left = anchor.X - w / 2.0; bottom = anchor.Y - h / 2.0; break;
+                    case G.TextBase.JustificationType.MiddleLeft:
+                        left = anchor.X; bottom = anchor.Y - h / 2.0; break;
+                    case G.TextBase.JustificationType.MiddleRight:
+                        left = anchor.X - w; bottom = anchor.Y - h / 2.0; break;
+                    case G.TextBase.JustificationType.TopLeft:
+                        left = anchor.X; bottom = anchor.Y - h; break;
+                    case G.TextBase.JustificationType.TopRight:
+                        left = anchor.X - w; bottom = anchor.Y - h; break;
+                    case G.TextBase.JustificationType.BottomRight:
+                        left = anchor.X - w; bottom = anchor.Y; break;
+                    default:
+                        left = anchor.X; bottom = anchor.Y; break;
+                }
+                return new RectBox(left, bottom, left + w, bottom + h);
+            }
+
+            private static void PlaceNonOverlappingRouteCallout(
+                Page page,
+                string callout,
+                PointD mid,
+                bool horizontal,
+                bool isPower,
+                short textColor,
+                double textHeight,
+                RectBox outerFrame,
+                List<RectBox> occupiedLabelBoxes)
+            {
+                var candidates = new List<Tuple<PointD, G.TextBase.JustificationType>>();
+                if (horizontal)
+                {
+                    double[] yOffsets = isPower
+                        ? new[] { 4.5, 9.0, -5.5, 13.5, -10.0, 18.0, -14.5 }
+                        : new[] { -5.5, -10.0, 4.5, -14.5, 9.0, -19.0, 13.5 };
+                    double[] xShifts = new[] { 0.0, 18.0, -18.0, 36.0, -36.0 };
+                    for (int xi = 0; xi < xShifts.Length; xi++)
+                    {
+                        for (int yi = 0; yi < yOffsets.Length; yi++)
+                        {
+                            double dy = yOffsets[yi];
+                            var align = dy >= 0.0
+                                ? G.TextBase.JustificationType.BottomCenter
+                                : G.TextBase.JustificationType.TopCenter;
+                            candidates.Add(Tuple.Create(new PointD(mid.X + xShifts[xi], mid.Y + dy), align));
+                        }
+                    }
+                }
+                else
+                {
+                    double[] xOffsets = isPower ? new[] { 3.2, -3.2 } : new[] { -3.2, 3.2 };
+                    double[] yShifts = new[] { 0.0, 4.5, -4.5, 9.0, -9.0, 13.5, -13.5 };
+                    for (int xi = 0; xi < xOffsets.Length; xi++)
+                    {
+                        double dx = xOffsets[xi];
+                        var align = dx >= 0.0
+                            ? G.TextBase.JustificationType.MiddleLeft
+                            : G.TextBase.JustificationType.MiddleRight;
+                        for (int yi = 0; yi < yShifts.Length; yi++)
+                            candidates.Add(Tuple.Create(new PointD(mid.X + dx, mid.Y + yShifts[yi]), align));
+                    }
+                }
+
+                PointD chosenAnchor = candidates[0].Item1;
+                G.TextBase.JustificationType chosenAlign = candidates[0].Item2;
+                RectBox chosenBox = EstimateLabelBox(callout, chosenAnchor, textHeight, chosenAlign);
+
+                for (int c = 0; c < candidates.Count; c++)
+                {
+                    var candAnchor = candidates[c].Item1;
+                    var candAlign = candidates[c].Item2;
+                    var candBox = EstimateLabelBox(callout, candAnchor, textHeight, candAlign);
+                    if (outerFrame != null &&
+                        (candBox.Left < outerFrame.Left + 0.5 || candBox.Right > outerFrame.Right - 0.5 ||
+                         candBox.Bottom < outerFrame.Bottom + 0.5 || candBox.Top > outerFrame.Top - 0.5))
+                    {
+                        continue;
+                    }
+                    bool hits = false;
+                    for (int k = 0; k < occupiedLabelBoxes.Count; k++)
+                    {
+                        if (candBox.Overlaps(occupiedLabelBoxes[k], 0.6))
+                        {
+                            hits = true;
+                            break;
+                        }
+                    }
+                    if (!hits)
+                    {
+                        chosenAnchor = candAnchor;
+                        chosenAlign = candAlign;
+                        chosenBox = candBox;
+                        break;
+                    }
+                }
+
+                occupiedLabelBoxes.Add(chosenBox);
+                DrawLabel(page, callout, chosenAnchor, textHeight, chosenAlign, textColor);
+            }
+
+            private static void RenderRoutingPath(
+                Page page,
+                PointD[] path,
+                string routeKind,
+                string cableTag,
+                string label,
+                RectBox outerFrame,
+                List<RectBox> occupiedLabelBoxes)
             {
                 if (path == null || path.Length < 2) return;
+                bool isPower = routeKind == "Power";
+                bool isNetwork = routeKind == "Network";
+                short lineColor = isPower ? ColorDarkRed : (isNetwork ? ColorBlue : ColorDarkCyan);
                 int bestSegIndex = 1;
                 double bestSegLen = -1.0;
 
@@ -2604,7 +3179,7 @@ namespace EplanEngineering.Runtime
                     if (isPower)
                         DrawLine(page, a, b, ColorDarkRed, 0.35);
                     else
-                        EplanApiToolkit.DashedLineC(page, a, b, ColorDarkCyan, 0.24, 2.6, 1.5);
+                        EplanApiToolkit.DashedLineC(page, a, b, lineColor, 0.24, 2.6, 1.5);
 
                     double segLen = Math.Abs(b.X - a.X) + Math.Abs(b.Y - a.Y);
                     if (segLen > bestSegLen)
@@ -2645,14 +3220,16 @@ namespace EplanEngineering.Runtime
                     PointD p2 = path[bestSegIndex];
                     PointD mid = new PointD((p1.X + p2.X) / 2.0, (p1.Y + p2.Y) / 2.0);
                     bool horizontal = Near(p1.Y, p2.Y);
-                    PointD anchor = horizontal
-                        ? new PointD(mid.X, mid.Y + (isPower ? -2.2 : 2.2))
-                        : new PointD(mid.X + (isPower ? 2.4 : -2.4), mid.Y);
-                    var align = horizontal
-                        ? (isPower ? G.TextBase.JustificationType.TopCenter : G.TextBase.JustificationType.BottomCenter)
-                        : (isPower ? G.TextBase.JustificationType.MiddleLeft : G.TextBase.JustificationType.MiddleRight);
-                    DrawLabel(page, callout, anchor, isPower ? 1.5 : 1.4, align,
-                        isPower ? ColorDarkRed : ColorDarkCyan);
+                    PlaceNonOverlappingRouteCallout(
+                        page,
+                        callout,
+                        mid,
+                        horizontal,
+                        isPower,
+                        lineColor,
+                        isPower ? 1.5 : 1.4,
+                        outerFrame,
+                        occupiedLabelBoxes);
                 }
             }
 
@@ -2703,9 +3280,14 @@ namespace EplanEngineering.Runtime
                         EplanApiToolkit.DashedLineC(page, new PointD(symLeft, cy),
                             new PointD(symRight, cy), ColorDarkCyan, 0.24, 2.2, 1.2);
                     }
+                    else if (row.SymbolKind == "Network")
+                    {
+                        EplanApiToolkit.DashedLineC(page, new PointD(symLeft, cy),
+                            new PointD(symRight, cy), ColorBlue, 0.24, 2.2, 1.2);
+                    }
 
                     DrawLabel(page, row.Label, new PointD(tx + col1 + 2.5, cy), 1.45,
-                        G.TextBase.JustificationType.MiddleLeft, ColorBlack);
+                        G.TextBase.JustificationType.MiddleLeft, ColorBlue);
                 }
             }
         }

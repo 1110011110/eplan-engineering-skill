@@ -111,6 +111,8 @@ public static class R05ConstructorBuilder
         {
             SwitchTag = C + "105SW1", SwitchDescription = "工业以太网交换机", SwitchModelCaption = "SCALANCE XB008",
             SwitchPartNumber = SwitchPart, PreferredMacroVariant = 5, CoreMap = cores,
+            // Offline zero-library benchmark explicitly opts into pre-generated reference macros; production code keeps default false so missing vendor macros prompt the user
+            AllowProceduralFallback = true,
             FallbackMacroPath = Path.Combine(assets, "xb008-schematic.ema"),
             FallbackAnchorsJsonPath = Path.Combine(assets, "xb008-anchors.json"),
             PowerFeeds = new[]
@@ -140,6 +142,8 @@ public static class R05ConstructorBuilder
         D.BuildCabinetPanels(project, new D.CabinetPanelOptions
         {
             Frame = Frame, MacroDirectory = assets,
+            // Offline zero-library benchmark explicitly opts into pre-generated reference macros; production code keeps default false so missing vendor macros prompt the user
+            AllowProceduralFallback = true,
             Descriptions = new Dictionary<string, string>
             {
                 { "20QF1", "交流进线保护" }, { "20QF2", "直流支路保护" }, { "20PS1", "24 V 控制电源" },

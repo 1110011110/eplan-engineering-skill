@@ -453,7 +453,7 @@ namespace Eplan.EplApi.DataModel.MasterData
     {
         public static class Enums
         {
-            public enum RepresentationType { MultiLine = 1, ArticlePlacement = 6 }
+            public enum RepresentationType { MultiLine = 1, SingleLine = 2, PairCrossReference = 3, Overview = 4, Graphics = 5, ArticlePlacement = 6 }
             public enum NumerationMode { None = 0 }
         }
         public Enums.RepresentationType RepresentationType { get; private set; }
@@ -514,6 +514,12 @@ namespace Eplan.EplApi.DataModel.Graphics
     {
         public void Create(Page page) { page.AddPlacement(this); }
         public void SetArea(PointD bl, PointD tr) { Location = bl; }
+    }
+    public class Arc : GraphicalPlacement
+    {
+        public double Radius;
+        public void Create(Page page) { page.AddPlacement(this); }
+        public void SetCircle(PointD center, double radius) { Location = center; Radius = radius; }
     }
     public class TextBase : GraphicalPlacement
     {
@@ -609,6 +615,8 @@ namespace EplanEngineering.Runtime
         public enum SensorOutput { Pnp, Npn }
         public enum FieldOutputSide { HighSide, LowSide }
         public enum AcInletSystem { SinglePhaseThreeWire = 3, ThreePhaseFiveWire = 5 }
+        public enum AcInletLayoutStyle { R05BottomUp, TopDown }
+        public enum PowerCombLayoutStyle { R05Industrial, ClassicMirror }
         public enum DrivePowerSupplyKind { SinglePhase = 2, ThreePhase = 3 }
         public enum PinEdgeSide { Top, Bottom }
         public enum DriveKind { DirectOnLine, Reversing, StarDelta, Vfd, Servo }
@@ -719,6 +727,15 @@ namespace EplanEngineering.Runtime
             page.AddPlacement(t);
             return t;
         }
+        public static ConnectionDefinitionPoint AddWireNumber(Page page, string wireNumber, PointD at,
+            string color = null, bool visible = true, int variant = 0)
+        {
+            var cdp = new ConnectionDefinitionPoint { Page = page, Location = at, SymbolVariant = new SymbolVariant { SymbolName = "CDP" } };
+            cdp.Properties.CONNECTION_WIRENUMBER = wireNumber;
+            cdp.Properties.CONNECTION_DESIGNATION = wireNumber;
+            page.AddPlacement(cdp);
+            return cdp;
+        }
         public static Function AddCorner(Page page, PointD at, bool right, bool up)
         {
             var fn = new Function { Location = at, SymbolVariant = new SymbolVariant { SymbolName = "ANGLE" } };
@@ -757,20 +774,20 @@ namespace EplanEngineering.Runtime
         }
 
         // Stub config POCOs matching the real DSL constructors
-        public sealed class OverviewBlockSpec { public string Id { get; set; } public string Label { get; set; } public string Category { get; set; } public double GridX { get; set; } public double GridY { get; set; } public double WidthMm { get; set; } public double HeightMm { get; set; } public string Note { get; set; } public bool DashedBoundary { get; set; } }
+        public sealed class OverviewBlockSpec { public string Id { get; set; } public string Label { get; set; } public string Category { get; set; } public string ShapeKind; public string ZoneGroup; public double GridX { get; set; } public double GridY { get; set; } public double WidthMm { get; set; } public double HeightMm { get; set; } public string Note { get; set; } public bool DashedBoundary { get; set; } }
         public sealed class RoutingSegmentSpec { public string FromBlockId { get; set; } public string ToBlockId { get; set; } public string Kind { get; set; } public string Label { get; set; } public string CableTag { get; set; } public PointD[] Waypoints { get; set; } }
-        public sealed class OverviewAndRoutingConfig { public string Plant { get; set; } public string Location { get; set; } public string Frame { get; set; } public PointD BottomLeft { get; set; } public PointD TopRight { get; set; } public double GridMm { get; set; } public string MechanicalDxfPath { get; set; } public string MechanicalTitle { get; set; } public string MechanicalScaleNote { get; set; } public string DxfEvidence { get; set; } public string RoutingTitle { get; set; } public OverviewBlockSpec[] Blocks { get; set; } public RoutingSegmentSpec[] Routes { get; set; } public bool IncludeLegend { get; set; } }
+        public sealed class OverviewAndRoutingConfig { public string Plant { get; set; } public string Location { get; set; } public string Frame { get; set; } public PointD BottomLeft { get; set; } public PointD TopRight { get; set; } public double GridMm { get; set; } public string MechanicalDxfPath { get; set; } public string MechanicalTitle { get; set; } public string MechanicalScaleNote { get; set; } public string DxfEvidence { get; set; } public string RoutingTitle { get; set; } public OverviewBlockSpec[] Blocks { get; set; } public RoutingSegmentSpec[] Routes { get; set; } public bool IncludeLegend { get; set; } public string[] SummaryNotes; public string ZoneTitle; }
         public sealed class OverviewAndRoutingResult { public Page MechanicalPage { get; set; } public Page RoutingPage { get; set; } }
 
         public sealed class MainAcSpdConfig { public string Tag, PartNumber, Description, EarthPin, BackupBreakerTag, BackupBreakerPart, BackupBreakerDescription; public string[] InputPins, BackupBreakerPins; public int BackupBreakerPoles; }
-        public sealed class MainAcInletConfig { public PointD BottomLeft, TopRight; public double GridMm; public AcInletSystem System; public int BreakerPoles; public string UpstreamTag, UpstreamDescription, UpstreamPart, CableTag, CableType, CableLength, CablePart, StripTag, StripDescription, FeedTerminalPart, NeutralTerminalPart, EarthTerminalPart, BreakerTag, BreakerPart, BreakerDescription, WarningText, PinEvidence; public string[] UpstreamPins, CableCores, Terminals, BreakerPins, OutgoingNets, WireColors, StarSourceNets; public K.CableCoreMap CoreMap; public MainAcSpdConfig Spd; public bool IncludeWarningBox; }
+        public sealed class MainAcInletConfig { public PointD BottomLeft, TopRight; public double GridMm; public AcInletSystem System; public AcInletLayoutStyle LayoutStyle = AcInletLayoutStyle.R05BottomUp; public string SupplyCaption; public int BreakerPoles; public string UpstreamTag, UpstreamDescription, UpstreamPart, CableTag, CableType, CableLength, CablePart, StripTag, StripDescription, FeedTerminalPart, NeutralTerminalPart, EarthTerminalPart, BreakerTag, BreakerPart, BreakerDescription, WarningText, PinEvidence; public string[] UpstreamPins, CableCores, Terminals, BreakerPins, OutgoingNets, WireColors, StarSourceNets; public K.CableCoreMap CoreMap; public MainAcSpdConfig Spd; public bool IncludeWarningBox; }
 
         public sealed class AcFeederBranch { public string BreakerTag, BreakerPart, Description, NeutralSourceNet, NeutralOutgoingNet, PeSourceNet, PeOutgoingNet; public int Poles; public string[] BreakerPins, SourceNets, OutgoingNets, OutgoingColors, StarSourceNets; public bool IncludeNeutralBypass, IncludePe, Spare; }
         public sealed class AcFeederCombConfig { public PointD BottomLeft, TopRight; public double GridMm, MinBranchPitchMm, MaxBranchPitchMm; public string[] BusNets, BusColors; public AcFeederBranch[] Branches; public bool ContinueBusRight; public int MaxBranchesPerPage, StartPageCounter, PageStep; public string Plant, Location, Frame, TitlePrefix, PinEvidence; }
         public sealed class AcFeederPagesResult { public readonly List<Page> Pages = new List<Page>(); }
 
         public sealed class PowerCombBranch { public int Number, ReturnTargets, PositiveTargets; public string ReturnTerminal, PositiveTerminal, Destination; public bool Spare; }
-        public sealed class Power24VCombConfig { public PointD BottomLeft, TopRight; public double GridMm; public int Group; public string AcBreakerTag, SupplyTag, DcBreakerTag, StripTag, AcBreakerPart, SupplyPart, DcBreakerPart, EarthNetwork, EarthPin, ReturnPin, PositivePin, PinEvidence, Note, ReturnColor, PositiveColor; public string[] AcNetworks, AcSupplyPins, AcBreakerPins, DcBreakerPins; public bool ClassII; public PowerCombBranch[] Branches; }
+        public sealed class Power24VCombConfig { public PointD BottomLeft, TopRight; public double GridMm; public int Group; public PowerCombLayoutStyle LayoutStyle = PowerCombLayoutStyle.R05Industrial; public string SupplyMacroPath; public int SupplyMacroVariant; public string AcBreakerTag, SupplyTag, DcBreakerTag, StripTag, AcBreakerPart, SupplyPart, DcBreakerPart, EarthNetwork, EarthPin, ReturnPin, PositivePin, PinEvidence, Note, ReturnColor, PositiveColor, WireCrossSection, ReturnGroupCaption, PositiveGroupCaption; public string[] AcNetworks, AcSupplyPins, AcBreakerPins, DcBreakerPins, NoteLines; public bool ClassII; public PowerCombBranch[] Branches; }
         public sealed class Power24VSubBranchSpec { public int SubNumber, PositiveTargets, ReturnTargets; public string ReturnTerminal, PositiveTerminal, Destination; public bool Spare; }
         public sealed class Power24VSubDistributionSpec { public int ParentBranchNumber, PageNumber; public string TargetLocation, SubStripTag, SubPageTitle, FeedTerminalPart, StripDescription, PositiveColor, ReturnColor, Note; public Power24VSubBranchSpec[] SubBranches; }
         public sealed class Power24VSupplyUnitConfig { public int PageNumber, Group; public string Location, Title, FeedTerminalPart, NeutralTerminalPart, EarthTerminalPart, StripDescription; public Power24VCombConfig Comb; public Power24VSubDistributionSpec[] SubDistributions; }
@@ -785,14 +802,14 @@ namespace EplanEngineering.Runtime
         public sealed class DriveNetworkPort { public string PortPin, PeerNet, CableTag, CableType, Description; public PinEdgeSide Side; public bool IsStarSource; }
         public sealed class VfdBrakeResistorConfig { public string Tag, PartNumber, Description; public string[] DrivePins, ResistorPins; }
         public sealed class VfdControlPin { public string Pin, SignalNet, Description, WireColor; public PinEdgeSide Side; public bool IsStarSource; }
-        public sealed class MotorStarterColumnConfig { public PointD Origin; public string BreakerTag, ContactorTag, StripTag, CableTag, MotorTag, BreakerPart, ContactorPart, MotorPart, CablePart, CableType, CableLength, PinEvidence, ProtectionDescription, MotorDescription, CoilCommand, CoilReturn; public string[] Incoming, Terminals, Cores, BreakerPins, MainContactPins, MotorPins, CoilPins; public K.CableCoreMap CoreMap; }
+        public sealed class MotorStarterColumnConfig { public PointD Origin; public string BreakerTag, ContactorTag, StripTag, CableTag, MotorTag, BreakerPart, ContactorPart, MotorPart, CablePart, CableType, CableLength, PinEvidence, ProtectionDescription, MotorDescription, CoilCommand, CoilReturn, FieldLocationCaption; public string[] Incoming, Terminals, Cores, BreakerPins, MainContactPins, MotorPins, CoilPins, NoteLines; public K.CableCoreMap CoreMap; }
         public sealed class ReversingStarterConfig { public PointD Origin; public double GridMm; public string BreakerTag, BreakerPart, ProtectionDescription, ForwardContactorTag, ForwardContactorPart, ReverseContactorTag, ReverseContactorPart, StripTag, CableTag, CablePart, CableType, CableLength, MotorTag, MotorPart, MotorDescription, ForwardCommandNet, ReverseCommandNet, CoilReturnNet, PinEvidence; public string[] Incoming, BreakerPins, ForwardMainPins, ReverseMainPins, ForwardCoilPins, ReverseCoilPins, ForwardInterlockPins, ReverseInterlockPins, Terminals, Cores, MotorPins; public K.CableCoreMap CoreMap; }
         public sealed class StarDeltaStarterConfig { public PointD BottomLeft, TopRight; public double GridMm; public string BreakerTag, BreakerPart, ProtectionDescription, MainContactorTag, MainContactorPart, DeltaContactorTag, DeltaContactorPart, StarContactorTag, StarContactorPart, TimerTag, TimerPart, TimerDescription, StripTag, CableTag, CablePart, CableType, CableLength, MotorTag, MotorPart, MotorDescription, StartCommandNet, CoilReturnNet, MotorEarthPin, PinEvidence; public string[] Incoming, BreakerPins, MainContactorPins, DeltaContactorPins, StarContactorPins, MainCoilPins, DeltaCoilPins, StarCoilPins, TimerCoilPins, TimerStarPins, TimerDeltaPins, StarInterlockPins, DeltaInterlockPins, Terminals, Cores, MotorPrimaryPins, MotorSecondaryPins; public K.CableCoreMap CoreMap; }
-        public sealed class VfdDriveConfig { public PointD BottomLeft, TopRight; public double GridMm, PowerPinPitchMm, ControlPinPitchMm, SectionGapMm, SidePaddingMm, MinBoxWidthMm, BoxHeightMm; public DrivePowerSupplyKind PowerSupply; public string DriveTag, DrivePart, DriveDescription, BreakerTag, BreakerPart, BreakerDescription, ContactorTag, ContactorPart, ContactorCoilCommandNet, ContactorCoilReturnNet, EarthIncomingNet, InputEarthPin, StripTag, FeedTerminalPart, EarthTerminalPart, CableTag, CableType, CableLength, CablePart, MotorTag, MotorPart, MotorDescription, PinEvidence; public string[] BreakerPins, ContactorMainPins, ContactorCoilPins, PowerIncomingNets, PowerInputPins, PowerOutputPins, Terminals, CableCores, MotorPins; public VfdBrakeResistorConfig BrakeResistor; public VfdControlPin[] ControlPins; public DriveNetworkPort[] NetworkPorts; public bool ShieldedMotorCable; public K.CableCoreMap CoreMap; }
+        public sealed class VfdDriveConfig { public PointD BottomLeft, TopRight; public double GridMm, PowerPinPitchMm, ControlPinPitchMm, SectionGapMm, SidePaddingMm, MinBoxWidthMm, BoxHeightMm; public DrivePowerSupplyKind PowerSupply; public string DriveTag, DrivePart, DriveDescription, DriveMacroPath, BreakerTag, BreakerPart, BreakerDescription, ContactorTag, ContactorPart, ContactorCoilCommandNet, ContactorCoilReturnNet, EarthIncomingNet, InputEarthPin, StripTag, FeedTerminalPart, EarthTerminalPart, CableTag, CableType, CableLength, CablePart, MotorTag, MotorPart, MotorDescription, PinEvidence; public int DriveMacroVariant; public string[] BreakerPins, ContactorMainPins, ContactorCoilPins, PowerIncomingNets, PowerInputPins, PowerOutputPins, Terminals, CableCores, MotorPins, NoteLines; public VfdBrakeResistorConfig BrakeResistor; public VfdControlPin[] ControlPins; public DriveNetworkPort[] NetworkPorts; public bool ShieldedMotorCable; public K.CableCoreMap CoreMap; }
         public sealed class ServoBrakeConfig { public string RelayTag, RelayPart, RelayDescription, CoilCommandNet, CoilReturnNet, BrakeSupplyNet, BrakeReturnNet, BrakeCoilTag, BrakeDescription, BrakeCableTag, BrakeCableType, BrakeCableLength, BrakeCablePart; public string[] DriveBrakeCommandPins, RelayCoilPins, RelayContactPins, MotorBrakePins, BrakeCableCores; public bool CompositePowerCable; }
         public sealed class ServoEncoderConfig { public string CableTag, CableType, CableLength, CablePart, EncoderTag, EncoderPart, EncoderDescription; public int WireCount; public string[] DrivePins, MotorEncoderPins, CoreIds; public bool UseStrandHarness; }
         public sealed class ServoStoConfig { public string Channel1Pin, Channel1Net, Channel2Pin, Channel2Net; public string[] CommonPins, CommonNets; public PinEdgeSide Side; }
-        public sealed class ServoDriveConfig { public PointD BottomLeft, TopRight; public double GridMm, PowerPinPitchMm, ControlPinPitchMm, SectionGapMm, SidePaddingMm, MinBoxWidthMm, BoxHeightMm; public DrivePowerSupplyKind PowerSupply; public string DriveTag, DrivePart, DriveDescription, BreakerTag, BreakerPart, BreakerDescription, EarthIncomingNet, InputEarthPin, ControlBreakerTag, ControlBreakerPart, MotorTag, MotorPart, MotorDescription, PowerCableTag, PowerCableType, PowerCableLength, PowerCablePart, PinEvidence; public string[] BreakerPins, PowerIncomingNets, PowerInputPins, ControlPowerNets, ControlPowerPins, ControlBreakerPins, MotorOutputPins, MotorPins, PowerCableCores; public K.CableCoreMap CoreMap; public ServoBrakeConfig Brake; public ServoEncoderConfig Encoder; public ServoStoConfig Sto; public DriveNetworkPort[] NetworkPorts; public VfdControlPin[] AuxControlPins; }
+        public sealed class ServoDriveConfig { public PointD BottomLeft, TopRight; public double GridMm, PowerPinPitchMm, ControlPinPitchMm, SectionGapMm, SidePaddingMm, MinBoxWidthMm, BoxHeightMm; public DrivePowerSupplyKind PowerSupply; public string DriveTag, DrivePart, DriveDescription, DriveMacroPath, KitNote, FieldLocationCaption, BreakerTag, BreakerPart, BreakerDescription, EarthIncomingNet, InputEarthPin, ControlBreakerTag, ControlBreakerPart, MotorTag, MotorPart, MotorDescription, PowerCableTag, PowerCableType, PowerCableLength, PowerCablePart, PinEvidence; public int DriveMacroVariant; public string[] BreakerPins, PowerIncomingNets, PowerInputPins, ControlPowerNets, ControlPowerPins, ControlBreakerPins, MotorOutputPins, MotorPins, PowerCableCores, HarnessCheckNotes; public K.CableCoreMap CoreMap; public ServoBrakeConfig Brake; public ServoEncoderConfig Encoder; public ServoStoConfig Sto; public DriveNetworkPort[] NetworkPorts; public VfdControlPin[] AuxControlPins; }
         public sealed class DriveBatchEntry { public DriveKind Kind; public string Label; public MotorStarterColumnConfig DirectOnLine; public ReversingStarterConfig Reversing; public StarDeltaStarterConfig StarDelta; public VfdDriveConfig Vfd; public ServoDriveConfig Servo; }
         public sealed class DriveBatchConfig { public string Plant, Location, Frame; public int StartPageCounter, PageStep, MaxDirectOnLinePerPage, MaxReversingPerPage; public PointD BottomLeft, TopRight; public double GridMm, DirectOnLineMinPitchMm, DirectOnLineMaxPitchMm, ReversingMinPitchMm, ReversingMaxPitchMm; public bool GroupByKind; public DriveBatchEntry[] Entries; }
         public sealed class PlannedDriveSlot { public int EntryIndex; public DriveBatchEntry Entry; }
@@ -822,7 +839,7 @@ namespace EplanEngineering.Runtime
         public sealed class AnalogChannelConfig { public PointD Origin; public string DeviceTag, Description, PartNumber, PlcTag, PlcPlug, PlcPositivePin, PlcNegativePin, PlcThirdPin, Address, StripTag, ShieldTerminal, SupplyNet, ReturnNet, FieldLocation, ShieldEarthNet, PositiveSignalNet, NegativeSignalNet, ThirdSignalNet, ArticleVariant; public AnalogSignalKind SignalKind; public string[] TerminalNumbers, DevicePins; public FieldCableConfig Cable; public bool UseCrossPageInterruptions; public double GridMm, LanePitchMm; }
         public sealed class PlcPowerPinSpec { public string Plug, Pin, Label, NetName; public bool UpperSide; public short Group, Kind; }
         public sealed class PlcChannelSpec { public PlcChannelRole Role; public string Plug, Pin, Address, Description, FieldDeviceTag, FieldPartNumber, TerminalNumber, WireNumber, CommonNet, OutputContactPageNet, RelayContactTargetNet, CableGroup, FieldBoxCaption, SecondPin, ThirdPin, ShieldTerminal, ShieldEarthNet, SensorPositiveNet, SensorZeroNet, FieldPartVariant; public PlcFieldDeviceKind FieldKind; public string[] FieldPins, ExtraTerminalNumbers, RelayContactPins; public AnalogSignalKind? AnalogKind; }
-        public sealed class PlcStationConfig { public string Plant, Location, FieldLocation, Frame, PageTitlePrefix, PlcTag, PlcDescription, PlcPartNumber, PlcArticleVariant, StripTag, StripDescription, TerminalPartNumber, CableTagPrefix, CableType, CableLength, CablePartNumber; public int StartPageNumber, MaxChannelsPerSide; public K.CableCoreMap CoreMap; public double GridMm, AreaLeft, AreaRight, AreaBottom, AreaTop, MinColumnPitchMm, MaxColumnPitchMm, PowerPinPitchMm, BoxBottomY, BoxTopY; public bool RepeatPowerPinsOnAllPages; public PlcPowerPinSpec[] PowerPins; public PlcChannelSpec[] Channels; }
+        public sealed class PlcStationConfig { public string Plant, Location, FieldLocation, Frame, PageTitlePrefix, PlcTag, PlcDescription, PlcPartNumber, PlcArticleVariant, StripTag, StripDescription, TerminalPartNumber, CableTagPrefix, CableType, CableLength, CablePartNumber; public int StartPageNumber, MaxChannelsPerSide; public K.CableCoreMap CoreMap; public double GridMm, AreaLeft, AreaRight, AreaBottom, AreaTop, MinColumnPitchMm, MaxColumnPitchMm, PowerPinPitchMm, BoxBottomY, BoxTopY; public bool RepeatPowerPinsOnAllPages; public bool PlacePowerPinsOnRight { get; set; } public string UpperZoneCaption { get; set; } public string LowerZoneCaption { get; set; } public PlcPowerPinSpec[] PowerPins; public PlcChannelSpec[] Channels; }
 
         public sealed class DoubleCoilCylinderConfig { public string StationName, ValveTag, ValvePartNumber, ValveDescription, ExtendCoilLabel, RetractCoilLabel, ExtendDoNet, RetractDoNet, CommonNet, CableTag, CableType, CableLength, CablePartNumber, ExtendSensorTag, ExtendSensorPart, ExtendSensorDiNet, RetractSensorTag, RetractSensorPart, RetractSensorDiNet, SensorPositiveNet, SensorZeroNet, SensorCableTag, SensorCableType, SensorCableLength, SensorCablePart, StripTag, PinEvidence; public FieldOutputSide OutputSide; public string[] ExtendCoilPins, RetractCoilPins, ExtendTerminals, RetractTerminals, ValveCores, ExtendSensorPins, ExtendSensorTerminals, RetractSensorPins, RetractSensorTerminals, SensorCableCores; public SensorOutput SensorOutput; public int[] SensorNativePinIndices; public bool SensorMagnetic; public int SensorVariant; }
         public sealed class SensorFeedbackEntry { public string DeviceTag, Description, PartNumber, PositiveNet, DiNet, ZeroNet, CableTag, CableType, CableLength, CablePartNumber, PinEvidence; public SensorOutput Output; public bool Magnetic, NormallyClosed; public int Variant; public string[] DevicePins, TerminalNumbers, CableCores; public int[] NativePinIndices; }
@@ -831,7 +848,7 @@ namespace EplanEngineering.Runtime
         public sealed class SensorClusterConfig { public string ClusterName, PositiveNet, ZeroNet, CableTag, CableType, CableLength, CablePartNumber, StripTag; public string[] CableCores; public SensorClusterItem[] Sensors; }
         public sealed class HeaterZoneConfig { public string ZoneName, BreakerTag, BreakerPart, EarthNet, SsrTag, SsrPart, SsrDescription, ControlDoNet, ControlReturnNet, HeaterTag, HeaterPart, HeaterDescription, CableTag, CableType, CableLength, CablePartNumber, TempSensorTag, TempSensorPart, TempSensorDescription, TempSensorKind, TempCableTag, TempCableType, TempCableLength, TempCablePart, TempShieldTerminal, StripTag, PinEvidence; public int BreakerPoles; public string[] BreakerPins, AcFeedNets, SsrLoadPins, SsrControlPins, HeaterPins, Terminals, CableCores, TempSensorPins, TempTerminals, TempSignalNets, TempCableCores; }
         public sealed class FieldMechanismEntry { public FieldMechanismKind Kind; public string Label; public DoubleCoilCylinderConfig DoubleCoilCylinder; public SingleCoilValveMechanismConfig SingleCoilValve; public SensorClusterConfig SensorCluster; public HeaterZoneConfig HeaterZone; }
-        public sealed class FieldMechanismBatchConfig { public string Plant, Location, FieldLocation, Frame, PageTitlePrefix, StripTagPrefix, FeedTerminalPart, NeutralTerminalPart, EarthTerminalPart; public int StartPageNumber, PageStep, MaxColumnsPerPage; public PointD BottomLeft, TopRight; public double GridMm; public K.CableCoreMap CoreMap; public FieldMechanismEntry[] Entries; }
+        public sealed class FieldMechanismBatchConfig { public string Plant, Location, FieldLocation, Frame, PageTitlePrefix, StripTagPrefix, FeedTerminalPart, NeutralTerminalPart, EarthTerminalPart; public int StartPageNumber, PageStep, MaxColumnsPerPage; public PointD BottomLeft, TopRight; public double GridMm; public string[] NoteLines; public K.CableCoreMap CoreMap; public FieldMechanismEntry[] Entries; }
         public sealed class FieldMechanismBatchResult { public Page[] Pages; }
 
         public sealed class SafetyEmergencyStopSpec { public string DeviceTag, Description, PartNumber, Location, AuxMonitorDiNet, AuxMonitorPositiveNet, CableTag, CableType, CablePartNumber; public string[] Channel1Pins, Channel2Pins, TerminalsCh1, TerminalsCh2, AuxMonitorPins; }
@@ -840,14 +857,14 @@ namespace EplanEngineering.Runtime
         public sealed class SafetyEdmContactSpec { public string ContactorTag, Description; public string[] Pins; }
         public sealed class SafetyOutputZoneSpec { public string ZoneName, OutputFeed1Net, OutputFeed2Net, Sto1Net, Sto2Net, Contactor1Tag, Contactor1Part, Contactor2Tag, Contactor2Part, CoilReturnNet; public string[] Channel1OutputPins, Channel2OutputPins, TargetDescriptions; public int TargetCount; }
         public sealed class SafetyPlcChannelSpec { public string ChannelName, Plug, PinCh1, PinCh2, AddressCh1, AddressCh2, TestPulsePin1, TestPulsePin2, NetCh1, NetCh2, Description; public bool IsOutput; }
-        public sealed class SafetySystemConfig { public string Plant, Location, FieldLocation, Frame, PageTitlePrefix, ControllerTag, ControllerPartNumber, ControllerDescription, SupplyNet, ZeroNet, StripTagPrefix, FeedTerminalPart, EarthTerminalPart, ResetButtonTag, ResetButtonPart, AuxMonitorNet, PinEvidence, SafetyCategoryNote; public int StartPageNumber, MaxInputStationsPerPage, MaxOutputZonesPerPage; public SafetyControllerKind ControllerKind; public string[] SupplyPins, ResetButtonPins, ResetLoopPins, AuxMonitorPins; public SafetyEmergencyStopSpec[] EmergencyStops; public SafetyDoorSpec[] SafetyDoors; public SafetyLightCurtainSpec[] LightCurtains; public SafetyEdmContactSpec[] EdmContacts; public SafetyOutputZoneSpec[] OutputZones; public SafetyPlcChannelSpec[] PlcChannels; public PointD BottomLeft, TopRight; public double GridMm; public K.CableCoreMap CoreMap; }
+        public sealed class SafetySystemConfig { public string Plant, Location, FieldLocation, Frame, PageTitlePrefix, ControllerTag, ControllerPartNumber, ControllerDescription, ControllerMacroPath, SupplyNet, ZeroNet, StripTagPrefix, FeedTerminalPart, EarthTerminalPart, ResetButtonTag, ResetButtonPart, AuxMonitorNet, PinEvidence, SafetyCategoryNote; public int StartPageNumber, MaxInputStationsPerPage, MaxOutputZonesPerPage, ControllerMacroVariant; public bool UseR05CompactLayout = true; public SafetyControllerKind ControllerKind; public string[] SupplyPins, ResetButtonPins, ResetLoopPins, AuxMonitorPins, NoteLines; public SafetyEmergencyStopSpec[] EmergencyStops; public SafetyDoorSpec[] SafetyDoors; public SafetyLightCurtainSpec[] LightCurtains; public SafetyEdmContactSpec[] EdmContacts; public SafetyOutputZoneSpec[] OutputZones; public SafetyPlcChannelSpec[] PlcChannels; public PointD BottomLeft, TopRight; public double GridMm; public K.CableCoreMap CoreMap; }
         public sealed class SafetySystemResult { public Page[] Pages; }
 
         public sealed class OperatorDoorDeviceSpec { public string DeviceTag { get; set; } public OperatorDeviceKind Kind { get; set; } public string Description { get; set; } public string PartNumber { get; set; } public string ArticleVariant { get; set; } public double FaceWidthMm { get; set; } public double FaceHeightMm { get; set; } public DoorCutoutShape CutoutShape { get; set; } public double CutoutWidthMm { get; set; } public double CutoutHeightMm { get; set; } public int RowGroup { get; set; } public string PositiveNet { get; set; } public string ZeroNet { get; set; } public string EarthNet { get; set; } public string DiNet { get; set; } public string SecondDiNet { get; set; } public string[] ContactPins { get; set; } public string[] SecondContactPins { get; set; } public string LampDoNet { get; set; } public string[] LampPins { get; set; } public string LampColor { get; set; } public string[] TierNets { get; set; } public string[] TierLabels { get; set; } public string[] TierPins { get; set; } public string CommonPin { get; set; } public string[] SupplyPins { get; set; } public string EarthPin { get; set; } public string SupplyBreakerTag { get; set; } public string SupplyBreakerPart { get; set; } public string IpAddress { get; set; } public string[] Terminals { get; set; } public string PinEvidence { get; set; } }
-        public sealed class OperatorDoorConfig { public string Plant { get; set; } public string CabinetLocation { get; set; } public string DoorLocation { get; set; } public string Frame { get; set; } public string LegendForm { get; set; } public int SchematicStartPage { get; set; } public string SchematicTitlePrefix { get; set; } public int DoorLayoutPage { get; set; } public string DoorLayoutTitle { get; set; } public double DoorWidthMm { get; set; } public double DoorHeightMm { get; set; } public double DoorMarginMm { get; set; } public double HorizontalPitchMm { get; set; } public double VerticalPitchMm { get; set; } public string DxfOverlayPath { get; set; } public PointD DxfOverlayOffset { get; set; } public double DxfOverlayScale { get; set; } public string StripTag { get; set; } public string FeedTerminalPart { get; set; } public string EarthTerminalPart { get; set; } public string DoorCableTag { get; set; } public string DoorCableType { get; set; } public string DoorCableLength { get; set; } public string DoorCablePartNumber { get; set; } public K.CableCoreMap CoreMap { get; set; } public string MacroDirectory { get; set; } public PointD SchematicBottomLeft { get; set; } public PointD SchematicTopRight { get; set; } public double GridMm { get; set; } public int MaxSchematicColumnsPerPage { get; set; } public bool GenerateSchematic { get; set; } public bool GenerateDoorLayout { get; set; } public OperatorDoorDeviceSpec[] Devices { get; set; } }
+        public sealed class OperatorDoorConfig { public string Plant { get; set; } public string CabinetLocation { get; set; } public string DoorLocation { get; set; } public string Frame { get; set; } public string LegendForm { get; set; } public int SchematicStartPage { get; set; } public string SchematicTitlePrefix { get; set; } public int DoorLayoutPage { get; set; } public string DoorLayoutTitle { get; set; } public double DoorWidthMm { get; set; } public double DoorHeightMm { get; set; } public double DoorMarginMm { get; set; } public double HorizontalPitchMm { get; set; } public double VerticalPitchMm { get; set; } public string DxfOverlayPath { get; set; } public PointD DxfOverlayOffset { get; set; } public double DxfOverlayScale { get; set; } public string StripTag { get; set; } public string FeedTerminalPart { get; set; } public string EarthTerminalPart { get; set; } public string DoorCableTag { get; set; } public string DoorCableType { get; set; } public string DoorCableLength { get; set; } public string DoorCablePartNumber { get; set; } public K.CableCoreMap CoreMap { get; set; } public string MacroDirectory { get; set; } public PointD SchematicBottomLeft { get; set; } public PointD SchematicTopRight { get; set; } public double GridMm { get; set; } public int MaxSchematicColumnsPerPage { get; set; } public bool GenerateSchematic { get; set; } public bool GenerateDoorLayout { get; set; } public bool AllowProceduralFallback { get; set; } public string HmiMacroPath; public int HmiMacroVariant; public string[] HmiNoteLines; public string[] DoorNoteLines; public OperatorDoorDeviceSpec[] Devices { get; set; } }
         public sealed class OperatorDoorResult { public Page[] SchematicPages { get; set; } public Page DoorPage { get; set; } }
 
-        public sealed class CabinetPanelOptions { public string Frame { get; set; } public string LegendForm { get; set; } public string MacroDirectory { get; set; } public double PlateWidthMm { get; set; } public double PlateHeightMm { get; set; } public double ShellWidthMm { get; set; } public double ShellHeightMm { get; set; } public int StartPageNumber { get; set; } public double DuctHeightMm { get; set; } public double MinDuctClearanceMm { get; set; } public double DeviceGapMm { get; set; } public double TerminalStripGapMm { get; set; } public double SideMarginMm { get; set; } public double TopBottomMarginMm { get; set; } public int MaxLegendRowsPerPage { get; set; } public bool GroupTerminalStrips { get; set; } public bool IncludeIoReserve { get; set; } public double IoReserveWidthMm { get; set; } public string[] ZoneLabels { get; set; } public IDictionary<string, string> Descriptions { get; set; } public string CabinetPrefix { get; set; } }
+        public sealed class CabinetPanelOptions { public string Frame { get; set; } public string LegendForm { get; set; } public string MacroDirectory { get; set; } public double PlateWidthMm { get; set; } public double PlateHeightMm { get; set; } public double ShellWidthMm { get; set; } public double ShellHeightMm { get; set; } public int StartPageNumber { get; set; } public double DuctHeightMm { get; set; } public double MinDuctClearanceMm { get; set; } public double DeviceGapMm { get; set; } public double TerminalStripGapMm { get; set; } public double SideMarginMm { get; set; } public double TopBottomMarginMm { get; set; } public int MaxLegendRowsPerPage { get; set; } public bool GroupTerminalStrips { get; set; } public bool IncludeIoReserve { get; set; } public double IoReserveWidthMm { get; set; } public string[] ZoneLabels { get; set; } public IDictionary<string, string> Descriptions { get; set; } public string CabinetPrefix { get; set; } public bool AllowProceduralFallback { get; set; } public bool DrawR05DuctDiagonals { get; set; } public bool DrawDinRails { get; set; } public bool AlternateDenseItemNumbers { get; set; } public string SheetHeaderText { get; set; } public string DuctSpecLabel { get; set; } }
         public sealed class CabinetPanelPageSummary { public string PageName { get; set; } public Page Page { get; set; } }
         public sealed class CabinetPanelResult { public IList<CabinetPanelPageSummary> Pages { get; set; } }
 
@@ -1038,6 +1055,8 @@ public static class Program
         Check(!D.ValidateBlueprintJson("{\"schemaVersion\":1,\"project\":{\"plant\":\"COMMON\"}}").Valid, "COMMON plant rejected");
         Check(!D.ValidateBlueprintJson("{\"schemaVersion\":1,\"project\":{\"plant\":\"LINE01\"},\"bogusSection\":{}}").Valid, "unknown section rejected");
         Check(!D.ValidateBlueprintJson("{\"schemaVersion\":1,\"project\":{\"plant\":\"LINE01\"},\"drives\":{\"entries\":[{\"kind\":\"Rocket\"}]}}").Valid, "invalid DriveKind rejected");
+        Check(!D.ValidateBlueprintJson("{\"schemaVersion\":1,\"project\":{\"plant\":\"LINE01\"},\"acInlets\":[{\"layoutStyle\":\"BadStyle\"}]}").Valid, "invalid AcInletLayoutStyle rejected");
+        Check(!D.ValidateBlueprintJson("{\"schemaVersion\":1,\"project\":{\"plant\":\"LINE01\"},\"dcPowerTree\":{\"supplies\":[{\"comb\":{\"layoutStyle\":\"BadComb\"}}]}}").Valid, "invalid PowerCombLayoutStyle rejected");
         Check(!D.ValidateBlueprintJson("{\"schemaVersion\":1,\"project\":{\"plant\":\"LINE01\",\"bottomLeft\":[100,100],\"topRight\":[50,50]}}").Valid, "inverted area rejected");
     }
 
@@ -1134,7 +1153,31 @@ public static class Program
             }
         };
 
-        var res = D.BuildProjectFromBlueprintFile(proj, examplePath);
+        // With example blueprint's safe default allowProceduralFallback=false and zero vendor macros on disk,
+        // atomic preflight MUST refuse BEFORE creating a single page!
+        var refusalProj = new Project();
+        string refusalMessage = null;
+        try
+        {
+            D.BuildProjectFromBlueprintFile(refusalProj, examplePath);
+        }
+        catch (InvalidOperationException ex)
+        {
+            refusalMessage = ex.Message;
+        }
+        Check(refusalMessage != null && refusalMessage.Contains("MISSING_VENDOR_MACRO_USER_DECISION_REQUIRED"),
+            "default allowProceduralFallback=false must fail with MISSING_VENDOR_MACRO_USER_DECISION_REQUIRED, got: " + (refusalMessage ?? "<none>"));
+        Check(refusalProj.Pages.Length == 0,
+            "Atomic preflight must create ZERO pages on refusal, got: " + refusalProj.Pages.Length);
+        Check(D.BuilderCalls.Count == 0,
+            "Atomic preflight must invoke ZERO page builders before refusal, got: " + String.Join(",", D.BuilderCalls));
+
+        D.BuilderCalls.Clear();
+        D.CapturedConfigs.Clear();
+        var res = D.BuildProjectFromBlueprintFile(proj, examplePath, new D.ProjectBlueprintBuildOptions
+        {
+            AllowProceduralFallback = true
+        });
         Check(res.Passed, "example build passed");
         Check(res.Plant == "LINE01", "result.Plant == LINE01");
         Check(res.HydratedArticles == 30, "expected 30 hydrated articles, got " + res.HydratedArticles);
@@ -1152,6 +1195,163 @@ public static class Program
         var page50 = proj.PagesList.Single(p => p.Name.EndsWith("/50", StringComparison.Ordinal));
         Check(page50.Functions.OfType<TerminalStrip>().Any(ts => ts.Name == "=LINE01+c01-50XT1"),
             "DirectOnLine strip =LINE01+c01-50XT1 finalized");
+
+        // Verify all new R05 blueprint fields propagated accurately into DSL configs
+        var ovCfg = (D.OverviewAndRoutingConfig)D.CapturedConfigs["overview"];
+        Check(!String.IsNullOrWhiteSpace(ovCfg.ZoneTitle), "overview.ZoneTitle wired");
+        Check(ovCfg.SummaryNotes != null && ovCfg.SummaryNotes.Length >= 2, "overview.SummaryNotes wired");
+        Check(ovCfg.Blocks[0].ShapeKind == "Cabinet" && ovCfg.Blocks[1].ShapeKind == "Press", "overview.Blocks[].ShapeKind wired");
+        Check(!String.IsNullOrWhiteSpace(ovCfg.Blocks[0].ZoneGroup), "overview.Blocks[].ZoneGroup wired");
+
+        var inletCfg = (D.MainAcInletConfig)D.CapturedConfigs["acInlet"];
+        Check(inletCfg.LayoutStyle == D.AcInletLayoutStyle.R05BottomUp, "acInlet.LayoutStyle wired");
+        Check(!String.IsNullOrWhiteSpace(inletCfg.SupplyCaption), "acInlet.SupplyCaption wired");
+
+        var dcCfg = (D.Power24VTreeConfig)D.CapturedConfigs["dcPowerTree"];
+        var combCfg = dcCfg.Supplies[0].Comb;
+        Check(combCfg.LayoutStyle == D.PowerCombLayoutStyle.R05Industrial, "dcPowerTree comb.LayoutStyle wired");
+        Check(combCfg.WireCrossSection == "1.5mm²", "dcPowerTree comb.WireCrossSection wired");
+        Check(combCfg.NoteLines != null && combCfg.NoteLines.Length >= 2, "dcPowerTree comb.NoteLines wired");
+        Check(!String.IsNullOrWhiteSpace(combCfg.ReturnGroupCaption) && !String.IsNullOrWhiteSpace(combCfg.PositiveGroupCaption),
+            "dcPowerTree comb group captions wired");
+
+        var drvCfg = (D.DriveBatchConfig)D.CapturedConfigs["drives"];
+        Check(!String.IsNullOrWhiteSpace(drvCfg.Entries[0].DirectOnLine.FieldLocationCaption), "DOL FieldLocationCaption wired");
+        Check(drvCfg.Entries[0].DirectOnLine.NoteLines != null && drvCfg.Entries[0].DirectOnLine.NoteLines.Length >= 1, "DOL NoteLines wired");
+
+        var plcCfg = (D.PlcStationConfig)D.CapturedConfigs["plcStation"];
+        Check(plcCfg.PlacePowerPinsOnRight, "plcStation.PlacePowerPinsOnRight wired");
+        Check(!String.IsNullOrWhiteSpace(plcCfg.UpperZoneCaption) && !String.IsNullOrWhiteSpace(plcCfg.LowerZoneCaption),
+            "plcStation zone captions wired");
+
+        var mechCfg = (D.FieldMechanismBatchConfig)D.CapturedConfigs["fieldMechanisms"];
+        Check(mechCfg.NoteLines != null && mechCfg.NoteLines.Length >= 1, "fieldMechanisms.NoteLines wired");
+
+        var safetyCfg = (D.SafetySystemConfig)D.CapturedConfigs["safety"];
+        Check(safetyCfg.UseR05CompactLayout, "safety.UseR05CompactLayout wired");
+        Check(safetyCfg.NoteLines != null && safetyCfg.NoteLines.Length >= 1, "safety.NoteLines wired");
+
+        var opCfg = (D.OperatorDoorConfig)D.CapturedConfigs["operatorDoors"];
+        Check(opCfg.AllowProceduralFallback, "operatorDoors.AllowProceduralFallback received effective true");
+        Check(opCfg.HmiNoteLines != null && opCfg.HmiNoteLines.Length >= 1, "operatorDoors.HmiNoteLines wired");
+        Check(opCfg.DoorNoteLines != null && opCfg.DoorNoteLines.Length >= 1, "operatorDoors.DoorNoteLines wired");
+
+        var panelCfg = (D.CabinetPanelOptions)D.CapturedConfigs["panels"];
+        Check(panelCfg.AllowProceduralFallback, "panels.AllowProceduralFallback received effective true");
+        Check(panelCfg.DrawR05DuctDiagonals && panelCfg.DrawDinRails && panelCfg.AlternateDenseItemNumbers,
+            "panels R05 toggles wired");
+        Check(!String.IsNullOrWhiteSpace(panelCfg.SheetHeaderText) && !String.IsNullOrWhiteSpace(panelCfg.DuctSpecLabel),
+            "panels SheetHeaderText and DuctSpecLabel wired");
+    }
+
+    private static void TestStrictFallbackPolicy()
+    {
+        // 1) Hydrate stage must throw when any part has source=needs_user_decision and AllowProceduralFallback=false
+        string bpNeedsDecision = "{"
+            + "\"schemaVersion\":1,"
+            + "\"project\":{\"plant\":\"CELL03\",\"location\":\"c01\",\"allowProceduralFallback\":false,"
+            + "\"articles\":[{\"partNumber\":\"GEN.MISSING-01\",\"source\":\"needs_user_decision\",\"requiresUserDecision\":true}]},"
+            + "\"operatorDoors\":[{\"schematicStartPage\":700,\"doorLayoutPage\":805,\"hmiMacroPath\":\"hmi.ema\",\"hmiMacroVariant\":2,\"devices\":[{\"deviceTag\":\"700HMI1\",\"kind\":\"HmiPanel\"}]}],"
+            + "\"panels\":{\"startPageNumber\":800}"
+            + "}";
+        ExpectThrows<InvalidOperationException>(
+            () => D.BuildProjectFromBlueprintJson(new Project(), bpNeedsDecision),
+            "needs_user_decision article throws when allowProceduralFallback=false");
+
+        // 2) With explicit AllowProceduralFallback=true (CLI override), HydrateOptions.ThrowOnNeedsUserDecision=false
+        D.CapturedConfigs.Clear();
+        var resAllowed = D.BuildProjectFromBlueprintJson(new Project(), bpNeedsDecision,
+            new D.ProjectBlueprintBuildOptions { AllowProceduralFallback = true });
+        Check(resAllowed.NeedsUserDecisionCount == 1, "NeedsUserDecisionCount recorded when fallback allowed");
+        Check(resAllowed.NeedsUserDecisionParts.Length == 1 && resAllowed.NeedsUserDecisionParts[0].Contains("GEN.MISSING-01"),
+            "NeedsUserDecisionParts populated");
+        var opAllowed = (D.OperatorDoorConfig)D.CapturedConfigs["operatorDoors"];
+        Check(opAllowed.AllowProceduralFallback && opAllowed.HmiMacroVariant == 2 && opAllowed.HmiMacroPath.EndsWith("hmi.ema", StringComparison.OrdinalIgnoreCase),
+            "operatorDoors macro path/variant and AllowProceduralFallback wired");
+        var panelAllowed = (D.CabinetPanelOptions)D.CapturedConfigs["panels"];
+        Check(panelAllowed.AllowProceduralFallback, "panels.AllowProceduralFallback true when CLI override set");
+
+        // 3) Atomic preflight checks network (RT=1), operatorDoors (RT=6), and panels (RT=6) BEFORE any page is created,
+        //    and passes cleanly with AllowProceduralFallback=false when healthy vendor .ema files exist on disk!
+        string tmpMacros = Path.Combine(Path.GetTempPath(), "preflight_macros_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tmpMacros);
+        try
+        {
+            string healthyRt1Only = "<EplanPxfRoot Type=\"WindowMacro\"><MacroVariant MacroFuncType=\"1\" VariantId=\"0\"><O4><O89 A1651=\"0/0\" A1652=\"40/60\"/><O31 A531=\"2/5\" A532=\"38/5\"/></O4></MacroVariant></EplanPxfRoot>";
+            string healthyRt1AndRt6 = "<EplanPxfRoot Type=\"WindowMacro\">"
+                + "<MacroVariant MacroFuncType=\"1\" VariantId=\"0\"><O4><O89 A1651=\"0/0\" A1652=\"40/60\"/><O31 A531=\"2/5\" A532=\"38/5\"/></O4></MacroVariant>"
+                + "<MacroVariant MacroFuncType=\"6\" VariantId=\"0\"><O4><O89 A1651=\"0/0\" A1652=\"45/100\"/><O31 A531=\"2/5\" A532=\"43/5\"/></O4></MacroVariant>"
+                + "</EplanPxfRoot>";
+            string healthyRt6 = "<EplanPxfRoot Type=\"WindowMacro\"><MacroVariant MacroFuncType=\"6\" VariantId=\"0\"><O4><O89 A1651=\"0/0\" A1652=\"30/80\"/><O31 A531=\"2/5\" A532=\"28/5\"/></O4></MacroVariant></EplanPxfRoot>";
+            string brokenRt6 = "<EplanPxfRoot Type=\"WindowMacro\"><MacroVariant MacroFuncType=\"6\" VariantId=\"0\"><O4><O89 A1651=\"0/0\" A1652=\"30/80\"/><O91 A1671=\"missing-photo.png\"/></O4></MacroVariant></EplanPxfRoot>";
+
+            string swMacro = Path.Combine(tmpMacros, "GEN.SW01.ema");
+            string qfMacro = Path.Combine(tmpMacros, "GEN.QF01.ema");
+            string sbMacro = Path.Combine(tmpMacros, "GEN.SB01.ema");
+            File.WriteAllText(swMacro, healthyRt1Only, System.Text.Encoding.UTF8);
+            File.WriteAllText(qfMacro, healthyRt6, System.Text.Encoding.UTF8);
+            File.WriteAllText(sbMacro, brokenRt6, System.Text.Encoding.UTF8);
+
+            string bpCleanDefault = "{"
+                + "\"schemaVersion\":1,"
+                + "\"project\":{\"plant\":\"CELL04\",\"location\":\"c01\",\"articles\":["
+                + "  {\"partNumber\":\"GEN.SW01\",\"macroPath\":\"" + swMacro.Replace("\\", "\\\\") + "\"},"
+                + "  {\"partNumber\":\"GEN.QF01\",\"groupSymbolMacroPath\":\"" + qfMacro.Replace("\\", "\\\\") + "\"},"
+                + "  {\"partNumber\":\"GEN.SB01\",\"groupSymbolMacroPath\":\"" + sbMacro.Replace("\\", "\\\\") + "\"}"
+                + "]},"
+                + "\"dcPowerTree\":{\"startPageNumber\":20,\"supplies\":[{\"pageNumber\":20,\"location\":\"c01\",\"group\":1,\"comb\":{\"layoutStyle\":\"R05Industrial\",\"acBreakerTag\":\"20QF1\",\"acBreakerPart\":\"GEN.QF01\",\"supplyTag\":\"20PS1\",\"supplyMacroPath\":\"psu.ema\",\"supplyMacroVariant\":1,\"stripTag\":\"20XT1\",\"branches\":[{\"number\":1,\"returnTerminal\":\"1\",\"positiveTerminal\":\"3\",\"destination\":\"PLC\"},{\"number\":2,\"returnTerminal\":\"2\",\"positiveTerminal\":\"4\",\"destination\":\"Spare\",\"spare\":true}]}}]},"
+                + "\"drives\":{\"startPageCounter\":50,\"entries\":["
+                + "  {\"kind\":\"Vfd\",\"vfd\":{\"driveTag\":\"53U1\",\"driveMacroPath\":\"vfd.ema\",\"driveMacroVariant\":3,\"noteLines\":[\"VFD note\"],\"motorTag\":\"53M1\"}},"
+                + "  {\"kind\":\"Servo\",\"servo\":{\"driveTag\":\"54U1\",\"driveMacroPath\":\"srv.ema\",\"driveMacroVariant\":1,\"kitNote\":\"Kit A\",\"fieldLocationCaption\":\"+f01 Axis\",\"harnessCheckNotes\":[\"Check shield\"],\"motorTag\":\"54M1\"}}"
+                + "]},"
+                + "\"safety\":{\"startPageNumber\":600,\"controllerTag\":\"600KS1\",\"controllerMacroPath\":\"safety.ema\",\"controllerMacroVariant\":4,\"useR05CompactLayout\":false,\"noteLines\":[\"Safety note\"]},"
+                + "\"network\":{\"startPageNumber\":105,\"cabinets\":[{\"location\":\"c01\",\"pageNumber\":105,\"switchTag\":\"105SW1\",\"switchPartNumber\":\"GEN.SW01\",\"useR05CardStyle\":true}]},"
+                + "\"operatorDoors\":[{\"schematicStartPage\":700,\"doorLayoutPage\":805,\"devices\":[{\"deviceTag\":\"700SB1\",\"partNumber\":\"GEN.SB01\",\"kind\":\"PushButtonNO\"}]}],"
+                + "\"panels\":{\"startPageNumber\":800}"
+                + "}";
+
+            // 3a) GEN.SB01 has broken RT=6 image and GEN.SW01 lacks RT=6 for panel -> atomic preflight MUST refuse both with 0 pages created!
+            var brokenProj = new Project();
+            D.BuilderCalls.Clear();
+            string brokenErr = null;
+            try { D.BuildProjectFromBlueprintJson(brokenProj, bpCleanDefault); }
+            catch (InvalidOperationException ex) { brokenErr = ex.Message; }
+            Check(brokenErr != null && brokenErr.Contains("MISSING_VENDOR_MACRO_USER_DECISION_REQUIRED")
+                && brokenErr.Contains("GEN.SB01") && brokenErr.Contains("GEN.SW01"),
+                "Broken door RT=6 and missing switch panel RT=6 must both be refused by preflight, got: " + (brokenErr ?? "<none>"));
+            Check(brokenProj.Pages.Length == 0 && D.BuilderCalls.Count == 0,
+                "Broken macro preflight refusal must leave ZERO created pages");
+
+            // 3b) Supply healthy RT=1+RT=6 for GEN.SW01 and healthy RT=6 for GEN.SB01 -> default allowProceduralFallback=false succeeds cleanly!
+            File.WriteAllText(swMacro, healthyRt1AndRt6, System.Text.Encoding.UTF8);
+            File.WriteAllText(sbMacro, healthyRt6, System.Text.Encoding.UTF8);
+            D.CapturedConfigs.Clear();
+            D.BuildProjectFromBlueprintJson(new Project(), bpCleanDefault, new D.ProjectBlueprintBuildOptions
+            {
+                MacroDirectory = tmpMacros
+            });
+            Check(!((D.CabinetPanelOptions)D.CapturedConfigs["panels"]).AllowProceduralFallback, "panels default AllowProceduralFallback=false");
+            Check(!((D.OperatorDoorConfig)D.CapturedConfigs["operatorDoors"]).AllowProceduralFallback, "operatorDoors default AllowProceduralFallback=false");
+            var netMulti = (D.MultiCabinetNetworkConfig)D.CapturedConfigs["networkMulti"];
+            Check(!netMulti.Cabinets[0].SwitchConfig.AllowProceduralFallback, "network default AllowProceduralFallback=false");
+            Check(netMulti.Cabinets[0].SwitchConfig.UseR05CardStyle, "network UseR05CardStyle wired");
+            var dcNoBreaker = (D.Power24VTreeConfig)D.CapturedConfigs["dcPowerTree"];
+            Check(dcNoBreaker.Supplies[0].Comb.DcBreakerTag == null, "optional DcBreakerTag stays null when omitted");
+            Check(dcNoBreaker.Supplies[0].Comb.SupplyMacroVariant == 1 && dcNoBreaker.Supplies[0].Comb.SupplyMacroPath.EndsWith("psu.ema", StringComparison.OrdinalIgnoreCase),
+                "SupplyMacroPath and SupplyMacroVariant wired");
+            var drv2 = (D.DriveBatchConfig)D.CapturedConfigs["drives"];
+            Check(drv2.Entries[0].Vfd.DriveMacroVariant == 3 && drv2.Entries[0].Vfd.NoteLines[0] == "VFD note", "VFD R05 fields wired");
+            Check(drv2.Entries[1].Servo.DriveMacroVariant == 1 && drv2.Entries[1].Servo.KitNote == "Kit A" &&
+                drv2.Entries[1].Servo.FieldLocationCaption == "+f01 Axis" && drv2.Entries[1].Servo.HarnessCheckNotes[0] == "Check shield",
+                "Servo R05 fields wired");
+            var saf2 = (D.SafetySystemConfig)D.CapturedConfigs["safety"];
+            Check(saf2.ControllerMacroVariant == 4 && !saf2.UseR05CompactLayout && saf2.ControllerMacroPath.EndsWith("safety.ema", StringComparison.OrdinalIgnoreCase),
+                "Safety R05 fields wired");
+        }
+        finally
+        {
+            if (Directory.Exists(tmpMacros)) Directory.Delete(tmpMacros, true);
+        }
     }
 
     private static void TestOrchestrateAll17Stages()
@@ -1201,8 +1401,20 @@ public static class Program
             string bpPath = Path.Combine(tmpDir, "full17.json");
             File.WriteAllText(bpPath, bp, System.Text.Encoding.UTF8);
 
+            // Default allowProceduralFallback=false without vendor macros must fail in preflight with 0 pages created
+            var refusalProj = new Project();
+            ExpectThrows<InvalidOperationException>(
+                () => D.BuildProjectFromBlueprintFile(refusalProj, bpPath),
+                "full17 without vendor macros must refuse in preflight");
+            Check(refusalProj.Pages.Length == 0, "full17 preflight refusal must leave 0 pages");
+
+            D.BuilderCalls.Clear();
+            D.CapturedConfigs.Clear();
             var proj = new Project();
-            var res = D.BuildProjectFromBlueprintFile(proj, bpPath);
+            var res = D.BuildProjectFromBlueprintFile(proj, bpPath, new D.ProjectBlueprintBuildOptions
+            {
+                AllowProceduralFallback = true
+            });
             var expectedAll17 = new[]
             {
                 "hydrate", "overview", "acInlets", "acFeeders", "dcPowerTree", "cabinetUtilities",
@@ -1251,6 +1463,7 @@ public static class Program
             else if (mode == "auto_balance_hook") TestAutoBalanceHookInFinishProject();
             else if (mode == "orchestrate_example") TestOrchestrateExample(extra);
             else if (mode == "orchestrate_all17") TestOrchestrateAll17Stages();
+            else if (mode == "strict_fallback_policy") TestStrictFallbackPolicy();
             else if (mode == "guards") TestGuards();
             else throw new ArgumentException("Unknown mode: " + mode);
             Console.WriteLine("OK:" + mode);
@@ -1291,6 +1504,15 @@ class ProjectOrchestratorHygieneTests(unittest.TestCase):
         data = json.loads(EXAMPLE_BLUEPRINT.read_text(encoding="utf-8"))
         self.assertEqual(data["schemaVersion"], 1)
         self.assertEqual(data["project"]["plant"], "LINE01")
+        self.assertIs(data["project"]["allowProceduralFallback"], False)
+        self.assertEqual(data["acInlets"][0]["layoutStyle"], "R05BottomUp")
+        self.assertEqual(data["dcPowerTree"]["supplies"][0]["comb"]["layoutStyle"], "R05Industrial")
+        self.assertTrue(data["dcPowerTree"]["supplies"][0]["comb"]["wireCrossSection"])
+        self.assertTrue(data["dcPowerTree"]["supplies"][0]["comb"]["noteLines"])
+        self.assertTrue(data["overview"]["summaryNotes"])
+        self.assertTrue(data["safety"]["useR05CompactLayout"])
+        self.assertEqual(data["safety"]["stripTagPrefix"], "=LINE01+c01-600XT1")
+        self.assertTrue(data["panels"]["drawR05DuctDiagonals"])
         for section in (
             "overview", "acInlets", "dcPowerTree", "drives", "network",
             "plcStations", "fieldMechanisms", "safety", "operatorDoors", "panels", "finish"
@@ -1312,7 +1534,82 @@ class ProjectOrchestratorHygieneTests(unittest.TestCase):
         self.assertIn("BuildProjectDslHook", cli)
         dsl_cli = (KIT / "EplanProjectCli.BuildProjectDsl.cs").read_text(encoding="utf-8")
         self.assertIn("BuildProjectFromBlueprintFile", dsl_cli)
+        self.assertIn("--allow-procedural-fallback", dsl_cli)
+        self.assertIn("AllowProceduralFallback", dsl_cli)
+        self.assertIn("SnapshotProjectPageNames", dsl_cli)
+        self.assertIn("RollbackCreatedPages", dsl_cli)
         self.assertIn("new Generate().Connections(project, true)", dsl_cli)
+
+    @unittest.skipUnless(CSC.is_file(), "Requires Windows .NET Framework C# 5 compiler")
+    def test_build_project_dsl_hard_page_rollback_removes_leaked_pages(self):
+        dsl_cli_text = (KIT / "EplanProjectCli.BuildProjectDsl.cs").read_text(encoding="utf-8-sig")
+        start = dsl_cli_text.index("        internal static HashSet<string> SnapshotProjectPageNames")
+        end = dsl_cli_text.rindex("    }")
+        methods = dsl_cli_text[start:end]
+        harness_src = (
+            "using System;\n"
+            "using System.Collections.Generic;\n"
+            "using System.Linq;\n"
+            "namespace Eplan.EplApi.DataModel {\n"
+            "    public class Page {\n"
+            "        public Project Project;\n"
+            "        public string Name;\n"
+            "        public bool IsValid = true;\n"
+            "        public void Remove() { IsValid = false; if (Project != null) Project.PagesList.Remove(this); }\n"
+            "    }\n"
+            "    public class Project {\n"
+            "        public bool IsValid = true;\n"
+            "        public readonly List<Page> PagesList = new List<Page>();\n"
+            "        public Page[] Pages { get { return PagesList.Where(p => p.IsValid).ToArray(); } }\n"
+            "    }\n"
+            "    public class Transaction : IDisposable {\n"
+            "        public static int Commits;\n"
+            "        public static int Disposals;\n"
+            "        public void Commit() { Commits++; }\n"
+            "        public void Dispose() { Disposals++; }\n"
+            "    }\n"
+            "    public class TransactionManager {\n"
+            "        public Transaction CreateTransaction() { return new Transaction(); }\n"
+            "    }\n"
+            "}\n"
+            "namespace EplanEngineering.Runtime {\n"
+            "    using Eplan.EplApi.DataModel;\n"
+            "    public static class RollbackTestHarness {\n"
+            + methods +
+            "\n        public static int Main() {\n"
+            "            var project = new Project();\n"
+            "            var existing = new Page { Project = project, Name = \"=LINE01+c01/1\" };\n"
+            "            project.PagesList.Add(existing);\n"
+            "            var snap = SnapshotProjectPageNames(project);\n"
+            "            if (snap.Count != 1 || !snap.Contains(\"=LINE01+c01/1\")) throw new Exception(\"snapshot mismatch\");\n"
+            "            foreach (string c in new[] { \"2\", \"10\", \"20\", \"50\", \"150\" })\n"
+            "                project.PagesList.Add(new Page { Project = project, Name = \"=LINE01+c01/\" + c });\n"
+            "            int removed = RollbackCreatedPages(project, snap);\n"
+            "            if (removed != 5) throw new Exception(\"expected 5 rolled back pages, got \" + removed);\n"
+            "            if (project.Pages.Length != 1 || project.Pages[0].Name != \"=LINE01+c01/1\")\n"
+            "                throw new Exception(\"only pre-existing page must remain\");\n"
+            "            if (Transaction.Commits != 1 || Transaction.Disposals != 1)\n"
+            "                throw new Exception(\"rollback must commit deletion in a dedicated cleanup transaction\");\n"
+            "            if (RollbackCreatedPages(project, snap) != 0 || Transaction.Commits != 1)\n"
+            "                throw new Exception(\"idle rollback must not start another transaction\");\n"
+            "            Console.WriteLine(\"OK:rollback\");\n"
+            "            return 0;\n"
+            "        }\n"
+            "    }\n"
+            "}\n"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            src = Path(tmp) / "RollbackTest.cs"
+            exe = Path(tmp) / "RollbackTest.exe"
+            src.write_text(harness_src, encoding="utf-8")
+            comp = subprocess.run(
+                [str(CSC), "/nologo", "/langversion:5", "/warnaserror+", "/codepage:65001", f"/out:{exe}", str(src)],
+                capture_output=True, text=True, errors="replace", timeout=40,
+            )
+            self.assertEqual(comp.returncode, 0, comp.stdout + comp.stderr)
+            run = subprocess.run([str(exe)], capture_output=True, text=True, errors="replace", timeout=30)
+            self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+            self.assertIn("OK:rollback", run.stdout)
 
 
 @unittest.skipUnless(CSC.is_file(), "Requires Windows .NET Framework C# 5 compiler")
@@ -1362,6 +1659,9 @@ class ProjectOrchestratorRuntimeTests(unittest.TestCase):
     def test_orchestrate_all_17_stages_in_canonical_order(self):
         self.run_case("orchestrate_all17")
 
+    def test_strict_no_silent_procedural_fallback_policy(self):
+        self.run_case("strict_fallback_policy")
+
     def test_orchestrator_input_guards(self):
         self.run_case("guards")
 
@@ -1395,7 +1695,7 @@ class R01ToBlueprintCompilerTests(unittest.TestCase):
             })
 
         put("电源分支", 7, {0: "正式", 1: "AC_IN", 2: "主电源进线", 5: "10X1:L1", 6: "c01", 7: "总进线", 8: 400, 9: "3P+N+PE", 11: "10QF1"})
-        put("电源分支", 8, {0: "正式", 1: "DC_ROOT", 2: "24V电源输出", 5: "20PS1:+V", 6: "c01", 7: "24V总线", 8: 24, 9: "+/0V"})
+        put("电源分支", 8, {0: "正式", 1: "DC_ROOT", 2: "24V电源输出", 5: "20PS1:+V", 6: "c01", 7: "24V总线", 8: 24, 9: "+/0V", 12: "0V不接地独立浮空", 17: "主干线采用 1.5mm² 蓝色导线"})
         put("电源分支", 9, {0: "正式", 1: "DC_PLC", 2: "24V支路", 3: "DC_ROOT", 5: "20XT1:1", 6: "c01", 7: "PLC供电", 8: 24, 9: "+/0V"})
         put("PLC与模块", 7, {0: "正式", 1: "150PLC1", 2: "CPU", 3: "150PLC1", 4: "1", 5: "CPU/DI/DO", 8: "浅色新电位组"})
         put("信号点位", 7, {0: "正式", 1: "SIG_START", 3: "启动按钮", 4: "DI", 7: "150PLC1", 8: "150PLC1", 9: "2", 10: "I0.0", 11: "实际使用"})
@@ -1433,6 +1733,13 @@ class R01ToBlueprintCompilerTests(unittest.TestCase):
                         "dimensionsMm": {"width": 54.0, "height": 85.0, "depth": 78.5},
                         "source": "local_catalog",
                     },
+                    {
+                        "query": "CUSTOM-NO-MACRO",
+                        "partNumber": "GEN.CUSTOM-NO-MACRO",
+                        "source": "needs_user_decision",
+                        "requiresUserDecision": True,
+                        "macroPath": None,
+                    },
                 ]
             }, ensure_ascii=False), encoding="utf-8")
 
@@ -1462,13 +1769,25 @@ class R01ToBlueprintCompilerTests(unittest.TestCase):
             self.assertEqual(bp["project"]["plant"], "LINE01")
             self.assertEqual(bp["project"]["frame"], "STANDARD_IEC_A4_LANDSCAPE")
             self.assertEqual(bp["project"]["resolvedPartsPath"], "resolved-parts.json")
+            self.assertIs(bp["project"]["allowProceduralFallback"], False)
             self.assertEqual(bp["notes"], "Engineer reviewed overrides")
 
-            # Resolved part dimensions preserved
+            # R05 metadata propagated from R01
+            self.assertEqual(bp["acInlets"][0]["layoutStyle"], "R05BottomUp")
+            self.assertIn("400V", bp["acInlets"][0]["supplyCaption"])
+            dc_comb = bp["dcPowerTree"]["supplies"][0]["comb"]
+            self.assertEqual(dc_comb["layoutStyle"], "R05Industrial")
+            self.assertEqual(dc_comb["wireCrossSection"], "1.5mm²")
+            self.assertTrue(any("0V不接地" in line for line in dc_comb["noteLines"]))
+
+            # Resolved part dimensions & needs_user_decision preserved
             by_part = {a["partNumber"]: a for a in bp["project"]["articles"]}
             self.assertIn("MWP.NDR-120-24", by_part)
             self.assertEqual(by_part["MWP.NDR-120-24"]["widthMm"], 40.0)
             self.assertIn("SE.A9F74316", by_part)
+            self.assertIn("GEN.CUSTOM-NO-MACRO", by_part)
+            self.assertEqual(by_part["GEN.CUSTOM-NO-MACRO"]["source"], "needs_user_decision")
+            self.assertIs(by_part["GEN.CUSTOM-NO-MACRO"]["requiresUserDecision"], True)
 
             # Sections populated from R01
             for section in ("overview", "acInlets", "dcPowerTree", "drives", "harnesses",
@@ -1476,11 +1795,12 @@ class R01ToBlueprintCompilerTests(unittest.TestCase):
                             "operatorDoors", "panels", "finish"):
                 self.assertIn(section, bp, f"Missing compiled section: {section}")
 
-            # Explicit unresolved items emitted for unconfirmed model (200YV1) and missing pin evidence
+            # Explicit unresolved items emitted for unconfirmed model (200YV1), missing pin evidence, and needs_user_decision
             codes = {item["code"] for item in bp["unresolvedItems"]}
             self.assertIn("unconfirmed_part_model", codes)
             self.assertIn("drive_circuit_evidence_needed", codes)
             self.assertIn("switch_power_feeds_needed", codes)
+            self.assertIn("resolved_part_needs_user_decision", codes)
 
             # Validate the compiled blueprint using the real C# ValidateBlueprintJson validator!
             if CSC.is_file():
@@ -1541,6 +1861,9 @@ class ApiKitOrchestratorBuildTests(unittest.TestCase):
                         "    }\n"
                         "    public static D.ProjectBlueprintBuildResult BuildFile(Project p, string f, D.ProjectBlueprintBuildOptions o) {\n"
                         "        return D.BuildProjectFromBlueprintFile(p, f, o);\n"
+                        "    }\n"
+                        "    public static D.ProjectBlueprintBuildOptions BuildOpts() {\n"
+                        "        return new D.ProjectBlueprintBuildOptions { AllowProceduralFallback = false };\n"
                         "    }\n"
                         "    public static D.FinishProjectOptions FinishOpts() {\n"
                         "        return new D.FinishProjectOptions { AutoBalanceInterruptions = true, ThrowOnUnpairedInterruptions = false };\n"

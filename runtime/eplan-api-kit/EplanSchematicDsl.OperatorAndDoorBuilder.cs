@@ -11,6 +11,7 @@ using Eplan.EplApi.Base;
 using Eplan.EplApi.DataModel;
 using Eplan.EplApi.DataModel.EObjects;
 using Eplan.EplApi.DataModel.MasterData;
+using Eplan.EplApi.HEServices;
 using G = Eplan.EplApi.DataModel.Graphics;
 using DmGroup = Eplan.EplApi.DataModel.Group;
 
@@ -140,6 +141,11 @@ namespace EplanEngineering.Runtime
                 MaxSchematicColumnsPerPage = 6;
                 GenerateSchematic = true;
                 GenerateDoorLayout = true;
+                AllowProceduralFallback = false;
+                HmiMacroPath = null;
+                HmiMacroVariant = 0;
+                HmiNoteLines = null;
+                DoorNoteLines = null;
                 Devices = new OperatorDoorDeviceSpec[0];
             }
 
@@ -175,6 +181,11 @@ namespace EplanEngineering.Runtime
             public int MaxSchematicColumnsPerPage { get; set; }
             public bool GenerateSchematic { get; set; }
             public bool GenerateDoorLayout { get; set; }
+            public bool AllowProceduralFallback { get; set; }
+            public string HmiMacroPath;
+            public int HmiMacroVariant = 0;
+            public string[] HmiNoteLines;
+            public string[] DoorNoteLines;
             public OperatorDoorDeviceSpec[] Devices { get; set; }
         }
 
@@ -1892,27 +1903,99 @@ namespace EplanEngineering.Runtime
                         bottomBusY = lowerTermY - 2.0 * grid;
                 }
 
+                // Resolve HMI note box content up front so we can center the combined HMI + note-box layout.
+                var hmiPlan = pagePlan.Devices.FirstOrDefault(d => d.Spec.Kind == OperatorDeviceKind.HmiPanel);
+                string[] hmiNoteLines = hmiPlan != null ? ResolveHmiNoteLines(config, hmiPlan, doorLoc) : null;
+                bool hasHmiNoteBox = hmiPlan != null && hmiNoteLines != null && hmiNoteLines.Length > 0;
+
+                double leftBoxPad = pagePlan.Devices.Any(d =>
+                    d.Spec.Kind == OperatorDeviceKind.HmiPanel || d.Spec.Kind == OperatorDeviceKind.PanelMeter)
+                    ? 12.0 * grid
+                    : 8.0 * grid;
+                double rightBoxPad = 4.0 * grid;
+
                 // Compute grid-aligned column X coordinates via AutoColumns.
                 double minPitch = pagePlan.TotalColumns <= 6 ? 6.0 * grid : 5.0 * grid;
                 double maxPitch = 14.0 * grid;
                 double marginX = 5.0 * grid;
+                double plannedNoteLeft = Double.NaN;
+                double plannedNoteRight = Double.NaN;
                 double[] columns;
-                try
+                if (hasHmiNoteBox)
                 {
-                    columns = AutoColumns(left, right, pagePlan.TotalColumns, grid, minPitch, maxPitch, marginX);
+                    double areaW = right - left;
+                    double noteGap = 16.0;
+                    double noteWidth = Math.Min(108.0, Math.Max(72.0, Math.Round(areaW * 0.29 / grid) * grid));
+                    double circuitRightLimit = right - noteWidth - noteGap;
+                    if (circuitRightLimit - left < leftBoxPad + rightBoxPad + Math.Max(0, pagePlan.TotalColumns - 1) * minPitch + 2.0 * grid)
+                    {
+                        noteGap = 8.0;
+                        noteWidth = 56.0;
+                        circuitRightLimit = right - noteWidth - noteGap;
+                    }
+                    try
+                    {
+                        columns = AutoColumns(left, Math.Max(left + 12.0 * grid, circuitRightLimit),
+                            pagePlan.TotalColumns, grid, minPitch, maxPitch, marginX);
+                    }
+                    catch (ArgumentException)
+                    {
+                        try
+                        {
+                            columns = AutoColumns(left, right, pagePlan.TotalColumns, grid, minPitch, maxPitch, marginX);
+                        }
+                        catch (ArgumentException)
+                        {
+                            columns = AutoColumns(left, right, pagePlan.TotalColumns, grid, 4.0 * grid, maxPitch, 3.0 * grid);
+                        }
+                    }
+
+                    double colSpan = columns[columns.Length - 1] - columns[0];
+                    double maxNoteRight = right - 4.0;
+                    double minDoorLeft = left + grid;
+                    double availableForNote = maxNoteRight - (minDoorLeft + leftBoxPad + colSpan + rightBoxPad + noteGap);
+                    if (availableForNote < noteWidth)
+                    {
+                        noteGap = Math.Min(noteGap, 8.0);
+                        availableForNote = maxNoteRight - (minDoorLeft + leftBoxPad + colSpan + rightBoxPad + noteGap);
+                        noteWidth = Math.Min(noteWidth, availableForNote);
+                    }
+
+                    if (noteWidth >= 42.0)
+                    {
+                        double combinedWidth = leftBoxPad + colSpan + rightBoxPad + noteGap + noteWidth;
+                        double targetCenterX = (left + right) / 2.0;
+                        double idealDoorLeft = targetCenterX - combinedWidth / 2.0;
+                        double idealCol0 = Math.Round((idealDoorLeft + leftBoxPad) / grid) * grid;
+                        double minCol0 = SnapCeiling(minDoorLeft + leftBoxPad, grid);
+                        double maxCol0 = SnapFloor(maxNoteRight - noteWidth - noteGap - rightBoxPad - colSpan, grid);
+                        if (maxCol0 >= minCol0)
+                        {
+                            double clampedCol0 = Math.Max(minCol0, Math.Min(maxCol0, idealCol0));
+                            double shiftX = clampedCol0 - columns[0];
+                            for (int c = 0; c < columns.Length; c++)
+                                columns[c] += shiftX;
+                            double shiftedDoorRight = Math.Min(right - grid, columns[columns.Length - 1] + rightBoxPad);
+                            plannedNoteLeft = shiftedDoorRight + noteGap;
+                            plannedNoteRight = Math.Min(maxNoteRight, plannedNoteLeft + noteWidth);
+                        }
+                    }
                 }
-                catch (ArgumentException)
+                else
                 {
-                    columns = AutoColumns(left, right, pagePlan.TotalColumns, grid, 4.0 * grid, maxPitch, 3.0 * grid);
+                    try
+                    {
+                        columns = AutoColumns(left, right, pagePlan.TotalColumns, grid, minPitch, maxPitch, marginX);
+                    }
+                    catch (ArgumentException)
+                    {
+                        columns = AutoColumns(left, right, pagePlan.TotalColumns, grid, 4.0 * grid, maxPitch, 3.0 * grid);
+                    }
                 }
 
                 // Draw +doorLocation dashed native LocationBox enclosing all door-mounted devices and their left labels.
-                double leftBoxPad = pagePlan.Devices.Any(d =>
-                    d.Spec.Kind == OperatorDeviceKind.HmiPanel || d.Spec.Kind == OperatorDeviceKind.PanelMeter)
-                    ? 11.0 * grid
-                    : 8.0 * grid;
                 double doorBoxLeft = Math.Max(left + grid, columns[0] - leftBoxPad);
-                double doorBoxRight = Math.Min(right - grid, columns[columns.Length - 1] + 4.0 * grid);
+                double doorBoxRight = Math.Min(right - grid, columns[columns.Length - 1] + rightBoxPad);
                 AddDoorLocationBox(
                     page,
                     plant,
@@ -1960,14 +2043,25 @@ namespace EplanEngineering.Runtime
                         double boxLeft = columns[startCol] - 2.0 * grid;
                         double boxRight = columns[endCol] + 2.0 * grid;
 
-                        var box = AddDeviceBox(page, dev.DeviceTag, new PointD(boxLeft, boxBottom),
-                            new PointD(boxRight, boxTop), dev.Description, null, dev.ArticleVariant);
-                        AttachArticleSafely(box, spec.PartNumber, dev.ArticleVariant);
-                        if (!String.IsNullOrWhiteSpace(spec.PartNumber))
-                            ShowArticlePartNr(box, new PointD(6.0, -4.0));
-                        ArrangeLeftLabels(box, boxLeft - box.Location.X - 3.0, (boxTop + boxBottom) / 2.0 - box.Location.Y + 3.0);
-                        block.Functions.Add(box);
-                        createdMainByTag[dev.DeviceTag] = box;
+                        Function hmiMain = null;
+                        if (spec.Kind == OperatorDeviceKind.HmiPanel)
+                        {
+                            hmiMain = TryPlaceHmiVendorMacro(
+                                page, config, dev, new PointD(boxLeft, boxBottom), new PointD(boxRight, boxTop));
+                        }
+                        if (hmiMain == null)
+                        {
+                            var box = AddDeviceBox(page, dev.DeviceTag, new PointD(boxLeft, boxBottom),
+                                new PointD(boxRight, boxTop), dev.Description, null, dev.ArticleVariant);
+                            AttachArticleSafely(box, spec.PartNumber, dev.ArticleVariant);
+                            if (!String.IsNullOrWhiteSpace(spec.PartNumber))
+                                ShowArticlePartNr(box, new PointD(6.0, -4.0));
+                            ArrangeLeftLabels(box, boxLeft - box.Location.X - 5.5, (boxTop + boxBottom) / 2.0 - box.Location.Y + 5.0);
+                            hmiMain = box;
+                        }
+                        PositionDeviceBoxCrossReferences(hmiMain, boxLeft, boxBottom, boxTop);
+                        block.Functions.Add(hmiMain);
+                        createdMainByTag[dev.DeviceTag] = hmiMain;
 
                         if (!String.IsNullOrWhiteSpace(spec.IpAddress))
                         {
@@ -2275,7 +2369,290 @@ namespace EplanEngineering.Runtime
                         isMainStrip);
                 }
 
+                // R05 right-side bordered HMI configuration & mounting note box on pages containing an HMI panel.
+                if (hasHmiNoteBox)
+                {
+                    DrawHmiNoteBox(
+                        page,
+                        hmiNoteLines,
+                        doorBoxRight,
+                        right,
+                        bottom,
+                        top,
+                        doorBoxTop,
+                        topBusY,
+                        plannedNoteLeft,
+                        plannedNoteRight);
+                }
+
                 return block;
+            }
+
+            private static bool IsCrossReferencePropertyId(int propId)
+            {
+                return propId == 20017 || propId == 20018 || propId == 20039 ||
+                       propId == 20300 || propId == 20301 || propId == 20302 || propId == 20303;
+            }
+
+            private static void PositionDeviceBoxCrossReferences(
+                Function host,
+                double boxLeft,
+                double boxBottom,
+                double boxTop)
+            {
+                if (host == null || !host.IsValid) return;
+                host.SwitchLocalPropertyPlacements(true);
+
+                double refLeft = boxLeft;
+                try
+                {
+                    var bb = host.GetBoundingBox();
+                    if (bb != null && bb.Length >= 2)
+                    {
+                        double bbMinX = bb.Min(pt => pt.X);
+                        if (!Double.IsNaN(bbMinX) && !Double.IsInfinity(bbMinX) && bbMinX < refLeft)
+                            refLeft = bbMinX;
+                    }
+                }
+                catch (BaseException) { }
+
+                double targetX = refLeft - host.Location.X - 5.5;
+                double baseY = (boxTop + boxBottom) / 2.0 - host.Location.Y - 4.0;
+                int visibleRow = 0;
+                int positionedCount = 0;
+                var existing = host.PropertyPlacements.ToArray();
+                for (int i = 0; i < existing.Length; i++)
+                {
+                    var pp = existing[i];
+                    if (pp == null || !pp.IsValid) continue;
+                    if (!IsCrossReferencePropertyId(pp.DisplayedProperty.AsInt)) continue;
+                    pp.LockObject();
+                    pp.IsDocked = false;
+                    pp.Location = new PointD(targetX, baseY - visibleRow * 2.6);
+                    pp.Height = 1.45;
+                    pp.Justification = G.TextBase.JustificationType.TopRight;
+                    positionedCount++;
+                    if (pp.IsVisible) visibleRow++;
+                }
+
+                if (positionedCount == 0)
+                {
+                    EplanApiToolkit.AppendProperty(
+                        host,
+                        MakePropertyId(20301),
+                        new PointD(targetX, baseY),
+                        1.45,
+                        G.TextBase.JustificationType.TopRight);
+                }
+            }
+
+            private static string[] ResolveHmiNoteLines(
+                OperatorDoorConfig config,
+                SchematicDevicePlan hmiPlan,
+                string doorLoc)
+            {
+                return (config.HmiNoteLines != null && config.HmiNoteLines.Length > 0)
+                    ? config.HmiNoteLines.Where(l => !String.IsNullOrWhiteSpace(l)).Select(l => l.Trim()).ToArray()
+                    : BuildDefaultHmiNoteLines(config, hmiPlan, doorLoc);
+            }
+
+            private static Function TryPlaceHmiVendorMacro(
+                Page page,
+                OperatorDoorConfig config,
+                SchematicDevicePlan dev,
+                PointD boxBottomLeft,
+                PointD boxTopRight)
+            {
+                string candidate = null;
+                if (!String.IsNullOrWhiteSpace(config.HmiMacroPath))
+                {
+                    candidate = ResolveMacroDiskPath(config.HmiMacroPath) ?? config.HmiMacroPath.Trim();
+                }
+                else if (page != null && page.Project != null && !String.IsNullOrWhiteSpace(dev.Spec.PartNumber))
+                {
+                    var art = EplanProjectCli.GetOrCreateProjectArticle(
+                        page.Project, dev.Spec.PartNumber.Trim(), dev.ArticleVariant);
+                    string bound = ReadPropertyString(art.Properties.ARTICLE_MACRO);
+                    if (!String.IsNullOrWhiteSpace(bound))
+                        candidate = ResolveMacroDiskPath(bound);
+                }
+
+                if (String.IsNullOrWhiteSpace(candidate) || !File.Exists(candidate))
+                    return null;
+                if (!EplanProjectCli.HasMacroVariant(candidate, "1", config.HmiMacroVariant))
+                    return null;
+
+                var priorPlacements = new HashSet<string>(
+                    page.AllFirstLevelPlacements.Select(p => p.ObjectIdentifier.ToString()),
+                    StringComparer.Ordinal);
+                var priorFuncs = new HashSet<string>(
+                    page.Functions.Select(f => f.ObjectIdentifier.ToString()),
+                    StringComparer.Ordinal);
+                try
+                {
+                    var center = new PointD(
+                        (boxBottomLeft.X + boxTopRight.X) / 2.0,
+                        (boxBottomLeft.Y + boxTopRight.Y) / 2.0);
+                    new Insert().WindowMacro(
+                        candidate,
+                        WindowMacro.Enums.RepresentationType.MultiLine,
+                        config.HmiMacroVariant,
+                        page,
+                        center,
+                        Insert.MoveKind.Absolute,
+                        WindowMacro.Enums.NumerationMode.None);
+
+                    foreach (var grp in page.AllFirstLevelPlacements.OfType<DmGroup>()
+                        .Where(g => !priorPlacements.Contains(g.ObjectIdentifier.ToString())).ToArray())
+                    {
+                        grp.DeepUnGroup();
+                    }
+
+                    EplanApiToolkit.CleanMacroMetadata(
+                        page.AllFirstLevelPlacements.Where(p => !priorPlacements.Contains(p.ObjectIdentifier.ToString())),
+                        null,
+                        null);
+
+                    var added = page.Functions
+                        .Where(f => !priorFuncs.Contains(f.ObjectIdentifier.ToString()) &&
+                            !(f is ConnectionDefinitionPoint))
+                        .ToArray();
+                    var host = added.FirstOrDefault(f => f.IsMainFunction) ?? added.FirstOrDefault();
+                    if (host == null)
+                    {
+                        foreach (var p in page.AllFirstLevelPlacements
+                            .Where(item => !priorPlacements.Contains(item.ObjectIdentifier.ToString())).ToArray())
+                            if (p.IsValid) p.Remove();
+                        return null;
+                    }
+
+                    host.Name = dev.DeviceTag;
+                    host.IsMainFunction = true;
+                    host.VisibleName = ShortVisibleTag(dev.DeviceTag);
+                    if (host.Name != dev.DeviceTag) host.Name = dev.DeviceTag;
+                    if (!String.IsNullOrWhiteSpace(dev.Description))
+                        host.Properties.FUNC_TEXT = Localized(dev.Description);
+                    AttachArticleSafely(host, dev.Spec.PartNumber, dev.ArticleVariant);
+                    return host;
+                }
+                catch (BaseException)
+                {
+                    foreach (var p in page.AllFirstLevelPlacements
+                        .Where(item => !priorPlacements.Contains(item.ObjectIdentifier.ToString())).ToArray())
+                        if (p.IsValid) p.Remove();
+                    return null;
+                }
+            }
+
+            private static void DrawHmiNoteBox(
+                Page page,
+                string[] lines,
+                double doorBoxRight,
+                double right,
+                double bottom,
+                double top,
+                double doorBoxTop,
+                double topBusY,
+                double plannedNoteLeft,
+                double plannedNoteRight)
+            {
+                if (lines == null || lines.Length == 0) return;
+
+                double noteLeft;
+                double noteRight;
+                if (!Double.IsNaN(plannedNoteLeft) && !Double.IsNaN(plannedNoteRight) &&
+                    plannedNoteRight - plannedNoteLeft >= 42.0)
+                {
+                    noteLeft = plannedNoteLeft;
+                    noteRight = plannedNoteRight;
+                }
+                else
+                {
+                    noteLeft = Math.Max(doorBoxRight + 8.0, right - 116.0);
+                    noteRight = right - 4.0;
+                    if (noteRight - noteLeft < 48.0)
+                    {
+                        noteLeft = doorBoxRight + 4.0;
+                        if (noteRight - noteLeft < 42.0) return;
+                    }
+                }
+
+                double titleHeight = 2.0;
+                double lineHeight = 1.5;
+                double headerBand = 7.5;
+                double lineStep = 5.2;
+                double boxHeight = headerBand + lines.Length * lineStep + 4.0;
+                double noteTop = Math.Min(topBusY - 4.0, Math.Max(doorBoxTop + 12.0, bottom + boxHeight + 8.0));
+                if (noteTop > top - 4.0) noteTop = top - 4.0;
+                double noteBottom = noteTop - boxHeight;
+                if (noteBottom < bottom + 2.0)
+                {
+                    noteBottom = bottom + 2.0;
+                    if (noteTop - noteBottom < 18.0) return;
+                }
+
+                var frame = new G.Rectangle();
+                frame.Create(page);
+                frame.SetArea(new PointD(noteLeft, noteBottom), new PointD(noteRight, noteTop));
+                frame.Pen = new G.Pen(7, 0, 1.0, 0.18, frame.Pen.LineEndType);
+
+                double dividerY = noteTop - headerBand;
+                var divider = new G.Line();
+                divider.Create(page, new PointD(noteLeft, dividerY), new PointD(noteRight, dividerY));
+                divider.Pen = new G.Pen(7, 0, 1.0, 0.13, divider.Pen.LineEndType);
+
+                var titleLabel = AddZoneLabel(
+                    page,
+                    "触摸屏组态与安装说明",
+                    new PointD(noteLeft + 3.0, noteTop - 2.2),
+                    titleHeight);
+                titleLabel.Justification = G.TextBase.JustificationType.TopLeft;
+
+                double cursorY = dividerY - 2.6;
+                for (int i = 0; i < lines.Length; i++)
+                {
+                    if (cursorY - lineHeight < noteBottom + 1.0) break;
+                    var rowLabel = AddZoneLabel(page, lines[i], new PointD(noteLeft + 3.0, cursorY), lineHeight);
+                    rowLabel.Justification = G.TextBase.JustificationType.TopLeft;
+                    cursorY -= lineStep;
+                }
+            }
+
+            private static string[] BuildDefaultHmiNoteLines(
+                OperatorDoorConfig config,
+                SchematicDevicePlan hmiPlan,
+                string doorLoc)
+            {
+                string model = !String.IsNullOrWhiteSpace(hmiPlan.Spec.PartNumber)
+                    ? hmiPlan.Spec.PartNumber.Trim()
+                    : hmiPlan.Description;
+                string ip = !String.IsNullOrWhiteSpace(hmiPlan.Spec.IpAddress)
+                    ? hmiPlan.Spec.IpAddress.Trim()
+                    : "待按网络表配置";
+                string cable = !String.IsNullOrWhiteSpace(config.DoorCableTag)
+                    ? ShortVisibleTag(config.DoorCableTag) +
+                      (String.IsNullOrWhiteSpace(config.DoorCableType) ? "" : " (" + config.DoorCableType.Trim() + ")")
+                    : "独立柜门电源与以太网跳线";
+                string powerBranch = hmiPlan.PositiveNet + " / " + hmiPlan.ZeroNet +
+                    (hmiPlan.HasSupplyBreaker
+                        ? "（经 " + ShortVisibleTag(hmiPlan.Spec.SupplyBreakerTag) + " 保护）"
+                        : "");
+                var mech = ResolveMechanicalDevice(hmiPlan.Spec, 0);
+                string cutout = String.Format(
+                    CultureInfo.InvariantCulture,
+                    "+{0} 柜门开孔 {1:0.##}×{2:0.##} mm（见 +{0}/{3}）",
+                    doorLoc,
+                    mech.CutoutWidthMm,
+                    mech.CutoutHeightMm,
+                    config.DoorLayoutPage);
+                return new[]
+                {
+                    "· 设备型号：" + model,
+                    "· 固定 IP：" + ip,
+                    "· 柜门线缆：" + cable,
+                    "· 24V 供电：" + powerBranch,
+                    "· 安装开孔：" + cutout
+                };
             }
 
             // =========================================================================
@@ -2705,7 +3082,8 @@ namespace EplanEngineering.Runtime
                 OperatorDeviceKind kind,
                 double faceWidthMm,
                 double faceHeightMm,
-                string macroDirectory)
+                string macroDirectory,
+                bool allowProceduralFallback)
             {
                 var article = EplanProjectCli.GetOrCreateProjectArticle(project, partNr, partVar);
                 string boundPrimary = ReadPropertyString(article.Properties.ARTICLE_MACRO);
@@ -2771,6 +3149,10 @@ namespace EplanEngineering.Runtime
                         }
                     }
                 }
+
+                // Hard gate: never silently fall back to procedural vector macros unless explicitly authorized.
+                if (!allowProceduralFallback)
+                    return null;
 
                 // Tier 3: Procedural pure-vector RT=6 faceplate macro matching exact FaceWidthMm x FaceHeightMm.
                 resolved = CreateProceduralDoorFaceplateMacro(project, kind, faceWidthMm, faceHeightMm);
@@ -2927,6 +3309,67 @@ namespace EplanEngineering.Runtime
                 out DoorLayoutPlan renderedPlan,
                 out Function[] placedArray)
             {
+                // Validate DXF overlay parameters and existence before creating the page or running macro checks.
+                if (!String.IsNullOrWhiteSpace(config.DxfOverlayPath))
+                {
+                    RequirePositiveFinite(config.DxfOverlayScale, "DxfOverlayScale");
+                    if (!IsFinitePoint(config.DxfOverlayOffset))
+                        throw new ArgumentException("DxfOverlayOffset must have finite coordinates.", "config");
+                    if (!File.Exists(config.DxfOverlayPath))
+                        throw new FileNotFoundException("Door DXF overlay file was not found: " + config.DxfOverlayPath, config.DxfOverlayPath);
+                }
+
+                // Map specs by DeviceTag and pre-resolve ALL RT=6 door macros BEFORE creating /805 page.
+                var specByTag = new Dictionary<string, OperatorDoorDeviceSpec>(StringComparer.OrdinalIgnoreCase);
+                for (int i = 0; i < config.Devices.Length; i++)
+                    specByTag[config.Devices[i].DeviceTag.Trim()] = config.Devices[i];
+
+                var prePlan = PlanDoorLayout(config, 260.0, 180.0);
+                var macroCache = new Dictionary<string, ResolvedDoorMacro>(StringComparer.OrdinalIgnoreCase);
+                var missingDoorMacros = new List<string>();
+                var missingDoorMacroSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                for (int i = 0; i < prePlan.Cutouts.Length; i++)
+                {
+                    var cutout = prePlan.Cutouts[i];
+                    var spec = specByTag[cutout.DeviceTag];
+                    string partVar = String.IsNullOrWhiteSpace(spec.ArticleVariant) ? "1" : spec.ArticleVariant.Trim();
+                    string partNr = String.IsNullOrWhiteSpace(spec.PartNumber)
+                        ? "DOOR-" + cutout.ShortTag
+                        : spec.PartNumber.Trim();
+                    string cacheKey = String.Format(CultureInfo.InvariantCulture,
+                        "{0}|{1}|{2}|{3:R}|{4:R}|{5}",
+                        partNr, partVar, spec.Kind.ToString(), cutout.FaceWidthMm, cutout.FaceHeightMm,
+                        config.AllowProceduralFallback ? "1" : "0");
+                    ResolvedDoorMacro macro;
+                    if (!macroCache.TryGetValue(cacheKey, out macro))
+                    {
+                        macro = ResolveDoorArticleMacro(
+                            project,
+                            partNr,
+                            partVar,
+                            spec.Kind,
+                            cutout.FaceWidthMm,
+                            cutout.FaceHeightMm,
+                            config.MacroDirectory,
+                            config.AllowProceduralFallback);
+                        macroCache[cacheKey] = macro;
+                    }
+                    if (macro == null)
+                    {
+                        string missingEntry = cutout.DeviceTag + " (" + partNr + ")";
+                        if (missingDoorMacroSet.Add(missingEntry))
+                            missingDoorMacros.Add(missingEntry);
+                    }
+                }
+
+                if (missingDoorMacros.Count > 0)
+                {
+                    throw new InvalidOperationException(
+                        "MISSING_VENDOR_MACRO_USER_DECISION_REQUIRED: The following door devices lack verified RT=6 vendor macros: " +
+                        String.Join(", ", missingDoorMacros.ToArray()) +
+                        ". Ask the user whether to provide official macros, swap to in-stock models, or explicitly authorize AI datasheet-based vector drawing (AllowProceduralFallback = true).");
+                }
+
                 if (!String.IsNullOrWhiteSpace(config.LegendForm))
                     EplanProjectCli.EnsurePanelLegendForm(project, config.LegendForm);
 
@@ -2959,6 +3402,20 @@ namespace EplanEngineering.Runtime
                 renderedPlan.LegendX = legendAnchorX;
                 renderedPlan.LegendY = legendAnchorY;
 
+                // R05 top sheet header caption in sheet coordinates (>= 8.8 mm left/top PDF margin > 8.0 mm gate).
+                double frameTopPaper = frameMetrics.OriginYPaper + frameMetrics.HeightPaper;
+                double frameTopModel = frameTopPaper * scale;
+                string sheetHeader = String.Format(
+                    CultureInfo.InvariantCulture,
+                    "+{0} 柜门正面布置与开孔加工图（1:{1} · 门板 {2:0.##}×{3:0.##} mm · 原生 2D 部件与 4 列清单）",
+                    doorLoc, scale, config.DoorWidthMm, config.DoorHeightMm);
+                var headerLbl = AddZoneLabel(
+                    doorPage,
+                    sheetHeader,
+                    new PointD((frameMetrics.OriginXPaper + 13.0) * scale, frameTopModel - 12.5 * scale),
+                    1.85 * scale);
+                headerLbl.Justification = G.TextBase.JustificationType.TopLeft;
+
                 // Native PAN door envelope.
                 string doorPlateTag = "=" + plant + "+" + doorLoc + "-" +
                     config.DoorLayoutPage.ToString(CultureInfo.InvariantCulture) + "DR1";
@@ -2968,6 +3425,7 @@ namespace EplanEngineering.Runtime
                     new PointD(doorOriginX, doorOriginY),
                     new PointD(doorOriginX + config.DoorWidthMm, doorOriginY + config.DoorHeightMm),
                     "+" + doorLoc + " 柜门正面");
+                HidePanelPlateDefaultCaptions(doorPanel);
 
                 // Inner usable margin guide rectangle.
                 if (config.DoorMarginMm > 0.0)
@@ -2983,14 +3441,17 @@ namespace EplanEngineering.Runtime
                         2.0 * scale);
                 }
 
-                // Door dimensions and title subtitle.
+                // Door dimensions and title subtitle (strictly below top-left sheet header).
                 string subtitle = String.Format(CultureInfo.InvariantCulture,
                     "+{0} 柜门正面布置与开孔图 ({1:0.##}×{2:0.##} mm  1:{3})",
                     doorLoc, config.DoorWidthMm, config.DoorHeightMm, scale);
+                double subtitleY = Math.Min(
+                    doorOriginY + config.DoorHeightMm + 3.0 * scale,
+                    frameTopModel - 18.5 * scale);
                 var subLabel = AddZoneLabel(
                     doorPage,
                     subtitle,
-                    new PointD(doorOriginX + config.DoorWidthMm / 2.0, doorOriginY + config.DoorHeightMm + 3.0 * scale),
+                    new PointD(doorOriginX + config.DoorWidthMm / 2.0, subtitleY),
                     1.65 * scale);
                 subLabel.Justification = G.TextBase.JustificationType.BottomCenter;
 
@@ -3011,9 +3472,6 @@ namespace EplanEngineering.Runtime
                 // Optional customer door contour DXF overlay.
                 if (!String.IsNullOrWhiteSpace(config.DxfOverlayPath))
                 {
-                    RequirePositiveFinite(config.DxfOverlayScale, "DxfOverlayScale");
-                    if (!IsFinitePoint(config.DxfOverlayOffset))
-                        throw new ArgumentException("DxfOverlayOffset must have finite coordinates.", "config");
                     using (var reader = new StreamReader(config.DxfOverlayPath, new UTF8Encoding(false, true), true))
                     {
                         var entities = EplanApiToolkit.ReadDxfGeometry(reader);
@@ -3024,12 +3482,6 @@ namespace EplanEngineering.Runtime
                     }
                 }
 
-                // Map specs by DeviceTag for O(1) lookup.
-                var specByTag = new Dictionary<string, OperatorDoorDeviceSpec>(StringComparer.OrdinalIgnoreCase);
-                for (int i = 0; i < config.Devices.Length; i++)
-                    specByTag[config.Devices[i].DeviceTag.Trim()] = config.Devices[i];
-
-                var macroCache = new Dictionary<string, ResolvedDoorMacro>(StringComparer.OrdinalIgnoreCase);
                 var offsetCache = new EplanApiToolkit.MacroOriginOffsetCache();
                 var doorPlacements = new List<Function>(renderedPlan.Cutouts.Length);
 
@@ -3049,7 +3501,9 @@ namespace EplanEngineering.Runtime
                         : baseDescription;
 
                     string cacheKey = String.Format(CultureInfo.InvariantCulture,
-                        "{0}|{1}|{2}|{3:R}|{4:R}", partNr, partVar, spec.Kind.ToString(), cutout.FaceWidthMm, cutout.FaceHeightMm);
+                        "{0}|{1}|{2}|{3:R}|{4:R}|{5}",
+                        partNr, partVar, spec.Kind.ToString(), cutout.FaceWidthMm, cutout.FaceHeightMm,
+                        config.AllowProceduralFallback ? "1" : "0");
                     ResolvedDoorMacro macro;
                     if (!macroCache.TryGetValue(cacheKey, out macro))
                     {
@@ -3060,7 +3514,8 @@ namespace EplanEngineering.Runtime
                             spec.Kind,
                             cutout.FaceWidthMm,
                             cutout.FaceHeightMm,
-                            config.MacroDirectory);
+                            config.MacroDirectory,
+                            config.AllowProceduralFallback);
                         macroCache[cacheKey] = macro;
                     }
 
@@ -3134,19 +3589,23 @@ namespace EplanEngineering.Runtime
                     FormatDoorLegendCaptions(doorPlacements, renderedPlan.Cutouts, scale);
                 }
 
-                // Embed right-side STANDARD_PANEL_4COL 4-column legend.
+                // Embed right-side STANDARD_PANEL_4COL 4-column legend strictly inside >= 13.0 mm sheet margins (>= 9.19 mm PDF).
+                double rightBoxLeftModel = Math.Max(legendAnchorX, doorOriginX + config.DoorWidthMm + 4.0 * scale);
+                double safeBottomPaper = Math.Max(frameMetrics.OriginYPaper + 13.0, 55.0);
+                double legendBottomPaper = frameTopPaper - 18.0;
+                double noteBoxLeftModel = rightBoxLeftModel;
                 if (doorPlacements.Count > 0 && !String.IsNullOrWhiteSpace(config.LegendForm))
                 {
-                    double legendXModel = Math.Max(legendAnchorX, doorOriginX + config.DoorWidthMm + 4.0 * scale);
-                    double frameTopPaper = frameMetrics.OriginYPaper + frameMetrics.HeightPaper;
-                    double legendTopPaper = Math.Min(frameTopPaper - 10.0, (doorOriginY + config.DoorHeightMm) / scale);
+                    double legendXModel = rightBoxLeftModel;
+                    double legendTopPaper = Math.Min(frameTopPaper - 23.0, (doorOriginY + config.DoorHeightMm) / scale);
                     double neededBottom = legendTopPaper - (18.0 + 4.0 * doorPlacements.Count);
-                    if (neededBottom < frameMetrics.OriginYPaper + 2.0)
+                    if (neededBottom < safeBottomPaper)
                     {
                         legendTopPaper = Math.Min(
-                            frameTopPaper - 8.0,
-                            frameMetrics.OriginYPaper + 20.0 + 4.0 * doorPlacements.Count);
+                            frameTopPaper - 23.0,
+                            safeBottomPaper + 18.0 + 4.0 * doorPlacements.Count);
                     }
+                    legendBottomPaper = legendTopPaper - (18.0 + 4.0 * doorPlacements.Count);
 
                     renderedPlan.LegendX = legendXModel;
                     renderedPlan.LegendY = legendTopPaper * scale;
@@ -3164,9 +3623,9 @@ namespace EplanEngineering.Runtime
 
                     if (frameMetrics.HasVerifiedBounds && doorPage.GridSize > 0.0)
                     {
-                        double minYModel = frameMetrics.OriginYPaper * scale;
-                        double maxXModel = (frameMetrics.OriginXPaper + frameMetrics.WidthPaper) * scale;
-                        double maxYModel = (frameMetrics.OriginYPaper + frameMetrics.HeightPaper) * scale;
+                        double minYModel = safeBottomPaper * scale;
+                        double maxXModel = (frameMetrics.OriginXPaper + frameMetrics.WidthPaper - 13.0) * scale;
+                        double maxYModel = (frameTopPaper - 13.0) * scale;
                         bool overflows = false;
                         foreach (var addedLegend in doorPage.AllFirstLevelPlacements
                             .Where(item => item != null && item.IsValid && !beforeLegendIds.Contains(item.ObjectIdentifier.ToString())))
@@ -3185,9 +3644,242 @@ namespace EplanEngineering.Runtime
                             catch (ArgumentException) { }
                         }
                     }
+
+                    ClampEmbeddedDoorLegendToMargins(
+                        doorPage,
+                        beforeLegendIds,
+                        doorOriginX + config.DoorWidthMm + 3.0 * scale,
+                        (frameMetrics.OriginXPaper + frameMetrics.WidthPaper - 13.0) * scale,
+                        safeBottomPaper * scale,
+                        (frameTopPaper - 13.0) * scale);
+
+                    double measuredLegendMinX = Double.PositiveInfinity;
+                    foreach (var addedLegend in doorPage.AllFirstLevelPlacements
+                        .Where(item => item != null && item.IsValid && !beforeLegendIds.Contains(item.ObjectIdentifier.ToString())))
+                    {
+                        var bb = addedLegend.GetBoundingBox();
+                        if (bb == null || bb.Length < 2) continue;
+                        double minLegendYPaper = bb.Min(pt => pt.Y) / scale;
+                        if (minLegendYPaper < legendBottomPaper)
+                            legendBottomPaper = minLegendYPaper;
+                        double minLegendX = bb.Min(pt => pt.X);
+                        if (minLegendX < measuredLegendMinX)
+                            measuredLegendMinX = minLegendX;
+                    }
+                    double maxNoteRightModel = (frameMetrics.OriginXPaper + frameMetrics.WidthPaper - 13.0) * scale;
+                    if (!Double.IsPositiveInfinity(measuredLegendMinX) &&
+                        measuredLegendMinX >= doorOriginX + config.DoorWidthMm + 2.0 * scale &&
+                        maxNoteRightModel - measuredLegendMinX >= 48.0 * scale)
+                    {
+                        noteBoxLeftModel = measuredLegendMinX;
+                    }
                 }
 
+                // R05 bottom-right bordered machining & assembly note box below the 4-column legend.
+                DrawDoorMachiningNoteBox(
+                    doorPage,
+                    config,
+                    renderedPlan,
+                    frameMetrics,
+                    noteBoxLeftModel,
+                    legendBottomPaper,
+                    scale);
+
                 placedArray = doorPlacements.ToArray();
+            }
+
+            private static void ClampEmbeddedDoorLegendToMargins(
+                Page page,
+                HashSet<string> beforeLegendIds,
+                double minAllowedX,
+                double maxAllowedX,
+                double minAllowedY,
+                double maxAllowedY)
+            {
+                var added = page.AllFirstLevelPlacements
+                    .Where(item => item != null && item.IsValid && !beforeLegendIds.Contains(item.ObjectIdentifier.ToString()))
+                    .ToArray();
+                if (added.Length == 0) return;
+
+                double minX = Double.PositiveInfinity;
+                double minY = Double.PositiveInfinity;
+                double maxX = Double.NegativeInfinity;
+                double maxY = Double.NegativeInfinity;
+                for (int i = 0; i < added.Length; i++)
+                {
+                    var bb = added[i].GetBoundingBox();
+                    if (bb == null || bb.Length < 2) continue;
+                    for (int p = 0; p < bb.Length; p++)
+                    {
+                        if (bb[p].X < minX) minX = bb[p].X;
+                        if (bb[p].Y < minY) minY = bb[p].Y;
+                        if (bb[p].X > maxX) maxX = bb[p].X;
+                        if (bb[p].Y > maxY) maxY = bb[p].Y;
+                    }
+                }
+                if (Double.IsPositiveInfinity(minX) || Double.IsNegativeInfinity(maxX)) return;
+
+                double dx = 0.0;
+                if (maxX > maxAllowedX)
+                {
+                    dx = -(maxX - maxAllowedX);
+                    if (minX + dx < minAllowedX)
+                        dx = Math.Min(0.0, minAllowedX - minX);
+                }
+                else if (minX < minAllowedX)
+                {
+                    dx = minAllowedX - minX;
+                    if (maxX + dx > maxAllowedX)
+                        dx = Math.Max(0.0, maxAllowedX - maxX);
+                }
+
+                double dy = 0.0;
+                if (maxY > maxAllowedY)
+                {
+                    dy = -(maxY - maxAllowedY);
+                    if (minY + dy < minAllowedY)
+                        dy = Math.Min(0.0, minAllowedY - minY);
+                }
+                else if (minY < minAllowedY)
+                {
+                    dy = minAllowedY - minY;
+                    if (maxY + dy > maxAllowedY)
+                        dy = Math.Max(0.0, maxAllowedY - maxY);
+                }
+
+                if (Math.Abs(dx) <= 0.05 && Math.Abs(dy) <= 0.05) return;
+                for (int i = 0; i < added.Length; i++)
+                {
+                    try
+                    {
+                        added[i].LockObject();
+                        var reportRef = added[i] as ReportBlockReference;
+                        if (reportRef != null)
+                            reportRef.Move(new PointD(dx, dy));
+                        else
+                            added[i].Location = new PointD(added[i].Location.X + dx, added[i].Location.Y + dy);
+                    }
+                    catch (BaseException) { }
+                }
+            }
+
+            private static void HidePanelPlateDefaultCaptions(Function plate)
+            {
+                if (plate == null || !plate.IsValid) return;
+                plate.SwitchLocalPropertyPlacements(true);
+                var existing = plate.PropertyPlacements.ToArray();
+                for (int i = 0; i < existing.Length; i++)
+                {
+                    var pp = existing[i];
+                    if (pp == null || !pp.IsValid) continue;
+                    pp.LockObject();
+                    pp.IsDocked = false;
+                    pp.IsVisible = false;
+                }
+            }
+
+            private static void DrawDoorMachiningNoteBox(
+                Page page,
+                OperatorDoorConfig config,
+                DoorLayoutPlan plan,
+                FramePaperMetrics frameMetrics,
+                double boxLeftModel,
+                double legendBottomPaper,
+                int scale)
+            {
+                string[] lines = (config.DoorNoteLines != null && config.DoorNoteLines.Length > 0)
+                    ? config.DoorNoteLines.Where(l => !String.IsNullOrWhiteSpace(l)).Select(l => l.Trim()).ToArray()
+                    : BuildDefaultDoorNoteLines(config, plan);
+                if (lines.Length == 0) return;
+
+                double boxRightModel = (frameMetrics.OriginXPaper + frameMetrics.WidthPaper - 13.0) * scale;
+                if (boxRightModel - boxLeftModel < 48.0 * scale) return;
+
+                double headerBandPaper = 6.5;
+                double lineStepPaper = 4.2;
+                double targetPaperH = headerBandPaper + lines.Length * lineStepPaper + 3.5;
+                double boxBottomPaper = Math.Max(frameMetrics.OriginYPaper + 13.0, 55.0);
+                double maxBoxTopPaper = legendBottomPaper - 4.0;
+                if (maxBoxTopPaper - boxBottomPaper < 14.0) return;
+
+                double boxTopPaper = Math.Min(maxBoxTopPaper, boxBottomPaper + targetPaperH);
+                double boxBottomModel = boxBottomPaper * scale;
+                double boxTopModel = boxTopPaper * scale;
+                double dividerYModel = (boxTopPaper - headerBandPaper) * scale;
+
+                var frame = new G.Rectangle();
+                frame.Create(page);
+                frame.SetArea(new PointD(boxLeftModel, boxBottomModel), new PointD(boxRightModel, boxTopModel));
+                frame.Pen = new G.Pen(7, 0, 1.0, 0.18, frame.Pen.LineEndType);
+
+                var divider = new G.Line();
+                divider.Create(page, new PointD(boxLeftModel, dividerYModel), new PointD(boxRightModel, dividerYModel));
+                divider.Pen = new G.Pen(7, 0, 1.0, 0.13, divider.Pen.LineEndType);
+
+                var titleLabel = AddZoneLabel(
+                    page,
+                    "加工与装配核对要点",
+                    new PointD(boxLeftModel + 2.5 * scale, boxTopModel - 1.8 * scale),
+                    1.65 * scale);
+                titleLabel.Justification = G.TextBase.JustificationType.TopLeft;
+
+                double cursorY = dividerYModel - 2.0 * scale;
+                double lineHeightModel = 1.25 * scale;
+                double stepModel = lineStepPaper * scale;
+                for (int i = 0; i < lines.Length; i++)
+                {
+                    if (cursorY - lineHeightModel < boxBottomModel + 1.0 * scale) break;
+                    var rowLabel = AddZoneLabel(page, lines[i], new PointD(boxLeftModel + 2.5 * scale, cursorY), lineHeightModel);
+                    rowLabel.Justification = G.TextBase.JustificationType.TopLeft;
+                    cursorY -= stepModel;
+                }
+            }
+
+            private static string[] BuildDefaultDoorNoteLines(OperatorDoorConfig config, DoorLayoutPlan plan)
+            {
+                var lines = new List<string>();
+                lines.Add(String.Format(
+                    CultureInfo.InvariantCulture,
+                    "· 门板外形：{0:0.##}×{1:0.##} mm，有效安装边距 ≥ {2:0.##} mm",
+                    config.DoorWidthMm, config.DoorHeightMm, config.DoorMarginMm));
+
+                var rectCutouts = plan.Cutouts.Where(c => c.CutoutShape == DoorCutoutShape.Rectangular).ToArray();
+                if (rectCutouts.Length > 0)
+                {
+                    var rectGroups = rectCutouts
+                        .GroupBy(c => String.Format(CultureInfo.InvariantCulture, "{0:0.##}×{1:0.##} mm", c.CutoutWidthMm, c.CutoutHeightMm))
+                        .Select(g => g.Count() > 1 ? g.Key + " ×" + g.Count().ToString(CultureInfo.InvariantCulture) : g.Key)
+                        .ToArray();
+                    lines.Add("· 矩形开孔：" + String.Join("、", rectGroups) + "（共 " +
+                        rectCutouts.Length.ToString(CultureInfo.InvariantCulture) + " 处）");
+                }
+                else
+                {
+                    lines.Add("· 矩形开孔：无");
+                }
+
+                var circCutouts = plan.Cutouts.Where(c => c.CutoutShape == DoorCutoutShape.Circular).ToArray();
+                if (circCutouts.Length > 0)
+                {
+                    var circGroups = circCutouts
+                        .GroupBy(c => String.Format(CultureInfo.InvariantCulture, "Ø{0:0.##} mm", c.CutoutWidthMm))
+                        .Select(g => g.Key + " ×" + g.Count().ToString(CultureInfo.InvariantCulture))
+                        .ToArray();
+                    lines.Add(String.Format(
+                        CultureInfo.InvariantCulture,
+                        "· 圆形开孔：{0}（标准中心距 H={1:0.##} / V={2:0.##} mm）",
+                        String.Join("、", circGroups), config.HorizontalPitchMm, config.VerticalPitchMm));
+                }
+                else
+                {
+                    lines.Add("· 圆形开孔：无");
+                }
+
+                lines.Add(String.Format(
+                    CultureInfo.InvariantCulture,
+                    "· 装配核对：编号 1..{0} 与右侧 4 列清单及原理图代号严格对应",
+                    plan.Cutouts.Length));
+                return lines.ToArray();
             }
         }
     }

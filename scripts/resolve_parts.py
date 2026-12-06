@@ -622,7 +622,15 @@ def select_local(rows, brand, brands):
     return [], [{k: r[k] for k in ("partNumber", "orderNumber", "brand", "variant", "matchKind")} for r in best]
 
 
-def resolve_item(row, candidates, catalog, brands, records, roles, roots, directory, portal_cache, asset_cache, region):
+USER_DECISION_OPTIONS = (
+    {"id": "provide_official_macro_or_swap", "label": "提供本机部件库/Data Portal 原厂 .ema 宏，或更换为库内已有型号"},
+    {"id": "authorize_ai_datasheet_hand_draw", "label": "授权 AI 查官方手册尺寸后纯矢量手绘 .ema 宏（确认后加 --user-approved-procedural 重新运行）"},
+    {"id": "defer_or_custom", "label": "暂缓该部件或按用户指定方式处理"},
+)
+
+
+def resolve_item(row, candidates, catalog, brands, records, roles, roots, directory, portal_cache, asset_cache, region,
+                 allow_procedural: bool = False):
     query, brand = row["requestedModel"], row["manufacturer"]
     notes = []
     copies, ties = select_local(candidates, brand, brands)
@@ -686,11 +694,22 @@ def resolve_item(row, candidates, catalog, brands, records, roles, roots, direct
     reference = "reference" in dimension_sources.values()
     if reference:
         notes.append("Provisional layout dimensions from " + prototype + ". Confirm the actual envelope before installation.")
+    requires_user_decision = False
     if not macro:
-        macro = procedural_macro(directory, identity.get("partNumber") or query, dims, category, reference)
-        source, representations = "procedural_2d", [6]
-        notes.append("Vector panel outline. Front features are illustrative and do not locate wiring or mounting holes.")
-    return {
+        if allow_procedural:
+            macro = procedural_macro(directory, identity.get("partNumber") or query, dims, category, reference)
+            source, representations = "procedural_2d", [6]
+            notes.append("Vector panel outline. Front features are illustrative and do not locate wiring or mounting holes.")
+        else:
+            source = "needs_user_decision"
+            macro = None
+            representations = []
+            requires_user_decision = True
+            notes.append(
+                "No healthy official 2D macro was found. Halted pending explicit user decision; "
+                "pass --user-approved-procedural ONLY after the user authorizes AI datasheet-based vector drawing."
+            )
+    item_report = {
         "query": query, "source": source, "identitySource": "local_db" if local else "dataportal" if portal.get("partNumber")
         else "verified_catalog" if public else "unresolved",
         "partNumber": identity.get("partNumber") or (public["brand"] + "." + public["orderNumber"] if public else None),
@@ -699,13 +718,19 @@ def resolve_item(row, candidates, catalog, brands, records, roles, roots, direct
         "dimensionsMm": dims, "dimensionSources": dimension_sources, "referenceDimensions": reference,
         "dimensionReferencePart": prototype if reference else None, "macroCategory": category,
         # Keep the local binding diagnosis visible even if a later tier repaired the deliverable.
-        "macroPath": str(macro), "macroHealth": local_health if local else "ok",
-        "resolvedMacroHealth": "ok", "representations": representations,
+        "macroPath": str(macro) if macro else None,
+        "macroHealth": local_health if local else ("ok" if macro else "missing"),
+        "resolvedMacroHealth": "ok" if macro else "missing",
+        "representations": representations,
+        "requiresUserDecision": requires_user_decision,
         "localMacroHealth": local_health if local else None, "localCandidates": ties,
         "portalId": portal.get("portalId"), "portalHas2d": portal.get("has2d"), "portal": portal or None,
         "notes": notes,
         **{k: row[k] for k in ("sheet", "row", "objectId", "cell") if k in row},
     }
+    if requires_user_decision:
+        item_report["userDecisionOptions"] = [dict(option) for option in USER_DECISION_OPTIONS]
+    return item_report
 
 
 def load_local(config, explicit, queries):
@@ -760,8 +785,9 @@ def main(argv=None):
     parser.add_argument("--parts-db", type=Path, help="Local .alk/.adb library, SQLite mirror or official XML export")
     parser.add_argument("--macro-out-dir", type=Path, help="Default: macros_2d next to the report")
     parser.add_argument("--no-online", action="store_true", help="Skip public Data Portal queries")
-    parser.add_argument("--fallback-procedural", action="store_true",
-                        help="Use a procedural RT=6 when no usable 2D file is found (default)")
+    parser.add_argument("--user-approved-procedural", "--fallback-procedural",
+                        dest="user_approved_procedural", action="store_true",
+                        help="ONLY pass after the user explicitly authorizes AI datasheet-based procedural vector drawing")
     args = parser.parse_args(argv)
     try:
         config = load_config()
@@ -801,19 +827,34 @@ def main(argv=None):
         catalog = None if args.no_online else PortalCatalog(region, 12, ca_bundle=config.path_for("caBundle"))
         portal_cache, asset_cache = {}, {}
         items = [resolve_item(row, local[row["requestedModel"]], catalog, brands, records, roles, roots,
-                              directory, portal_cache, asset_cache, region) for row in rows]
+                              directory, portal_cache, asset_cache, region,
+                              allow_procedural=args.user_approved_procedural) for row in rows]
         summary = {"total": len(items),
                    **{key: sum(item["source"] == value for item in items) for key, value in
-                      (("localDb", "local_db"), ("dataportal", "dataportal"), ("procedural2d", "procedural_2d"))},
+                      (("localDb", "local_db"), ("dataportal", "dataportal"),
+                       ("procedural2d", "procedural_2d"), ("needsUserDecision", "needs_user_decision"))},
                    "brokenLocalMacros": sum(i["localMacroHealth"] not in (None, "ok") for i in items)}
-        report = {"schemaVersion": 1, "summary": summary, "items": items, "region": region,
+        missing_for_user = [
+            {
+                "query": i["query"],
+                "partNumber": i["partNumber"],
+                "brand": i["brand"],
+                "localMacroHealth": i["localMacroHealth"],
+                "notes": i["notes"],
+            }
+            for i in items if i["source"] == "needs_user_decision"
+        ]
+        report = {"schemaVersion": 1, "summary": summary,
+                  "requiresUserDecision": summary["needsUserDecision"] > 0,
+                  "missingPartsForUserDecision": missing_for_user,
+                  "items": items, "region": region,
                   "online": not args.no_online, "warnings": warnings, "excluded": excluded}
         partscheck_match.write_report(report_file, json.dumps(report, indent=2, ensure_ascii=False) + "\n")
         print(json.dumps(summary, ensure_ascii=False))
     except (OSError, ValueError, RuntimeError, ET.ParseError, sqlite3.Error, BadZipFile) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 2
-    return 0
+    return 3 if summary["needsUserDecision"] > 0 else 0
 
 
 def _shared_native_reader(path):

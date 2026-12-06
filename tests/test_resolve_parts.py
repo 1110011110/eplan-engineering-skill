@@ -76,19 +76,25 @@ class ResolvePartsTests(unittest.TestCase):
         ET.ElementTree(tree).write(path, encoding=encoding, xml_declaration=True)
         return path
 
-    def args(self, *query, workbook=None, online=False):
+    def args(self, *query, workbook=None, online=False, allow_procedural=False, legacy_fallback_flag=False):
         selection = ["--workbook", str(workbook)] if workbook else ["--query", *query]
+        extra = []
+        if not online:
+            extra.append("--no-online")
+        if allow_procedural:
+            extra.append("--fallback-procedural" if legacy_fallback_flag else "--user-approved-procedural")
         return [*selection, "--parts-db", str(self.db), "--macro-out-dir", str(self.generated),
-                "--region", "cn", "--output", str(self.report), *([] if online else ["--no-online"])]
+                "--region", "cn", "--output", str(self.report), *extra]
 
-    def resolve(self, *query, workbook=None, portal=None):
+    def resolve(self, *query, workbook=None, portal=None, allow_procedural=False, expected_code=0):
         self.report.unlink(missing_ok=True)
         stdout, stderr = StringIO(), StringIO()
         online = portal is not None
         with patch.object(resolve_parts, "lookup_portal", return_value=portal) as lookup:
             with redirect_stdout(stdout), redirect_stderr(stderr):
-                code = resolve_parts.main(self.args(*query, workbook=workbook, online=online))
-            self.assertEqual(code, 0, stdout.getvalue() + stderr.getvalue())
+                code = resolve_parts.main(self.args(*query, workbook=workbook, online=online,
+                                                    allow_procedural=allow_procedural))
+            self.assertEqual(code, expected_code, stdout.getvalue() + stderr.getvalue())
             if not online:
                 lookup.assert_not_called()
                 self.fetch_asset.assert_not_called()
@@ -97,12 +103,15 @@ class ResolvePartsTests(unittest.TestCase):
         self.assertIs(data["online"], online)
         for item in data["items"]:
             self.assertLessEqual({"query", "source", "partNumber", "orderNumber", "brand", "dimensionsMm",
-                                 "macroPath", "macroHealth", "referenceDimensions", "notes"}, item.keys())
+                                 "macroPath", "macroHealth", "referenceDimensions", "requiresUserDecision", "notes"},
+                                 item.keys())
         counts = data["summary"]
         self.assertEqual(counts["total"], len(data["items"]))
         for counter, source in (("localDb", "local_db"), ("dataportal", "dataportal"),
-                                ("procedural2d", "procedural_2d")):
+                                ("procedural2d", "procedural_2d"), ("needsUserDecision", "needs_user_decision")):
             self.assertEqual(counts[counter], sum(item["source"] == source for item in data["items"]))
+        self.assertIs(data["requiresUserDecision"], counts["needsUserDecision"] > 0)
+        self.assertEqual(len(data["missingPartsForUserDecision"]), counts["needsUserDecision"])
         return data
 
     def assert_vector_macro(self, item):
@@ -165,7 +174,7 @@ class ResolvePartsTests(unittest.TestCase):
         ET.SubElement(ET.SubElement(view, "O4"), "O91", A1671="absent.png")
         tree.write(path, encoding="utf-8", xml_declaration=True)
         self.part(path)
-        info = self.resolve(MODEL)
+        info = self.resolve(MODEL, allow_procedural=True)
         self.assertEqual(info["summary"]["brokenLocalMacros"], 1)
         item, = info["items"]
         self.assertEqual((item["macroHealth"], item["resolvedMacroHealth"]), ("broken_image", "ok"))
@@ -173,7 +182,7 @@ class ResolvePartsTests(unittest.TestCase):
 
     def test_missing_bound_file_keeps_local_diagnosis_and_delivers_usable_macro(self):
         self.part(self.macros / "absent.ema")
-        item, = self.resolve(MODEL)["items"]
+        item, = self.resolve(MODEL, allow_procedural=True)["items"]
         self.assertEqual(item["partNumber"], LOCAL_PART)
         self.assertEqual((item["macroHealth"], item["resolvedMacroHealth"]), ("missing", "ok"))
         self.assert_vector_macro(item)
@@ -183,7 +192,7 @@ class ResolvePartsTests(unittest.TestCase):
         path.write_text('<EplanPxfRoot Type="WindowMacro"><EplPxfDir>'
                         '<EplPxfDirEntry MacroFuncType="6"/></EplPxfDir></EplanPxfRoot>', encoding="utf-8")
         self.part(path)
-        data = self.resolve(MODEL)
+        data = self.resolve(MODEL, allow_procedural=True)
         self.assertEqual(data["summary"]["brokenLocalMacros"], 1)
         self.assert_vector_macro(data["items"][0])
 
@@ -252,7 +261,7 @@ class ResolvePartsTests(unittest.TestCase):
         for macro in (None, self.root / "not-downloaded.ema", stale):
             with self.subTest(macro=macro):
                 portal = {**base, **({"macroPath": str(macro)} if macro else {})}
-                data = self.resolve(MODEL, portal=portal)
+                data = self.resolve(MODEL, portal=portal, allow_procedural=True)
                 item, = data["items"]
                 self.assertEqual((item["identitySource"], item["partNumber"]), ("local_db", "SHOP.CUSTOM-4082"))
                 self.assertEqual(item["dimensionsMm"], DIMENSIONS)
@@ -281,14 +290,15 @@ class ResolvePartsTests(unittest.TestCase):
         broken = self.macro("licensed-broken.ema", missing_picture=True)
         self.fetch_asset.return_value = (broken, DIMENSIONS, "Fixture: extracted macro")
         item, = self.resolve(MODEL, portal={"status": "matched", "partNumber": LOCAL_PART, "orderNumber": MODEL,
-                                             "brand": "SIE", "portalId": 402, "has2d": True})["items"]
+                                             "brand": "SIE", "portalId": 402, "has2d": True},
+                             allow_procedural=True)["items"]
         self.fetch_asset.assert_called_once()
         self.assertEqual((item["identitySource"], item["partNumber"]), ("dataportal", LOCAL_PART))
         self.assert_vector_macro(item)
 
     def test_unknowns_generate_distinct_valid_macros_without_online_access(self):
         models = ["QA-MISSING-01", "QA-MISSING-02"]
-        data = self.resolve(*models)
+        data = self.resolve(*models, allow_procedural=True)
         self.assertEqual([i["query"] for i in data["items"]], models)
         self.assertEqual(len({i["macroPath"] for i in data["items"]}), 2)
         for item in data["items"]:
@@ -301,7 +311,7 @@ class ResolvePartsTests(unittest.TestCase):
         good = self.macro("a.ema")
         self.part(good)
         self.part(good, PartNr="ABB.QA-4082", Manufacturer="ABB")
-        data = self.resolve(MODEL, LOCAL_PART)
+        data = self.resolve(MODEL, LOCAL_PART, allow_procedural=True)
         ambiguous, qualified = data["items"]
         self.assertNotEqual(ambiguous["source"], "local_db")
         self.assertNotIn(ambiguous["partNumber"], (LOCAL_PART, "ABB.QA-4082"))
@@ -318,7 +328,7 @@ class ResolvePartsTests(unittest.TestCase):
         self.assertEqual(item["localCandidates"], [])
 
         self.part(healthy, Width=DIMENSIONS["width"] + 5)
-        conflicting, = self.resolve(LOCAL_PART)["items"]
+        conflicting, = self.resolve(LOCAL_PART, allow_procedural=True)["items"]
         self.assertEqual(len(conflicting["localCandidates"]), 3)
         self.assertNotEqual(conflicting["identitySource"], "local_db")
         self.assert_vector_macro(conflicting)
@@ -326,7 +336,7 @@ class ResolvePartsTests(unittest.TestCase):
     def test_ambiguous_local_variants_do_not_select_one_by_row_order(self):
         self.part(self.macro("variant-1.ema"))
         self.part(self.macro("variant-2.ema"), Variant="2")
-        item, = self.resolve(LOCAL_PART)["items"]
+        item, = self.resolve(LOCAL_PART, allow_procedural=True)["items"]
         self.assertNotEqual(item["source"], "local_db")
         self.assert_vector_macro(item)
 
@@ -387,7 +397,7 @@ class ResolvePartsTests(unittest.TestCase):
     def test_exact_catalog_and_axis_by_axis_dimensions(self):
         order = "NDR-120-24"
         part_number = "MW." + order
-        item, = self.resolve(order)["items"]
+        item, = self.resolve(order, allow_procedural=True)["items"]
         self.assertEqual(item["identitySource"], "verified_catalog")
         self.assertEqual(item["dimensionsMm"], {"width": 40, "height": 125.2, "depth": 113.5})
         self.assertFalse(item["referenceDimensions"])
@@ -395,7 +405,7 @@ class ResolvePartsTests(unittest.TestCase):
         self.part("", PartNr=part_number, OrderNr=order, Manufacturer="MW", Width=41, Height=None, Depth=None)
         portal = {"partNumber": part_number, "brand": "MWP", "orderNumber": order, "portalId": 42,
                   "has2d": False, "dimensionsMm": {"width": 999, "height": 128, "depth": 0}}
-        item, = self.resolve(order, portal=portal)["items"]
+        item, = self.resolve(order, portal=portal, allow_procedural=True)["items"]
         self.assertEqual(item["dimensionsMm"], {"width": 41, "height": 128, "depth": 113.5})
         self.assertEqual(item["dimensionSources"], {"width": "local_db", "height": "dataportal",
                                                    "depth": "verified_catalog"})
@@ -404,19 +414,82 @@ class ResolvePartsTests(unittest.TestCase):
 
     def test_partial_dimensions_mark_only_missing_axes_as_reference(self):
         self.part("", Height=None, Depth=-1)
-        item, = self.resolve(MODEL)["items"]
+        item, = self.resolve(MODEL, allow_procedural=True)["items"]
         self.assertTrue(item["referenceDimensions"])
         self.assertEqual(item["dimensionSources"], {"width": "local_db", "height": "reference", "depth": "reference"})
         self.assertEqual(item["dimensionsMm"]["width"], 31)
         self.assert_vector_macro(item)
 
-    def test_cli_from_unrelated_cwd_accepts_explicit_fallback_flag(self):
-        proc = subprocess.run([sys.executable, "-B", str(ROOT / "scripts" / "resolve_parts.py"),
-                               *self.args("QA-EXPLICIT"), "--fallback-procedural"],
-                              cwd=self.root, capture_output=True, encoding="utf-8", timeout=30)
-        self.assertEqual(proc.returncode, 0, proc.stderr)
-        item, = json.loads(self.report.read_text(encoding="utf-8-sig"))["items"]
-        self.assert_vector_macro(item)
+    def test_default_mode_halts_with_exit_3_and_writes_zero_procedural_macros(self):
+        # 1) Unknown part with no --user-approved-procedural must halt with exit code 3 and zero .ema outputs.
+        data = self.resolve("QA-MISSING-STRICT", expected_code=3)
+        self.assertTrue(data["requiresUserDecision"])
+        self.assertEqual(data["summary"]["needsUserDecision"], 1)
+        self.assertEqual(data["summary"]["procedural2d"], 0)
+        self.assertEqual(len(data["missingPartsForUserDecision"]), 1)
+        self.assertEqual(data["missingPartsForUserDecision"][0]["query"], "QA-MISSING-STRICT")
+        item, = data["items"]
+        self.assertEqual(item["source"], "needs_user_decision")
+        self.assertIsNone(item["macroPath"])
+        self.assertEqual(item["resolvedMacroHealth"], "missing")
+        self.assertEqual(item["representations"], [])
+        self.assertTrue(item["requiresUserDecision"])
+        option_ids = [opt["id"] for opt in item["userDecisionOptions"]]
+        self.assertEqual(option_ids, [
+            "provide_official_macro_or_swap",
+            "authorize_ai_datasheet_hand_draw",
+            "defer_or_custom",
+        ])
+        self.assertFalse(self.generated.exists() and any(self.generated.rglob("*.ema")),
+                         "Default mode must never write procedural .ema files.")
+
+        # 2) Broken local macro + healthy local part in one batch: exit code 3, only broken item flagged.
+        broken = self.macro("broken-default.ema", missing_picture=True)
+        healthy = self.macro("healthy-default.ema")
+        self.part(broken)
+        self.part(healthy, PartNr="SIE.QA-HEALTHY", OrderNr="QA-HEALTHY", TypeNr="TH-01")
+        mixed = self.resolve(MODEL, "QA-HEALTHY", expected_code=3)
+        self.assertTrue(mixed["requiresUserDecision"])
+        self.assertEqual(mixed["summary"]["localDb"], 1)
+        self.assertEqual(mixed["summary"]["needsUserDecision"], 1)
+        self.assertEqual(mixed["summary"]["brokenLocalMacros"], 1)
+        self.assertEqual(len(mixed["missingPartsForUserDecision"]), 1)
+        self.assertEqual(mixed["missingPartsForUserDecision"][0]["partNumber"], LOCAL_PART)
+        self.assertEqual(mixed["missingPartsForUserDecision"][0]["localMacroHealth"], "broken_image")
+        broken_item, healthy_item = mixed["items"]
+        self.assertEqual(broken_item["source"], "needs_user_decision")
+        self.assertIsNone(broken_item["macroPath"])
+        self.assertEqual(broken_item["resolvedMacroHealth"], "missing")
+        self.assertTrue(broken_item["requiresUserDecision"])
+        self.assertEqual(healthy_item["source"], "local_db")
+        self.assertFalse(healthy_item["requiresUserDecision"])
+        self.assertEqual(Path(healthy_item["macroPath"]).resolve(), healthy.resolve())
+        self.assertFalse(self.generated.exists() and any(self.generated.rglob("*.ema")))
+
+    def test_cli_from_unrelated_cwd_enforces_user_decision_by_default_and_accepts_explicit_flags(self):
+        # Default CLI without opt-in flag returns exit code 3 and writes zero .ema files.
+        proc_default = subprocess.run([sys.executable, "-B", str(ROOT / "scripts" / "resolve_parts.py"),
+                                       *self.args("QA-EXPLICIT")],
+                                      cwd=self.root, capture_output=True, encoding="utf-8", timeout=30)
+        self.assertEqual(proc_default.returncode, 3, proc_default.stderr)
+        default_data = json.loads(self.report.read_text(encoding="utf-8-sig"))
+        self.assertTrue(default_data["requiresUserDecision"])
+        self.assertEqual(default_data["items"][0]["source"], "needs_user_decision")
+        self.assertIsNone(default_data["items"][0]["macroPath"])
+        self.assertFalse(self.generated.exists() and any(self.generated.rglob("*.ema")))
+
+        # Explicit --user-approved-procedural and backward-compatible --fallback-procedural both return 0.
+        for flag in ("--user-approved-procedural", "--fallback-procedural"):
+            with self.subTest(flag=flag):
+                proc = subprocess.run([sys.executable, "-B", str(ROOT / "scripts" / "resolve_parts.py"),
+                                       *self.args("QA-EXPLICIT"), flag],
+                                      cwd=self.root, capture_output=True, encoding="utf-8", timeout=30)
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                report_data = json.loads(self.report.read_text(encoding="utf-8-sig"))
+                self.assertFalse(report_data["requiresUserDecision"])
+                item, = report_data["items"]
+                self.assertFalse(item["requiresUserDecision"])
+                self.assert_vector_macro(item)
 
 
 class OfficialPackageTests(unittest.TestCase):

@@ -139,6 +139,7 @@ namespace EplanEngineering.Runtime
                             }
                             phase = "generate-connections";
                             new Generate().Connections(project, true);
+                            RestoreCableCoreColorsAfterGenerate(project);
                             phase = "close";
                         }
                         finally { CloseBuilderProject(project); }
@@ -226,6 +227,8 @@ namespace EplanEngineering.Runtime
                 throw new InvalidDataException("Expose exactly one public static void Build(Project project, string args) on a public type.");
             return methods[0];
         }
+
+        static partial void RestoreCableCoreColorsAfterGenerate(Project project);
 
         private static object BuilderReadback(Project project)
         {

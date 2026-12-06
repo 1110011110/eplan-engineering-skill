@@ -24,16 +24,34 @@ EPLAN_RECORDING_STUBS = r"""
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.IO;
 using System.Linq;
 using System.Text.RegularExpressions;
 using Eplan.EplApi.Base;
 using Eplan.EplApi.DataModel;
 using Eplan.EplApi.DataModel.EObjects;
 using Eplan.EplApi.DataModel.MasterData;
+using Eplan.EplApi.HEServices;
 using G = Eplan.EplApi.DataModel.Graphics;
 
 namespace Eplan.EplApi.Base
 {
+    public class BaseException : Exception { }
+    public static class ISOCode { public enum Language { L___, L_en_US, L_zh_CN } }
+
+    public class MultiLangString
+    {
+        public string Text;
+        public string GetStringToDisplay(ISOCode.Language lang) { return Text ?? ""; }
+        public static implicit operator MultiLangString(string s) { return new MultiLangString { Text = s }; }
+        public override string ToString() { return Text ?? ""; }
+    }
+
+    public static class PathMap
+    {
+        public static string SubstitutePath(string raw) { return raw; }
+    }
+
     public struct PointD
     {
         public double X;
@@ -54,6 +72,24 @@ namespace Eplan.EplApi.DataModel.Graphics
         public enum JustificationType { TopLeft, TopCenter, TopRight, BottomLeft, BottomRight, BottomCenter, MiddleRight }
     }
 
+    public struct Pen
+    {
+        public short ColorId;
+        public short StyleId;
+        public double PatternLength;
+        public double Width;
+        public short LineEndType;
+        public Pen(short colorId, short styleId, double patternLength, double width, short lineEndType)
+        {
+            ColorId = colorId; StyleId = styleId; PatternLength = patternLength; Width = width; LineEndType = lineEndType;
+        }
+    }
+
+    public class GraphicalPlacement
+    {
+        public Pen Pen;
+    }
+
     public class PropertyPlacement
     {
         public AnyPropertyId DisplayedProperty;
@@ -65,19 +101,316 @@ namespace Eplan.EplApi.DataModel.Graphics
         public void Remove() { IsVisible = false; }
     }
 
-    public class Rectangle { public PointD BottomLeft, TopRight; public string Text; }
-    public class Text { public string Content; public PointD Location; public double Rotation; }
+    public class Line : GraphicalPlacement
+    {
+        public PointD Start;
+        public PointD End;
+        public void Create(Page page, PointD start, PointD end)
+        {
+            Start = start; End = end;
+            page.Lines.Add(this);
+        }
+    }
+
+    public class Rectangle : GraphicalPlacement
+    {
+        public PointD BottomLeft, TopRight;
+        public string Text;
+        public void Create(Page page) { page.Rectangles.Add(this); }
+        public void SetArea(PointD bl, PointD tr) { BottomLeft = bl; TopRight = tr; }
+    }
+
+    public class Text : GraphicalPlacement
+    {
+        public string Content;
+        public PointD Location;
+        public double Rotation;
+        public double Height;
+        public TextBase.JustificationType Justification;
+    }
 }
 
 namespace Eplan.EplApi.DataModel.MasterData
 {
     public class FunctionDefinition { public string Name; }
     public class SymbolVariant { public string SymbolName; public int VariantNr; }
+
+    public class ArticlePropertyValue
+    {
+        public string Value;
+        public bool IsEmpty { get { return String.IsNullOrWhiteSpace(Value); } }
+        public static explicit operator string(ArticlePropertyValue v) { return v == null ? null : v.Value; }
+    }
+
+    public class ArticlePropertyBag
+    {
+        public ArticlePropertyValue ARTICLE_MACRO = new ArticlePropertyValue();
+        public ArticlePropertyValue ARTICLE_GROUPSYMBOLMACRO = new ArticlePropertyValue();
+    }
+
+    public class Article
+    {
+        public bool IsValid = true;
+        public string PartNr;
+        public readonly ArticlePropertyBag Properties = new ArticlePropertyBag();
+    }
+
+    public class WindowMacro : IDisposable
+    {
+        public static class Enums
+        {
+            public enum RepresentationType { MultiLine = 1, Overview = 3 }
+            public enum NumerationMode { None = 0 }
+        }
+
+        public Enums.RepresentationType RepresentationType;
+
+        public void Open(string path, Project project, Enums.RepresentationType rep, int variant, bool readOnly)
+        {
+            if (String.IsNullOrWhiteSpace(path) || !File.Exists(path))
+                throw new IOException("Macro file not found: " + path);
+            RepresentationType = path.IndexOf("OVERVIEW_ONLY", StringComparison.OrdinalIgnoreCase) >= 0
+                ? Enums.RepresentationType.Overview
+                : Enums.RepresentationType.MultiLine;
+        }
+
+        public void Dispose() { }
+    }
+}
+
+namespace Eplan.EplApi.HEServices
+{
+    public class Insert
+    {
+        public enum MoveKind { Absolute = 0, Relative = 1 }
+
+        public void WindowMacro(string macroPath, WindowMacro.Enums.RepresentationType rep, int variant,
+            Page page, PointD origin, MoveKind moveKind, WindowMacro.Enums.NumerationMode numeration)
+        {
+            if (macroPath.IndexOf("MOCK_WIDE_VENDOR_SERVO.ema", StringComparison.OrdinalIgnoreCase) >= 0)
+            {
+                // Realistic 296 mm x 60 mm wide vendor servo drive macro with separate child pin functions:
+                // - Main BoxedDevice at [origin.X - 148 .. origin.X + 148], [origin.Y - 30 .. origin.Y + 30]
+                //   with an unpositioned default 20010 hanging slightly left (-1.5) before cleanup.
+                // - Top pins at BoxTop - 4 with vendor-authored docked 20036/20039 placements (must NOT be reset
+                //   by SwitchLocalPropertyPlacements(true)) PLUS one undocked stray 20039 on the top outline.
+                // - 4 distinct bottom pin clusters (Motor, Encoder, DO, STO) with pins 1..4 repeating.
+                double left = origin.X - 148.0;
+                double right = origin.X + 148.0;
+                double bot = origin.Y - 30.0;
+                double top = origin.Y + 30.0;
+                var box = new BoxedDevice
+                {
+                    Name = "=MOCK-SD-WIDE", Symbol = "VENDOR_WIDE_SERVO", Location = new PointD(left, top),
+                    BottomLeft = new PointD(left, bot),
+                    TopRight = new PointD(right, top),
+                    IsMainFunction = true,
+                    SymbolVariant = new SymbolVariant { SymbolName = "VENDOR_WIDE_SERVO" }
+                };
+                box.PropertyPlacements.Add(new G.PropertyPlacement
+                {
+                    DisplayedProperty = new AnyPropertyId { AsInt = 20010 },
+                    Location = new PointD(-1.5, -0.5),
+                    IsVisible = true
+                });
+                page.AllPlacements.Add(box);
+
+                Action<double, double, PinBase.Directions, string, string, bool, bool> addChildPin =
+                    delegate(double x, double y, PinBase.Directions dir, string desig, string desc, bool dockedInside, bool strayOutline)
+                {
+                    var fn = new Function
+                    {
+                        Name = "=MOCK-SD-WIDE", Symbol = "DCP", Location = new PointD(x, y),
+                        IsMainFunction = false,
+                        SymbolVariant = new SymbolVariant { SymbolName = "DCP" },
+                        Pins = new[] { new PinBase(0, 0, dir) { Name = desig } }
+                    };
+                    fn.Properties.FUNC_CONNECTIONDESIGNATION[1] = desig;
+                    if (!String.IsNullOrWhiteSpace(desc))
+                        fn.Properties.FUNC_CONNECTIONDESCRIPTION[1] = "??_??@" + desc + ";";
+                    if (dockedInside)
+                    {
+                        fn.PropertyPlacements.Add(new G.PropertyPlacement
+                        {
+                            DisplayedProperty = new AnyPropertyId { AsInt = 20036 },
+                            Location = new PointD(0, -1.0), IsVisible = true, IsDocked = false
+                        });
+                        fn.PropertyPlacements.Add(new G.PropertyPlacement
+                        {
+                            DisplayedProperty = new AnyPropertyId { AsInt = 20039 },
+                            Location = new PointD(0, -4.0), IsVisible = true, IsDocked = true
+                        });
+                    }
+                    else if (strayOutline)
+                    {
+                        fn.PropertyPlacements.Add(new G.PropertyPlacement
+                        {
+                            DisplayedProperty = new AnyPropertyId { AsInt = 20039 },
+                            Location = new PointD(0, 4.0), IsVisible = true, IsDocked = false
+                        });
+                    }
+                    page.AllPlacements.Add(fn);
+                };
+
+                double topPinY = top - 4.0;
+                double botPinY = bot + 4.0;
+                // Top power + PE + control power + top control pins with docked descriptions
+                addChildPin(left + 16, topPinY, PinBase.Directions.Up, "L1", "", false, false);
+                addChildPin(left + 24, topPinY, PinBase.Directions.Up, "L2", "", false, false);
+                addChildPin(left + 32, topPinY, PinBase.Directions.Up, "L3", "", false, false);
+                addChildPin(left + 40, topPinY, PinBase.Directions.Up, "PE1", "", false, false);
+                addChildPin(left + 124, topPinY, PinBase.Directions.Up, "15", "+24V", true, false);
+                addChildPin(left + 136, topPinY, PinBase.Directions.Up, "13", "IN_COM+", true, false);
+                addChildPin(left + 160, topPinY, PinBase.Directions.Up, "10", "IN1", true, false);
+                addChildPin(left + 172, topPinY, PinBase.Directions.Up, "9", "IN2", false, true);
+                addChildPin(left + 220, topPinY, PinBase.Directions.Up, "14", "IN_COM-", true, false);
+
+                // Bottom cluster 0: Motor U/V/W/PE
+                addChildPin(left + 16, botPinY, PinBase.Directions.Down, "U", "", false, false);
+                addChildPin(left + 24, botPinY, PinBase.Directions.Down, "V", "", false, false);
+                addChildPin(left + 32, botPinY, PinBase.Directions.Down, "W", "", false, false);
+                addChildPin(left + 40, botPinY, PinBase.Directions.Down, "PE", "", false, false);
+                // Bottom cluster 1: Encoder 1..6
+                addChildPin(left + 60, botPinY, PinBase.Directions.Down, "1", "+5V", false, false);
+                addChildPin(left + 68, botPinY, PinBase.Directions.Down, "2", "0V", false, false);
+                addChildPin(left + 76, botPinY, PinBase.Directions.Down, "3", "", false, false);
+                addChildPin(left + 84, botPinY, PinBase.Directions.Down, "4", "", false, false);
+                addChildPin(left + 92, botPinY, PinBase.Directions.Down, "5", "PS+", false, false);
+                addChildPin(left + 100, botPinY, PinBase.Directions.Down, "6", "PS-", false, false);
+                // Bottom cluster 2: DO 1..6
+                addChildPin(left + 120, botPinY, PinBase.Directions.Down, "1", "DO1+", false, false);
+                addChildPin(left + 132, botPinY, PinBase.Directions.Down, "6", "DO1-", false, false);
+                addChildPin(left + 144, botPinY, PinBase.Directions.Down, "3", "DO2+", false, false);
+                addChildPin(left + 156, botPinY, PinBase.Directions.Down, "2", "DO2-", false, false);
+                addChildPin(left + 168, botPinY, PinBase.Directions.Down, "5", "DO3+", false, false);
+                addChildPin(left + 180, botPinY, PinBase.Directions.Down, "4", "DO3-", false, false);
+                // Bottom cluster 3: STO 1..4
+                addChildPin(left + 200, botPinY, PinBase.Directions.Down, "1", "COM-", false, false);
+                addChildPin(left + 212, botPinY, PinBase.Directions.Down, "2", "24V", false, false);
+                addChildPin(left + 224, botPinY, PinBase.Directions.Down, "3", "STO1", false, false);
+                addChildPin(left + 236, botPinY, PinBase.Directions.Down, "4", "STO2", false, false);
+                return;
+            }
+            if (macroPath.IndexOf("MOCK_MULTI_CLUSTER_SERVO.ema", StringComparison.OrdinalIgnoreCase) >= 0)
+            {
+                // Realistic 4-cluster bottom servo drive macro where bare pins "1".."4" repeat across Encoder, DO, and STO!
+                var box = new BoxedDevice
+                {
+                    Name = "=MOCK-SD-MC", Symbol = "VENDOR_MULTI_CLUSTER_SERVO", Location = origin,
+                    BottomLeft = new PointD(origin.X - 116, origin.Y - 24),
+                    TopRight = new PointD(origin.X + 116, origin.Y + 24),
+                    IsMainFunction = true,
+                    SymbolVariant = new SymbolVariant { SymbolName = "VENDOR_MULTI_CLUSTER_SERVO" }
+                };
+                var pins = new List<PinBase>();
+                var descs = new Dictionary<int, string>();
+                Action<double, double, PinBase.Directions, string, string> addPin =
+                    delegate(double rx, double ry, PinBase.Directions dir, string desig, string desc)
+                {
+                    pins.Add(new PinBase(rx, ry, dir) { Name = desig });
+                    if (!String.IsNullOrWhiteSpace(desc)) descs[pins.Count] = desc;
+                };
+                // Top power + PE + control power + network
+                addPin(-104, 24, PinBase.Directions.Up, "L1", "L1");
+                addPin(-96, 24, PinBase.Directions.Up, "L2", "L2");
+                addPin(-88, 24, PinBase.Directions.Up, "L3", "L3");
+                addPin(-76, 24, PinBase.Directions.Up, "PE1", "PE");
+                addPin(-52, 24, PinBase.Directions.Up, "24V", "24V");
+                addPin(-44, 24, PinBase.Directions.Up, "0V", "0V");
+                // Bottom Cluster 0: Motor (X = -104..-80)
+                addPin(-104, -24, PinBase.Directions.Down, "U", "U");
+                addPin(-96, -24, PinBase.Directions.Down, "V", "V");
+                addPin(-88, -24, PinBase.Directions.Down, "W", "W");
+                addPin(-80, -24, PinBase.Directions.Down, "PE2", "PE");
+                // Gap = 28 mm -> Bottom Cluster 1: Encoder (X = -52..-12) with bare pins 1..6
+                addPin(-52, -24, PinBase.Directions.Down, "1", "+5V");
+                addPin(-44, -24, PinBase.Directions.Down, "2", "0V");
+                addPin(-36, -24, PinBase.Directions.Down, "3", "NC");
+                addPin(-28, -24, PinBase.Directions.Down, "4", "NC");
+                addPin(-20, -24, PinBase.Directions.Down, "5", "PS+");
+                addPin(-12, -24, PinBase.Directions.Down, "6", "PS-");
+                // Gap = 28 mm -> Bottom Cluster 2: Digital Out (X = +16..+56) with bare pins 1..6
+                addPin(16, -24, PinBase.Directions.Down, "1", "DO1+");
+                addPin(24, -24, PinBase.Directions.Down, "2", "DO1-");
+                addPin(32, -24, PinBase.Directions.Down, "3", "DO2+");
+                addPin(40, -24, PinBase.Directions.Down, "4", "DO2-");
+                addPin(48, -24, PinBase.Directions.Down, "5", "DO3+");
+                addPin(56, -24, PinBase.Directions.Down, "6", "DO3-");
+                // Gap = 28 mm -> Bottom Cluster 3: STO (X = +84..+108) with bare pins 1..4
+                addPin(84, -24, PinBase.Directions.Down, "1", "COM-");
+                addPin(92, -24, PinBase.Directions.Down, "2", "24V");
+                addPin(100, -24, PinBase.Directions.Down, "3", "STO1");
+                addPin(108, -24, PinBase.Directions.Down, "4", "STO2");
+
+                box.Pins = pins.ToArray();
+                foreach (var kv in descs) box.Properties.FUNC_CONNECTIONDESCRIPTION[kv.Key] = "??_??@" + kv.Value + ";";
+                // Pre-populate a default 20100 placement so we can assert TryPlaceDriveVendorMacro removes duplicate ShowPart!
+                box.PropertyPlacements.Add(new G.PropertyPlacement { DisplayedProperty = new AnyPropertyId { AsInt = 20100 }, IsVisible = true });
+                page.AllPlacements.Add(box);
+                return;
+            }
+            if (macroPath.IndexOf("MOCK_VALID_SERVO.ema", StringComparison.OrdinalIgnoreCase) >= 0)
+            {
+                var box = new BoxedDevice
+                {
+                    Name = "=MOCK-SD1", Symbol = "VENDOR_SERVO_MACRO", Location = origin,
+                    BottomLeft = new PointD(origin.X - 64, origin.Y - 16),
+                    TopRight = new PointD(origin.X + 64, origin.Y + 16),
+                    IsMainFunction = true,
+                    SymbolVariant = new SymbolVariant { SymbolName = "VENDOR_SERVO_MACRO" }
+                };
+                var pins = new List<PinBase>();
+                var topNames = new[] { "L1", "L2", "L3", "PE", "24V", "0V", "STO1", "STO2", "STO_COM" };
+                for (int i = 0; i < topNames.Length; i++)
+                    pins.Add(new PinBase(-56 + i * 12, 16, PinBase.Directions.Up) { Name = topNames[i] });
+                var botNames = new[] { "BK+", "BK-", "U", "V", "W", "PE", "E1", "E2", "E3", "E4", "P1", "P2" };
+                for (int i = 0; i < botNames.Length; i++)
+                    pins.Add(new PinBase(-56 + i * 10, -16, PinBase.Directions.Down) { Name = botNames[i] });
+                box.Pins = pins.ToArray();
+                page.AllPlacements.Add(box);
+                return;
+            }
+            if (macroPath.IndexOf("MOCK_VALID_VFD.ema", StringComparison.OrdinalIgnoreCase) >= 0)
+            {
+                var box = new BoxedDevice
+                {
+                    Name = "=MOCK-VFD1", Symbol = "VENDOR_VFD_MACRO", Location = origin,
+                    BottomLeft = new PointD(origin.X - 44, origin.Y - 14),
+                    TopRight = new PointD(origin.X + 44, origin.Y + 14),
+                    IsMainFunction = true,
+                    SymbolVariant = new SymbolVariant { SymbolName = "VENDOR_VFD_MACRO" }
+                };
+                var pins = new List<PinBase>();
+                var topNames = new[] { "R", "S", "T", "PE", "DI1", "COM" };
+                for (int i = 0; i < topNames.Length; i++)
+                    pins.Add(new PinBase(-36 + i * 12, 14, PinBase.Directions.Up) { Name = topNames[i] });
+                var botNames = new[] { "U", "V", "W", "PE" };
+                for (int i = 0; i < botNames.Length; i++)
+                    pins.Add(new PinBase(-36 + i * 12, -14, PinBase.Directions.Down) { Name = botNames[i] });
+                box.Pins = pins.ToArray();
+                page.AllPlacements.Add(box);
+                return;
+            }
+            if (macroPath.IndexOf("MOCK_BAD_MACRO.ema", StringComparison.OrdinalIgnoreCase) >= 0)
+            {
+                var box = new BoxedDevice
+                {
+                    Name = "=MOCK-BAD", Symbol = "VENDOR_BAD_MACRO", Location = origin,
+                    BottomLeft = new PointD(origin.X - 20, origin.Y - 10),
+                    TopRight = new PointD(origin.X + 20, origin.Y + 10),
+                    IsMainFunction = true,
+                    Pins = new[] { new PinBase(0, 10, PinBase.Directions.Up) { Name = "ONLY_ONE" } }
+                };
+                page.AllPlacements.Add(box);
+            }
+        }
+    }
 }
 
 namespace Eplan.EplApi.DataModel
 {
     public class CannotAddArticleException : Exception { }
+    public class PagePropertyList { }
 
     public static class DocumentTypeManager
     {
@@ -107,25 +440,72 @@ namespace Eplan.EplApi.DataModel
     public class PinBase
     {
         public enum Directions { Up, Down, Left, Right }
+        public string Name;
         public PointD Location;
         public Directions Direction;
         public Enums.PinPotentialType PinPotential;
         public PinBase(double x, double y, Directions d) { Location = new PointD(x, y); Direction = d; }
     }
 
+    public class IndexedStringProperty
+    {
+        private readonly Dictionary<int, string> map = new Dictionary<int, string>();
+        public string this[int index]
+        {
+            get { string v; return map.TryGetValue(index, out v) ? v : null; }
+            set { map[index] = value; }
+        }
+        public bool ContainsKey(int index) { return map.ContainsKey(index); }
+    }
+
+    public class FunctionPropertyValue
+    {
+        public string Text;
+        public bool IsEmpty { get { return String.IsNullOrWhiteSpace(Text); } }
+        public MultiLangString ToMultiLangString() { return new MultiLangString { Text = Text }; }
+        public static implicit operator FunctionPropertyValue(string s) { return new FunctionPropertyValue { Text = s }; }
+        public static explicit operator string(FunctionPropertyValue v) { return v == null ? null : v.Text; }
+        public override string ToString() { return Text ?? ""; }
+    }
+
+    public class FunctionConnectionDesignationMap
+    {
+        private readonly Dictionary<int, FunctionPropertyValue> map = new Dictionary<int, FunctionPropertyValue>();
+        public FunctionPropertyValue this[int index]
+        {
+            get
+            {
+                FunctionPropertyValue v;
+                return map.TryGetValue(index, out v) ? v : new FunctionPropertyValue();
+            }
+            set { map[index] = value; }
+        }
+    }
+
     public class FunctionPropertyBag
     {
-        public readonly Dictionary<int, string> FUNC_CONNECTIONDESIGNATION = new Dictionary<int, string>();
+        public MultiLangString FUNC_TEXT;
+        public readonly FunctionConnectionDesignationMap FUNC_CONNECTIONDESIGNATION = new FunctionConnectionDesignationMap();
+        public readonly FunctionConnectionDesignationMap FUNC_CONNECTIONDESCRIPTION = new FunctionConnectionDesignationMap();
         public readonly Dictionary<int, string> FUNC_ARTICLE_PARTNR = new Dictionary<int, string>();
         public readonly Dictionary<int, string> FUNC_ARTICLE_VARIANT = new Dictionary<int, string>();
         public readonly Dictionary<int, int> FUNC_ARTICLE_COUNT = new Dictionary<int, int>();
+    }
+
+    public class ArticleReference
+    {
+        public string PartNr;
+        public string Variant;
+        public int Count;
     }
 
     public class SymbolReference
     {
         private static int nextId;
         public readonly int ObjectIdentifier = ++nextId;
+        public bool IsValid = true;
         public string Name;
+        public string VisibleName;
         public string Symbol;
         public string Library;
         public int Variant;
@@ -136,6 +516,12 @@ namespace Eplan.EplApi.DataModel
         public bool UseLocalPropertyPlacements;
         public readonly List<G.PropertyPlacement> PropertyPlacements = new List<G.PropertyPlacement>();
         public void SwitchLocalPropertyPlacements(bool local) { UseLocalPropertyPlacements = local; }
+        public void Remove() { IsValid = false; }
+    }
+
+    public class Group : SymbolReference
+    {
+        public void DeepUnGroup() { }
     }
 
     public class Function : SymbolReference
@@ -143,28 +529,64 @@ namespace Eplan.EplApi.DataModel
         public PinBase[] Pins = new PinBase[0];
         public bool IsMainFunction;
         public string PartNumber;
+        public readonly List<ArticleReference> ArticleReferences = new List<ArticleReference>();
         public readonly FunctionPropertyBag Properties = new FunctionPropertyBag();
         public void AddArticleReference(string part, string variant, int count)
         {
             PartNumber = part;
+            ArticleReferences.Add(new ArticleReference { PartNr = part, Variant = variant, Count = count });
             Properties.FUNC_ARTICLE_PARTNR[1] = part;
             Properties.FUNC_ARTICLE_VARIANT[1] = variant;
             Properties.FUNC_ARTICLE_COUNT[1] = count;
         }
+        public void RemoveArticleReference(ArticleReference ar) { ArticleReferences.Remove(ar); }
+        public virtual PointD[] GetBoundingBox() { return new[] { Location, Location }; }
+    }
+
+    public class LocationBox : Function
+    {
+        public string Plant;
+        public string LocationName;
+        public PointD BottomLeft;
+        public PointD TopRight;
+        public readonly G.GraphicalPlacement BorderGraphics = new G.GraphicalPlacement();
+        public G.GraphicalPlacement GetGraphics() { return BorderGraphics; }
     }
 
     public class Page
     {
+        public bool IsValid = true;
         public Project Project;
         public string Plant, Location, Counter, Title, Frame;
         public readonly List<SymbolReference> AllPlacements = new List<SymbolReference>();
+        public IEnumerable<SymbolReference> AllFirstLevelPlacements { get { return AllPlacements.Where(p => p.IsValid); } }
+        public IEnumerable<Function> Functions { get { return AllPlacements.OfType<Function>().Where(f => f.IsValid); } }
         public readonly List<G.Rectangle> Warnings = new List<G.Rectangle>();
+        public readonly List<G.Rectangle> Rectangles = new List<G.Rectangle>();
+        public readonly List<G.Line> Lines = new List<G.Line>();
         public readonly List<G.Text> Labels = new List<G.Text>();
+        public readonly List<LocationBox> LocationBoxes = new List<LocationBox>();
+        public readonly List<Tuple<PointD, PointD, short>> DashedRects = new List<Tuple<PointD, PointD, short>>();
+        public readonly List<EplanEngineering.Runtime.EplanSchematicDsl.MotorStarterColumnConfig> RecordedDolConfigs =
+            new List<EplanEngineering.Runtime.EplanSchematicDsl.MotorStarterColumnConfig>();
+
+        public void Create(Project project, DocumentTypeManager.DocumentType type, PagePropertyList props)
+        {
+            Project = project;
+            IsValid = true;
+        }
+
+        public void Remove()
+        {
+            IsValid = false;
+            AllPlacements.Clear();
+        }
     }
 
     public class Project
     {
         public readonly List<Page> Pages = new List<Page>();
+        public readonly List<Article> Articles = new List<Article>();
     }
 }
 
@@ -172,7 +594,11 @@ namespace Eplan.EplApi.DataModel.EObjects
 {
     public class Terminal : Function { public string KindName; }
     public class TerminalStrip : Function { }
-    public class BoxedDevice : Function { public PointD BottomLeft, TopRight; }
+    public class BoxedDevice : Function
+    {
+        public PointD BottomLeft, TopRight;
+        public override PointD[] GetBoundingBox() { return new[] { BottomLeft, TopRight }; }
+    }
     public class Cable : Function { public string CableType; public int WireCount; public string Length; }
     public class InterruptionPoint : SymbolReference { public bool IsStarSource; }
     public class ConnectionDefinitionPoint : Function { }
@@ -185,6 +611,14 @@ namespace Eplan.EplApi.DataModel.EObjects
 
 namespace EplanEngineering.Runtime
 {
+    public static class EplanProjectCli
+    {
+        public static IEnumerable<Article> SafeProjectArticles(Project project)
+        {
+            return project == null ? new Article[0] : project.Articles.ToArray();
+        }
+    }
+
     public static class EplanApiToolkit
     {
         public sealed class Strand
@@ -210,6 +644,11 @@ namespace EplanEngineering.Runtime
             var p = new G.PropertyPlacement { DisplayedProperty = prop, Location = offset, Height = height, Justification = align, IsVisible = true };
             symbol.PropertyPlacements.Add(p);
             return p;
+        }
+
+        public static void DashedRectC(Page page, PointD bl, PointD tr, short colorId, double width, double dash, double gap)
+        {
+            page.DashedRects.Add(Tuple.Create(bl, tr, colorId));
         }
     }
 
@@ -238,6 +677,22 @@ namespace EplanEngineering.Runtime
             public string[] CoilPins = { "A1", "A2" };
             public string CoilCommand, CoilReturn;
             public EplanApiToolkit.CableCoreMap CoreMap = new EplanApiToolkit.CableCoreMap();
+            public string FieldLocationCaption;
+            public string[] NoteLines;
+        }
+
+        internal static MultiLangString Localized(string text) { return new MultiLangString { Text = text }; }
+
+        public static LocationBox AddLocationBox(Page page, string plant, string location, PointD bottomLeft, PointD topRight)
+        {
+            var box = new LocationBox
+            {
+                Name = "=" + plant + "+" + location, Plant = plant, LocationName = location,
+                BottomLeft = bottomLeft, TopRight = topRight, Location = bottomLeft
+            };
+            page.LocationBoxes.Add(box);
+            page.AllPlacements.Add(box);
+            return box;
         }
 
         public static Page CreatePage(Project project, string plant, string location, string counter, string title,
@@ -435,6 +890,7 @@ namespace EplanEngineering.Runtime
         private static InterruptionPoint AddIp(Page page, string sym, int v, string name, PointD origin, bool star)
         {
             var ip = new InterruptionPoint { Symbol = sym, Variant = v, Name = name, Location = origin, IsStarSource = star };
+            ip.PropertyPlacements.Add(new G.PropertyPlacement { DisplayedProperty = new AnyPropertyId { AsInt = 24301 }, Location = new PointD(2.0, 0), IsVisible = true });
             page.AllPlacements.Add(ip);
             return ip;
         }
@@ -474,13 +930,14 @@ namespace EplanEngineering.Runtime
 
         public static G.Text AddZoneLabel(Page page, string text, PointD anchor, double height = 1.6)
         {
-            var t = new G.Text { Content = text, Location = anchor };
+            var t = new G.Text { Content = text, Location = anchor, Height = height };
             page.Labels.Add(t);
             return t;
         }
 
         public static CircuitBlockResult AddMotorStarterColumn(Page page, MotorStarterColumnConfig config)
         {
+            page.RecordedDolConfigs.Add(config);
             var r = new CircuitBlockResult();
             r.Functions.Add(AddBreaker(page, config.BreakerTag, config.Origin, 3, config.BreakerPart, config.ProtectionDescription));
             r.Functions.Add(AddMotor3Phase(page, config.MotorTag, new PointD(config.Origin.X, config.Origin.Y - 120), config.MotorDescription, config.MotorPart));
@@ -906,6 +1363,17 @@ public static class DriveAndPowerDriver
             var built = D.BuildDrivePages(project, batch);
             Check(built.Pages.Count == plan.Length, "built page count");
             Check(built.Blocks.Count == 9, "built block count");
+            // 3-column DOL page leaves FieldLocationCaption/NoteLines unset; standalone 1-column DOL page auto-populates them!
+            Check(built.Pages[0].RecordedDolConfigs.Count == 3, "3 DOL columns on page 0");
+            Check(built.Pages[0].RecordedDolConfigs.All(c => String.IsNullOrWhiteSpace(c.FieldLocationCaption)), "multi-column DOL keeps compact layout");
+            Check(built.Pages[1].RecordedDolConfigs.Count == 1, "1 standalone DOL column on page 1");
+            Check(!String.IsNullOrWhiteSpace(built.Pages[1].RecordedDolConfigs[0].FieldLocationCaption), "standalone DOL gets default FieldLocationCaption");
+            Check(built.Pages[1].RecordedDolConfigs[0].NoteLines != null && built.Pages[1].RecordedDolConfigs[0].NoteLines.Length >= 3, "standalone DOL gets default spec NoteLines");
+            // Standalone DOL visual center (locLeft = x-53, noteRight = x+176 -> visual mid = x+61.5) must be within 8 mm of page center!
+            double dolX = built.Pages[1].RecordedDolConfigs[0].Origin.X;
+            double batchMidX = (batch.BottomLeft.X + batch.TopRight.X) / 2.0;
+            Check(Math.Abs((dolX + 76.0) - batchMidX) <= 4.0,
+                "Standalone DOL + note box must shift left (-16 mm) so visual assembly centers within 4 mm of page center");
 
             // Also verify Reversing max 2 per page (3 reversing -> 2 pages: 2 + 1)
             var revBatch = new D.DriveBatchConfig
@@ -996,10 +1464,194 @@ public static class DriveAndPowerDriver
 
             var srvNoBrake = D.ComputeServoBoxLayout(MakeServo(1, false));
             var srvWithBrake = D.ComputeServoBoxLayout(MakeServo(2, true));
-            var rSrv = D.AddServoDrivePage(D.CreatePage(proj, "P1", "c01", "55", "Servo"), MakeServo(1, true));
+            var srvCfg = MakeServo(1, true);
+            srvCfg.KitNote = "配套套件: 驱动 + 1.5kW 电机 + 5m 预制线束";
+            var pSrv = D.CreatePage(proj, "P1", "c01", "55", "Servo");
+            var rSrv = D.AddServoDrivePage(pSrv, srvCfg);
             Check(rSrv.Ports.ContainsKey("servo.sto:STO1") && rSrv.Ports.ContainsKey("servo.sto:STO2") &&
                   rSrv.Ports.ContainsKey("servo.enc.drv:E1") && rSrv.Ports.ContainsKey("motor.brake:0") &&
                   rSrv.Cables.Count == 2, "Servo composite power + encoder harness");
+            // Verify R05 /50 partitioned servo frames, KitNote, slash lines, cyan dashed location box, and auto HarnessCheckNotes
+            var srvLabels = pSrv.Labels.Select(l => l.Content).ToArray();
+            foreach (string section in new[]
+            {
+                "POWER", "Servo Bus bar/Brake", "Control / Pulse IN", "Profinet",
+                "MOTOR", "Encoder", "Digital Out", "STO Function Terminal"
+            })
+            {
+                Check(srvLabels.Contains(section), "Missing R05 servo partition section label: " + section);
+            }
+            Check(srvLabels.Contains(srvCfg.KitNote), "Servo KitNote must be rendered");
+            Check(pSrv.Rectangles.Count >= 9, "8 inner partition sub-frames + 1 bottom-right engineering note card");
+            Check(pSrv.Lines.Count >= 2, "Diagonal core-count slash lines on power & encoder trunks");
+            Check(pSrv.LocationBoxes.Count == 1 && pSrv.LocationBoxes[0].BorderGraphics.Pen.ColorId == 134 &&
+                  pSrv.LocationBoxes[0].BorderGraphics.Pen.StyleId == 1, "Cyan dashed field LocationBox around servo motor");
+            Check(srvLabels.Any(t => t.Contains("伺服线束与接线核对说明")), "Auto-populated bottom-right HarnessCheckNotes card");
+            // Verify zero-overlap servo layout fixes:
+            // (a) Motor tag/desc centered BELOW M3~ circle (never colliding with left brake box)
+            var srvMotor = rSrv.Functions.Single(f => f.Symbol == "M3_1");
+            var motorTagProp = srvMotor.PropertyPlacements.Single(p => p.IsVisible && p.DisplayedProperty.AsInt == 20010);
+            Check(motorTagProp.Location.Y <= -12.0 && motorTagProp.Justification == Eplan.EplApi.DataModel.Graphics.TextBase.JustificationType.TopCenter,
+                "Servo motor tag must sit centered BELOW M3~ circle");
+            // (b) Brake relay coil moved to RIGHT of drive away from left-side NO contact 11/14
+            var brkCoil = rSrv.Functions.Single(f => f.Symbol == "K");
+            var brkContact = rSrv.Functions.Single(f => f.Symbol == "S");
+            Check(brkCoil.Location.X > rSrv.Ports["drive.box.right"].X && brkContact.Location.X < rSrv.Ports["drive.box.left"].X,
+                "Brake relay coil must sit on RIGHT of drive separated from left-side 11/14 contact");
+
+            // Verify custom HarnessCheckNotes + FieldLocationCaption + VFD NoteLines
+            var customSrvCfg = MakeServo(4, false);
+            customSrvCfg.Encoder.EncoderPart = "CAT.ENC.V3";
+            customSrvCfg.FieldLocationCaption = "现场工位A（轴4执行单元）";
+            customSrvCfg.HarnessCheckNotes = new[] { "核对项A: 屏蔽层压接", "核对项B: 编码器插头锁紧" };
+            var pSrvCustom = D.CreatePage(proj, "P1", "c01", "56", "Servo Custom");
+            var rSrvCustom = D.AddServoDrivePage(pSrvCustom, customSrvCfg);
+            Check(pSrvCustom.Labels.Any(l => l.Content == "现场工位A（轴4执行单元）"), "Custom FieldLocationCaption rendered");
+            Check(pSrvCustom.Labels.Any(l => l.Content == "核对项A: 屏蔽层压接"), "Custom HarnessCheckNotes rendered");
+            var encBoxObj = rSrvCustom.Functions.OfType<BoxedDevice>().Single(b => b.Description == customSrvCfg.Encoder.EncoderDescription);
+            var encPartProp = encBoxObj.PropertyPlacements.Single(p => p.IsVisible && p.DisplayedProperty.AsInt == 20100);
+            Check(encPartProp.Justification == Eplan.EplApi.DataModel.Graphics.TextBase.JustificationType.BottomCenter &&
+                  encPartProp.Location.Y <= 9.0, "Encoder part number must sit centered in lower half of encoder box below top pins");
+
+            var vfdWithNotes = MakeMd500Vfd(4, 0);
+            vfdWithNotes.NoteLines = new[] { "载波频率: 8kHz", "加速时间: 3.0s" };
+            var pVfdNotes = D.CreatePage(proj, "P1", "c01", "54", "VFD Notes");
+            D.AddVfdDrivePage(pVfdNotes, vfdWithNotes);
+            Check(pVfdNotes.Rectangles.Count >= 1 && pVfdNotes.Labels.Any(l => l.Content == "载波频率: 8kHz"), "VFD NoteLines card rendered");
+
+            // Verify real vendor RT=1 macro priority + multi-cluster section-aware pin disambiguation + fallback
+            string tmpDir = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "eplan_drive_macro_test_" + Guid.NewGuid().ToString("N"));
+            System.IO.Directory.CreateDirectory(tmpDir);
+            try
+            {
+                string wideServoMacro = System.IO.Path.Combine(tmpDir, "MOCK_WIDE_VENDOR_SERVO.ema");
+                string multiClusterServo = System.IO.Path.Combine(tmpDir, "MOCK_MULTI_CLUSTER_SERVO.ema");
+                string validServoMacro = System.IO.Path.Combine(tmpDir, "MOCK_VALID_SERVO.ema");
+                string validVfdMacro = System.IO.Path.Combine(tmpDir, "MOCK_VALID_VFD.ema");
+                string badMacro = System.IO.Path.Combine(tmpDir, "MOCK_BAD_MACRO.ema");
+                System.IO.File.WriteAllText(wideServoMacro, "stub");
+                System.IO.File.WriteAllText(multiClusterServo, "stub");
+                System.IO.File.WriteAllText(validServoMacro, "stub");
+                System.IO.File.WriteAllText(validVfdMacro, "stub");
+                System.IO.File.WriteAllText(badMacro, "stub");
+
+                // Wide 296 mm vendor servo macro on default orchestrator frame (40,56)-(402,268) with Brake + Encoder + STO:
+                // Verify (1) KA1 coil stays on RIGHT of drive, (2) left margin stays clear, (3) motor lowest label sits
+                // comfortably INSIDE cyan LocationBox above bottom border, (4) docked top child pin labels are NOT reset
+                // by SwitchLocalPropertyPlacements(true) while undocked stray outline-crossing labels are moved inside!
+                var wideCfg = MakeServo(8, true);
+                wideCfg.BottomLeft = new PointD(40, 56);
+                wideCfg.TopRight = new PointD(402, 268);
+                wideCfg.DrivePart = "CAT.SRV.WIDE";
+                wideCfg.DriveMacroPath = wideServoMacro;
+                wideCfg.ControlPowerPins = null;
+                wideCfg.ControlPowerNets = null;
+                wideCfg.NetworkPorts = null;
+                wideCfg.Brake.DriveBrakeCommandPins = null;
+                wideCfg.Brake.CoilCommandNet = "24V0106";
+                wideCfg.Brake.CoilReturnNet = "0V0106";
+                wideCfg.Encoder.DrivePins = new[] { "1", "2", "5", "6" };
+                wideCfg.Sto = new D.ServoStoConfig
+                {
+                    Channel1Pin = "STO1", Channel1Net = "STO01",
+                    Channel2Pin = "STO2", Channel2Net = "STO02",
+                    CommonPins = new[] { "1" }, CommonNets = new[] { "0V0106" },
+                    Side = D.PinEdgeSide.Bottom
+                };
+                var pWide = D.CreatePage(proj, "P1", "c01", "57W", "Servo Wide Vendor Macro");
+                var rWide = D.AddServoDrivePage(pWide, wideCfg);
+                Check(rWide.Functions.Any(f => f.Symbol == "VENDOR_WIDE_SERVO"), "296 mm wide vendor servo macro must fit & insert");
+                var wideBox = rWide.Functions.OfType<BoxedDevice>().Single(b => b.Symbol == "VENDOR_WIDE_SERVO");
+                var wideCoil = rWide.Functions.Single(f => f.Symbol == "K");
+                var wideContact = rWide.Functions.Single(f => f.Symbol == "S");
+                Check(wideCoil.Location.X > rWide.Ports["drive.box.right"].X && wideCoil.Location.X <= wideCfg.TopRight.X - 6.0,
+                    "Brake relay coil must sit cleanly on RIGHT of 296 mm wide vendor servo drive");
+                Check(wideContact.Location.X >= wideCfg.BottomLeft.X + 8.0 && wideContact.Location.X < rWide.Ports["drive.box.left"].X,
+                    "Brake NO contact must stay inside left boundary and clear of wide drive box");
+                var wideMotor = rWide.Functions.Single(f => f.Symbol == "M3_1");
+                var wideLocBox = pWide.LocationBoxes.Single();
+                double wideLowestMotorPropY = wideMotor.PropertyPlacements.Where(p => p.IsVisible)
+                    .Min(p => wideMotor.Location.Y + p.Location.Y - p.Height);
+                Check(wideLowestMotorPropY >= wideLocBox.BottomLeft.Y + 4.0,
+                    "Motor tag/description/part must sit strictly INSIDE cyan field LocationBox with >= 4 mm bottom padding");
+                Check(wideLocBox.BottomLeft.Y >= wideCfg.BottomLeft.Y + 4.0,
+                    "Cyan field LocationBox bottom must stay inside frame margin");
+                // Child DCP pins with vendor-authored docked placements must NOT have SwitchLocalPropertyPlacements(true) called!
+                var dockedPin10 = rWide.Functions.Single(f => f.Symbol == "DCP" && f.Pins.Length == 1 && f.Pins[0].Name == "10");
+                Check(!dockedPin10.UseLocalPropertyPlacements,
+                    "Vendor child DCP pin with docked 20036/20039 must NOT call SwitchLocalPropertyPlacements(true)");
+                var strayPin9 = rWide.Functions.Single(f => f.Symbol == "DCP" && f.Pins.Length == 1 && f.Pins[0].Name == "9");
+                var strayDesc = strayPin9.PropertyPlacements.Single(p => p.DisplayedProperty.AsInt == 20039);
+                Check(strayPin9.Location.Y + strayDesc.Location.Y < wideBox.TopRight.Y - 2.0,
+                    "Stray undocked top-pin 20039 crossing drive top outline must be moved cleanly inside drive box");
+                // Built-in servo holding brake (no separate BrakePart) must be IsMainFunction = false (0 missingPartNr)
+                var wideBrakeBox = rWide.Functions.OfType<BoxedDevice>().Single(b => b.Description == wideCfg.Brake.BrakeDescription);
+                Check(!wideBrakeBox.IsMainFunction && String.IsNullOrEmpty(wideBrakeBox.PartNumber),
+                    "Built-in servo brake without BrakePart must be IsMainFunction=false to avoid missingPartNr & BOM double-count");
+                // Far-left BrakeSupplyNet and BrakeReturnNet IPs must be vertically staggered by 8 mm and clear of drive left wall
+                var brkSupPt = rWide.Ports["brake.supply"];
+                var brkRetPt = rWide.Ports["brake.return"];
+                Check(Math.Abs((brkSupPt.Y - brkRetPt.Y) - 8.0) < 0.01,
+                    "BrakeReturnNet IP must stagger -8 mm vertically below BrakeSupplyNet IP");
+                Check(rWide.Ports["drive.box.left"].X - brkRetPt.X >= 8.0 - 0.01,
+                    "BrakeReturnNet IP must sit >= 8 mm left of drive box left wall");
+
+                // Multi-cluster servo macro where bare pins "1" and "2" repeat in BOTH Encoder AND STO clusters!
+                var mcCfg = MakeServo(7, false);
+                mcCfg.DrivePart = "CAT.SRV.DEMO";
+                mcCfg.DriveMacroPath = multiClusterServo;
+                mcCfg.NetworkPorts = null;
+                mcCfg.Encoder.DrivePins = new[] { "1", "2", "5", "6" };
+                mcCfg.Sto = new D.ServoStoConfig
+                {
+                    Channel1Pin = "STO1", Channel1Net = "STO_CH1",
+                    Channel2Pin = "STO2", Channel2Net = "STO_CH2",
+                    CommonPins = new[] { "1", "2" }, CommonNets = new[] { "0V_STO", "24V_STO" },
+                    Side = D.PinEdgeSide.Bottom
+                };
+                var pMc = D.CreatePage(proj, "P1", "c01", "57M", "Servo Multi-Cluster Macro");
+                var rMc = D.AddServoDrivePage(pMc, mcCfg);
+                var mcMacroBox = rMc.Functions.Single(f => f.Symbol == "VENDOR_MULTI_CLUSTER_SERVO");
+                Check(!mcMacroBox.PropertyPlacements.Any(p => p.IsVisible && p.DisplayedProperty.AsInt == 20100),
+                    "Duplicate ShowPart (20100) must be suppressed on real vendor drive macro");
+                Check(rMc.Ports["servo.out:PE"].X < rMc.Ports["servo.enc.drv:1"].X,
+                    "Encoder pin 1 (+5V) must sit strictly right of Motor PE cluster");
+                Check(rMc.Ports["servo.enc.drv:6"].X < rMc.Ports["servo.sto:1"].X,
+                    "Encoder pin 6 (PS-) must sit strictly LEFT of STO pin 1 (COM-) — never cross-wired onto STO!");
+                Check(Math.Abs(rMc.Ports["servo.enc.drv:1"].X - rMc.Ports["servo.sto:1"].X) >= 80.0,
+                    "Encoder bare pin 1 and STO bare pin 1 must resolve to completely separate physical X-clusters");
+
+                var srvMacroCfg = MakeServo(5, true);
+                srvMacroCfg.DriveMacroPath = validServoMacro;
+                srvMacroCfg.Brake.BrakePart = "CAT.BRK.EXT";
+                var pSrvMacro = D.CreatePage(proj, "P1", "c01", "57", "Servo Macro");
+                var rSrvMacro = D.AddServoDrivePage(pSrvMacro, srvMacroCfg);
+                Check(rSrvMacro.Functions.Any(f => f.Symbol == "VENDOR_SERVO_MACRO"), "Vendor RT=1 servo macro prioritized");
+                Check(!pSrvMacro.Labels.Any(l => l.Content == "STO Function Terminal"), "Parametric partition skipped when vendor macro succeeds");
+                Check(rSrvMacro.Ports.ContainsKey("servo.in:L1") && rSrvMacro.Ports.ContainsKey("servo.out:U") && rSrvMacro.Ports.ContainsKey("servo.enc.drv:E1"),
+                    "Vendor servo macro pins discovered and wired");
+                var extBrakeBox = rSrvMacro.Functions.OfType<BoxedDevice>().Single(b => b.Description == srvMacroCfg.Brake.BrakeDescription);
+                Check(extBrakeBox.IsMainFunction && extBrakeBox.PartNumber == "CAT.BRK.EXT",
+                    "Separate external BrakePart must keep brakeBox IsMainFunction=true and bind BrakePart");
+
+                var srvFallbackCfg = MakeServo(6, false);
+                srvFallbackCfg.DriveMacroPath = badMacro;
+                var pSrvFallback = D.CreatePage(proj, "P1", "c01", "59", "Servo Fallback");
+                var rSrvFallback = D.AddServoDrivePage(pSrvFallback, srvFallbackCfg);
+                Check(!rSrvFallback.Functions.Any(f => f.Symbol == "VENDOR_BAD_MACRO"), "Bad macro rolled back");
+                Check(pSrvFallback.Labels.Any(l => l.Content == "POWER"), "Fallback renders R05 partitioned servo");
+
+                var vfdMacroCfg = MakeMd500Vfd(5, 0);
+                vfdMacroCfg.DriveMacroPath = validVfdMacro;
+                var pVfdMacro = D.CreatePage(proj, "P1", "c01", "50", "VFD Macro");
+                var rVfdMacro = D.AddVfdDrivePage(pVfdMacro, vfdMacroCfg);
+                Check(rVfdMacro.Functions.Any(f => f.Symbol == "VENDOR_VFD_MACRO"), "Vendor RT=1 VFD macro prioritized");
+                Check(rVfdMacro.Ports.ContainsKey("vfd.in:R") && rVfdMacro.Ports.ContainsKey("vfd.out:U"), "Vendor VFD macro pins wired");
+            }
+            finally
+            {
+                try { System.IO.Directory.Delete(tmpDir, true); } catch (System.IO.IOException) { }
+            }
 
             // Invalid VFD & Servo checks
             var badVfd = MakeMd500Vfd(9, 0);
@@ -1037,8 +1689,9 @@ public static class DriveAndPowerDriver
         {
             var proj = new Project();
 
-            // 5-wire inlet with SPD
+            // 5-wire inlet with SPD — default R05BottomUp layout
             var in5 = MakeInlet5Wire(true);
+            Check(in5.LayoutStyle == D.AcInletLayoutStyle.R05BottomUp, "default LayoutStyle is R05BottomUp");
             D.ValidateMainAcInletConfig(in5);
             var p5 = D.CreatePage(proj, "P1", "c01", "10", "5-wire inlet");
             var res5 = D.AddMainAcInlet(p5, in5);
@@ -1046,9 +1699,41 @@ public static class DriveAndPowerDriver
             Check(res5.Terminals[4].KindName == "ProtectiveEarth", "5th terminal is PE");
             Check(res5.Interruptions.Count == 5, "5 outgoing interruptions");
             Check(res5.Interruptions.Count(ip => ip.IsStarSource) == 2, "2 star sources (1L1, PE)");
-            Check(p5.Warnings.Count == 1, "warning box created");
-            Check(res5.Functions.Any(f => f.Symbol == "FA3"), "FA3 main breaker");
+            Check(p5.Rectangles.Count >= 1 && p5.Lines.Count >= 3, "R05 warning box rectangle + 3-segment lightning bolt");
+            Check(p5.Labels.Any(l => l.Content == "小心!"), "R05 warning box title");
+            Check(p5.Labels.Any(l => l.Content == "3/N/PE AC380V 50Hz  TN-S"), "Auto-defaulted 3-phase SupplyCaption");
+            var fa3 = res5.Functions.First(f => f.Symbol == "FA3");
+            Check(res5.Terminals[0].Location.Y < fa3.Location.Y, "R05BottomUp places incoming terminals BELOW main breaker");
+            Check(res5.Interruptions.All(ip => ip.Location.Y > fa3.Location.Y && ip.Location.X <= in5.TopRight.X - 18 + 0.01),
+                "R05BottomUp runs top staggered busbars ABOVE breaker to right-facing interruptions");
+            Check(res5.Ports["out:N"].Y - res5.Ports["out:PE"].Y >= 16.0 - 0.01,
+                "R05BottomUp maintains >= 16 mm vertical gap between N and PE busbars for star-source cross-refs");
+            var peExitIp = res5.Interruptions.Single(ip => ip.Name == "PE");
+            var peXrefProp = peExitIp.PropertyPlacements.Single(p => p.DisplayedProperty.AsInt == 24301);
+            Check(peXrefProp.Location.Y < 0 && peXrefProp.Justification == Eplan.EplApi.DataModel.Graphics.TextBase.JustificationType.TopLeft,
+                "Star-source PE cross-ref grows downward below PE busbar away from N");
+            Check(p5.AllPlacements.Any(s => s.Symbol == "CO" && s.Variant == 0), "Top busbars use native right-turning CO corners");
             Check(res5.Ports.ContainsKey("spd:PE") && res5.Ports.ContainsKey("spd:L1"), "SPD placed");
+
+            // R05BottomUp without optional UpstreamTag / CableTag (pure cabinet bottom terminals -> breaker -> top busbars)
+            var in5NoUpstream = MakeInlet5Wire(false);
+            in5NoUpstream.UpstreamTag = null;
+            in5NoUpstream.CableTag = null;
+            in5NoUpstream.SupplyCaption = "3/N/PE AC400V 50Hz TN-S 客户进线";
+            var p5NoUp = D.CreatePage(proj, "P1", "c01", "10B", "5-wire R05 minimal");
+            var res5NoUp = D.AddMainAcInlet(p5NoUp, in5NoUpstream);
+            Check(res5NoUp.Terminals.Count == 5 && res5NoUp.Cables.Count == 0 && res5NoUp.Interruptions.Count == 5,
+                "R05BottomUp works cleanly without optional UpstreamTag/CableTag");
+            Check(p5NoUp.Labels.Any(l => l.Content == "3/N/PE AC400V 50Hz TN-S 客户进线"), "Custom SupplyCaption rendered");
+
+            // Explicit legacy TopDown layout still works identically
+            var in5TopDown = MakeInlet5Wire(true);
+            in5TopDown.LayoutStyle = D.AcInletLayoutStyle.TopDown;
+            var p5TopDown = D.CreatePage(proj, "P1", "c01", "10C", "5-wire TopDown");
+            var res5TopDown = D.AddMainAcInlet(p5TopDown, in5TopDown);
+            Check(p5TopDown.Warnings.Count == 1, "TopDown warning box created");
+            var fa3TopDown = res5TopDown.Functions.First(f => f.Symbol == "FA3");
+            Check(res5TopDown.Terminals[0].Location.Y > fa3TopDown.Location.Y, "TopDown places terminals ABOVE main breaker");
 
             // 3-wire inlet (default FA2 and explicit FA1)
             var in3 = MakeInlet3Wire();
@@ -1059,6 +1744,7 @@ public static class DriveAndPowerDriver
             Check(res3.Terminals[2].KindName == "ProtectiveEarth", "3rd terminal is PE");
             Check(res3.Interruptions.Count(ip => ip.IsStarSource) == 3, "3 star sources");
             Check(res3.Functions.Any(f => f.Symbol == "FA2"), "FA2 main breaker");
+            Check(p3.Labels.Any(l => l.Content == "1/N/PE AC220V 50Hz  TN-S"), "Auto-defaulted 1-phase SupplyCaption");
 
             var in3SinglePole = MakeInlet3Wire();
             in3SinglePole.BreakerPoles = 1;
@@ -1201,10 +1887,12 @@ class DriveAndPowerContractTests(unittest.TestCase):
 
         # Verify all required public types and entrypoints are declared.
         for symbol in (
-            "MainAcInletConfig", "AddMainAcInlet", "StarSourceNets",
+            "AcInletLayoutStyle", "SupplyCaption", "MainAcInletConfig", "AddMainAcInlet", "StarSourceNets",
             "AcFeederBranch", "AcFeederCombConfig", "AddAcFeederComb", "BuildAcFeederPages",
             "VfdControlPin", "VfdDriveConfig", "AddVfdDrivePage", "ComputeVfdBoxLayout",
-            "ServoDriveConfig", "AddServoDrivePage", "ComputeServoBoxLayout",
+            "DriveMacroPath", "DriveMacroVariant", "NoteLines",
+            "ServoDriveConfig", "AddServoDrivePage", "ComputeServoBoxLayout", "BrakePart",
+            "KitNote", "FieldLocationCaption", "HarnessCheckNotes",
             "ReversingStarterConfig", "AddReversingStarterColumn",
             "StarDeltaStarterConfig", "AddStarDeltaStarter",
             "DriveBatchEntry", "DriveBatchConfig", "PlannedDrivePage",

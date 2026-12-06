@@ -251,6 +251,46 @@ public static class V25InterCabinetOfflineSmoke
         Check(plan.LegendRows.Any(r => r.LineKind == RoutingLegendLineKind.ControlDashedLine), "Legend includes ControlDashedLine row");
         Check(plan.LegendRows.Any(r => r.Symbol == "+c01"), "Legend includes cabinet +c01");
 
+        // Shared horizontal corridor anti-overlap test: 3 routes overlapping along y=100 must stagger labels cleanly!
+        var sharedSpec = new RoutingOverviewSpec
+        {
+            Plant = "LINE01",
+            Cabinet = "c01",
+            Routes = new[]
+            {
+                new RoutingPathSpec
+                {
+                    Kind = RoutingPathKind.Power,
+                    Label = "50W1 动力",
+                    Waypoints = new[] { new RoutingPoint(60, 100), new RoutingPoint(240, 100) },
+                    SegmentLengthsMeters = new[] { 14.0 }
+                },
+                new RoutingPathSpec
+                {
+                    Kind = RoutingPathKind.ControlOrFiber,
+                    Label = "200W1 控制",
+                    Waypoints = new[] { new RoutingPoint(60, 100), new RoutingPoint(240, 100) },
+                    SegmentLengthsMeters = new[] { 14.0 }
+                },
+                new RoutingPathSpec
+                {
+                    Kind = RoutingPathKind.ControlOrFiber,
+                    Label = "105W1 光纤",
+                    Waypoints = new[] { new RoutingPoint(60, 100), new RoutingPoint(240, 100) },
+                    SegmentLengthsMeters = new[] { 14.0 }
+                }
+            }
+        };
+        var sharedPlan = Dsl.ValidateAndPlanRoutingOverview(sharedSpec);
+        Check(sharedPlan.Segments.Count == 3, "3 shared corridor segments planned");
+        var s0 = sharedPlan.Segments[0].LabelAnchor;
+        var s1 = sharedPlan.Segments[1].LabelAnchor;
+        var s2 = sharedPlan.Segments[2].LabelAnchor;
+        Check(s0.Y >= 104.0, "Power route label starts above corridor (+4.5 mm)");
+        Check(s1.Y <= 95.0, "Control route label starts below corridor (-5.5 mm)");
+        Check(Math.Abs(s0.Y - s1.Y) >= 9.0, "Power and control shared-corridor labels do not overlap");
+        Check(Math.Abs(s2.Y - s1.Y) >= 4.0 && Math.Abs(s2.Y - s0.Y) >= 4.0, "Third shared-corridor label auto-staggers cleanly");
+
         Reject<ArgumentException>(() => Dsl.ValidateAndPlanRoutingOverview(new RoutingOverviewSpec
         {
             Routes = new[]

@@ -836,6 +836,71 @@ namespace EplanEngineering.Runtime
                         !Double.IsNaN(x) && !Double.IsInfinity(x) && !Double.IsNaN(y) && !Double.IsInfinity(y)
                         ? new[] { x, y } : null;
                 };
+                Func<string, string> pxfTag = tag => {
+                    if (tag.Length < 4 || tag[0] != 'S') return tag;
+                    int sep = tag.IndexOf('x');
+                    if (sep <= 1 || sep >= tag.Length - 1) return tag;
+                    for (int i = 1; i < tag.Length; i++)
+                        if (i != sep && (tag[i] < '0' || tag[i] > '9')) return tag;
+                    return "O" + tag.Substring(1, sep - 1);
+                };
+                Func<XmlElement, string, double, double> attrNumber = (el, name, fallback) => {
+                    double val;
+                    if (!el.HasAttribute(name)) return fallback;
+                    return Double.TryParse(el.GetAttribute(name), NumberStyles.Float, CultureInfo.InvariantCulture, out val) &&
+                        !Double.IsNaN(val) && !Double.IsInfinity(val) ? val : fallback;
+                };
+                Func<XmlElement, double[]> readTransform = node => {
+                    double tx = 0, ty = 0, m11 = 1, m12 = 0, m21 = 0, m22 = 1;
+                    foreach (XmlNode child in node.ChildNodes)
+                    {
+                        var placement = child as XmlElement;
+                        if (placement == null || placement.LocalName != "S40x1201") continue;
+                        var offset = point(placement.GetAttribute("A762"));
+                        if (offset != null) { tx = offset[0]; ty = offset[1]; }
+                        foreach (XmlNode sub in placement.ChildNodes)
+                        {
+                            var matrix = sub as XmlElement;
+                            if (matrix == null || matrix.LocalName != "S39x761") continue;
+                            m11 = attrNumber(matrix, "A751", 1);
+                            m12 = attrNumber(matrix, "A752", 0);
+                            m21 = attrNumber(matrix, "A753", 0);
+                            m22 = attrNumber(matrix, "A754", 1);
+                            break;
+                        }
+                        break;
+                    }
+                    return new[] { tx, ty, m11, m12, m21, m22 };
+                };
+                Func<double[], double[], double[]> composeTransform = (a, b) => new[] {
+                    a[0] + a[2] * b[0] + a[3] * b[1],
+                    a[1] + a[4] * b[0] + a[5] * b[1],
+                    a[2] * b[2] + a[3] * b[4],
+                    a[2] * b[3] + a[3] * b[5],
+                    a[4] * b[2] + a[5] * b[4],
+                    a[4] * b[3] + a[5] * b[5]
+                };
+                Func<double[], double[], double[]> transformPoint = (xf, p) => p == null ? null :
+                    new[] { xf[0] + xf[2] * p[0] + xf[3] * p[1], xf[1] + xf[4] * p[0] + xf[5] * p[1] };
+                Func<double[], double[], double, double, double, double[], double[][]> transformedArcPoints =
+                    (center, axis, ratio, start, sweep, xf) => {
+                        if (xf[3] == 0 && xf[4] == 0)
+                            return PanelArcPoints(center, axis, ratio, start, sweep).Select(p => transformPoint(xf, p)).ToArray();
+                        var c = transformPoint(xf, center);
+                        double ux = xf[2] * axis[0] + xf[3] * axis[1], uy = xf[4] * axis[0] + xf[5] * axis[1];
+                        double lvx = -axis[1] * ratio, lvy = axis[0] * ratio;
+                        double vx = xf[2] * lvx + xf[3] * lvy, vy = xf[4] * lvx + xf[5] * lvy;
+                        double circle = 2 * Math.PI;
+                        double xExtreme = Math.Atan2(vx, ux), yExtreme = Math.Atan2(vy, uy);
+                        var angles = new List<double> { start, start + sweep };
+                        foreach (double angle in new[] { xExtreme, xExtreme + Math.PI, yExtreme, yExtreme + Math.PI })
+                        {
+                            double distance = ((sweep < 0 ? start - angle : angle - start) % circle + circle) % circle;
+                            if (distance <= Math.Abs(sweep) + 1e-10) angles.Add(angle);
+                        }
+                        return angles.Select(a => new[] { c[0] + ux * Math.Cos(a) + vx * Math.Sin(a),
+                            c[1] + uy * Math.Cos(a) + vy * Math.Sin(a) }).ToArray();
+                    };
                 foreach (XmlElement view in root.SelectNodes("*[local-name()='MacroVariant' and @MacroFuncType='6']"))
                 {
                     int variant;
@@ -851,59 +916,125 @@ namespace EplanEngineering.Runtime
                         if (box[2] > box[0] || box[3] > box[1]) bounds.Add(box);
                     };
                     // Exclude symbol libraries, other representations and previews from the actual placed graphics.
-                    foreach (XmlElement node in view.SelectNodes("*[local-name()='O4']//*"))
-                    {
-                        string tag = node.LocalName;
-                        if (new[] { "O91", "Image", "GraphicImage", "Bitmap", "ImageRef" }.Contains(tag, StringComparer.OrdinalIgnoreCase))
+                    var sheets = view.SelectNodes("*[local-name()='O4']").Cast<XmlElement>().ToArray();
+                    var blocks = new Dictionary<string, XmlElement>(StringComparer.Ordinal);
+                    foreach (var sheet in sheets)
+                        foreach (XmlElement block in sheet.SelectNodes(".//*[local-name()='O5' and @A1]"))
                         {
-                            var reference = node.Attributes.Cast<XmlAttribute>().FirstOrDefault(a =>
-                                new[] { "A1671", "src", "path", "filename", "href", "source" }.Contains(a.LocalName, StringComparer.OrdinalIgnoreCase));
-                            if (reference == null || !PanelImageExists(reference.Value, folder, expandPath, imageRoot)) return false;
-                            if (node.HasAttribute("A1651") || node.HasAttribute("A1652"))
+                            string blockId = block.GetAttribute("A1");
+                            if (!String.IsNullOrWhiteSpace(blockId)) blocks[blockId] = block;
+                        }
+                    Func<XmlElement, double[], HashSet<string>, bool> inspect = null;
+                    inspect = (container, xf, activeBlocks) => {
+                        string parentTag = container.LocalName;
+                        foreach (XmlNode child in container.ChildNodes)
+                        {
+                            var node = child as XmlElement;
+                            if (node == null) continue;
+                            string tag = node.LocalName;
+                            if (tag == "O5")
                             {
-                                var a = point(node.GetAttribute("A1651")); var b = point(node.GetAttribute("A1652"));
-                                hasImage |= a != null && b != null && a[0] != b[0] && a[1] != b[1];
+                                // Named O5 graphic blocks are evaluated through O144/S144x* placement transforms.
+                                if (node.HasAttribute("A1") && !String.IsNullOrWhiteSpace(node.GetAttribute("A1"))) continue;
+                                if (!inspect(node, xf, activeBlocks)) return false;
+                                continue;
                             }
-                            else hasImage = true;
-                        }
-                        else if (tag == "O31") addBounds(new[] { point(node.GetAttribute("A531")), point(node.GetAttribute("A532")) });
-                        else if (tag == "O32")
-                        {
-                            var center = point(node.GetAttribute("A555")); var axis = point(node.GetAttribute("A556"));
-                            double ratio = 1, start = 0, end = 2 * Math.PI;
-                            if (center == null || axis == null ||
-                                (node.HasAttribute("A557") && !Double.TryParse(node.GetAttribute("A557"), NumberStyles.Float, CultureInfo.InvariantCulture, out ratio)) ||
-                                (node.HasAttribute("A553") && !Double.TryParse(node.GetAttribute("A553"), NumberStyles.Float, CultureInfo.InvariantCulture, out start)) ||
-                                (node.HasAttribute("A554") && !Double.TryParse(node.GetAttribute("A554"), NumberStyles.Float, CultureInfo.InvariantCulture, out end))) continue;
-                            double sweep = end - start;
-                            if (Math.Abs(sweep) >= 2 * Math.PI - 1e-8) sweep = 2 * Math.PI;
-                            else if (sweep < 0) sweep += 2 * Math.PI;
-                            if (ratio > 0 && sweep > 0) addBounds(PanelArcPoints(center, axis, ratio, start, sweep));
-                        }
-                        else if (tag == "O34")
-                        {
-                            var vertices = node.GetAttribute("A621").Split(new[] { ';' }, StringSplitOptions.RemoveEmptyEntries)
-                                .Select(point).ToArray();
-                            if (vertices.Length < 2 || vertices.Any(p => p == null)) continue;
-                            var points = vertices.ToList();
-                            var bulges = node.GetAttribute("A622").Split(';');
-                            for (int i = 0; i < Math.Min(vertices.Length, bulges.Length); i++)
+                            string kind = pxfTag(tag);
+                            bool isSub = !String.Equals(kind, tag, StringComparison.Ordinal);
+                            if (new[] { "O91", "Image", "GraphicImage", "Bitmap", "ImageRef" }.Contains(kind, StringComparer.OrdinalIgnoreCase))
                             {
-                                double bulge;
-                                if (!Double.TryParse(bulges[i], NumberStyles.Float, CultureInfo.InvariantCulture, out bulge) ||
-                                    Math.Abs(bulge) < 1e-10 || Double.IsInfinity(bulge) || Double.IsNaN(bulge)) continue;
-                                var a = vertices[i]; var b = vertices[(i + 1) % vertices.Length];
-                                double dx = b[0] - a[0], dy = b[1] - a[1], sag = (1 / bulge - bulge) / 4;
-                                var center = new[] { (a[0] + b[0]) / 2 - dy * sag, (a[1] + b[1]) / 2 + dx * sag };
-                                var axis = new[] { a[0] - center[0], a[1] - center[1] };
-                                points.AddRange(PanelArcPoints(center, axis, 1, 0, 4 * Math.Atan(bulge)));
+                                var reference = node.Attributes.Cast<XmlAttribute>().FirstOrDefault(a =>
+                                    new[] { "A1671", "src", "path", "filename", "href", "source" }.Contains(a.LocalName, StringComparer.OrdinalIgnoreCase));
+                                if (reference == null || !PanelImageExists(reference.Value, folder, expandPath, imageRoot)) return false;
+                                if (node.HasAttribute("A1651") || node.HasAttribute("A1652"))
+                                {
+                                    var a = point(node.GetAttribute("A1651")); var b = point(node.GetAttribute("A1652"));
+                                    hasImage |= a != null && b != null && a[0] != b[0] && a[1] != b[1] &&
+                                        Math.Abs(xf[2] * xf[5] - xf[3] * xf[4]) > 1e-12;
+                                }
+                                else hasImage = true;
                             }
-                            addBounds(points.ToArray());
-                            if (vertices.Length > 4) polylineVertices.AddRange(vertices);
+                            else if (kind == "O31")
+                                addBounds(new[] { transformPoint(xf, point(node.GetAttribute("A531"))), transformPoint(xf, point(node.GetAttribute("A532"))) });
+                            else if (kind == "O32")
+                            {
+                                var center = point(node.GetAttribute("A555")); var axis = point(node.GetAttribute("A556"));
+                                double ratio = 1, start = 0, end = 2 * Math.PI;
+                                if (center != null && axis != null &&
+                                    (!node.HasAttribute("A557") || Double.TryParse(node.GetAttribute("A557"), NumberStyles.Float, CultureInfo.InvariantCulture, out ratio)) &&
+                                    (!node.HasAttribute("A553") || Double.TryParse(node.GetAttribute("A553"), NumberStyles.Float, CultureInfo.InvariantCulture, out start)) &&
+                                    (!node.HasAttribute("A554") || Double.TryParse(node.GetAttribute("A554"), NumberStyles.Float, CultureInfo.InvariantCulture, out end)) &&
+                                    !Double.IsNaN(ratio) && !Double.IsInfinity(ratio) &&
+                                    !Double.IsNaN(start) && !Double.IsInfinity(start) &&
+                                    !Double.IsNaN(end) && !Double.IsInfinity(end))
+                                {
+                                    double sweep = end - start;
+                                    if (Math.Abs(sweep) >= 2 * Math.PI - 1e-8) sweep = 2 * Math.PI;
+                                    else if (sweep < 0) sweep += 2 * Math.PI;
+                                    if (ratio > 0 && sweep > 0) addBounds(transformedArcPoints(center, axis, ratio, start, sweep, xf));
+                                }
+                            }
+                            else if (kind == "O34")
+                            {
+                                var vertices = node.GetAttribute("A621").Split(new[] { ';' }, StringSplitOptions.RemoveEmptyEntries)
+                                    .Select(point).ToArray();
+                                if (vertices.Length >= 2 && !vertices.Any(p => p == null))
+                                {
+                                    var points = vertices.Select(v => transformPoint(xf, v)).ToList();
+                                    var bulges = node.GetAttribute("A622").Split(';');
+                                    for (int i = 0; i < Math.Min(vertices.Length, bulges.Length); i++)
+                                    {
+                                        double bulge;
+                                        if (!Double.TryParse(bulges[i], NumberStyles.Float, CultureInfo.InvariantCulture, out bulge) ||
+                                            Math.Abs(bulge) < 1e-10 || Double.IsInfinity(bulge) || Double.IsNaN(bulge)) continue;
+                                        var a = vertices[i]; var b = vertices[(i + 1) % vertices.Length];
+                                        double dx = b[0] - a[0], dy = b[1] - a[1], sag = (1 / bulge - bulge) / 4;
+                                        var center = new[] { (a[0] + b[0]) / 2 - dy * sag, (a[1] + b[1]) / 2 + dx * sag };
+                                        var axis = new[] { a[0] - center[0], a[1] - center[1] };
+                                        points.AddRange(transformedArcPoints(center, axis, 1, 0, 4 * Math.Atan(bulge), xf));
+                                    }
+                                    addBounds(points.ToArray());
+                                    if (vertices.Length > 4) polylineVertices.AddRange(vertices.Select(v => transformPoint(xf, v)));
+                                }
+                            }
+                            else if (kind == "O89")
+                            {
+                                // Exclude MacroBox (O37) and PANP function (O17) structural boundary rectangles;
+                                // keep top-level O89 rectangles and drawn S89x* rectangles inside graphic blocks.
+                                string ownerRef = node.GetAttribute("R7");
+                                bool structuralFrame = isSub && (parentTag == "O37" || parentTag == "O17" ||
+                                    ownerRef.StartsWith("37/", StringComparison.Ordinal) || ownerRef.StartsWith("17/", StringComparison.Ordinal));
+                                if (!structuralFrame)
+                                {
+                                    var a = point(node.GetAttribute("A1651")); var b = point(node.GetAttribute("A1652"));
+                                    if (a != null && b != null)
+                                        addBounds(new[] {
+                                            transformPoint(xf, new[] { a[0], a[1] }), transformPoint(xf, new[] { b[0], a[1] }),
+                                            transformPoint(xf, new[] { b[0], b[1] }), transformPoint(xf, new[] { a[0], b[1] })
+                                        });
+                                }
+                            }
+                            else if (kind == "O144" || ((tag == "O17" || tag == "O191") && node.HasAttribute("R9")))
+                            {
+                                string blockId = node.GetAttribute("R9");
+                                XmlElement block;
+                                if (!String.IsNullOrEmpty(blockId) && blocks.TryGetValue(blockId, out block) &&
+                                    activeBlocks.Count < 16 && activeBlocks.Add(blockId))
+                                {
+                                    try
+                                    {
+                                        if (!inspect(block, composeTransform(xf, readTransform(node)), activeBlocks)) return false;
+                                    }
+                                    finally { activeBlocks.Remove(blockId); }
+                                }
+                            }
+                            if (node.HasChildNodes && !inspect(node, xf, activeBlocks)) return false;
                         }
-                        else if (tag == "O89")
-                            addBounds(new[] { point(node.GetAttribute("A1651")), point(node.GetAttribute("A1652")) });
-                    }
+                        return true;
+                    };
+                    foreach (var sheet in sheets)
+                        if (!inspect(sheet, new[] { 0.0, 0.0, 1.0, 0.0, 0.0, 1.0 }, new HashSet<string>(StringComparer.Ordinal)))
+                            return false;
                     if (!hasImage)
                     {
                         if (bounds.Count == 0) return false;
@@ -1036,7 +1167,7 @@ namespace EplanEngineering.Runtime
         private static void PreserveRelativeImages(XmlNode scope, string macro, string folder,
             Func<string, string> expandPath, string imageRoot)
         {
-            foreach (XmlElement image in scope.SelectNodes(".//*[local-name()='O91' or local-name()='Image' or local-name()='GraphicImage' or local-name()='Bitmap' or local-name()='ImageRef']"))
+            foreach (XmlElement image in scope.SelectNodes(".//*[local-name()='O91' or starts-with(local-name(),'S91x') or local-name()='Image' or local-name()='GraphicImage' or local-name()='Bitmap' or local-name()='ImageRef']"))
                 foreach (XmlAttribute field in image.Attributes)
                     if (new[] { "A1671", "src", "path", "filename", "href", "source" }.Contains(field.LocalName, StringComparer.OrdinalIgnoreCase) &&
                         !String.IsNullOrWhiteSpace(field.Value))

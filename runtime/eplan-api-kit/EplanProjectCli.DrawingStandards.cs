@@ -271,5 +271,50 @@ namespace EplanEngineering.Runtime
                 WireColorMismatches = colors.ToArray(), CableCoreOverrides = overrides.ToArray()
             };
         }
+
+        static partial void RestoreCableCoreColorsAfterGenerate(Project project)
+        {
+            if (project == null || !project.IsValid) return;
+            var finder = new DMObjectsFinder(project);
+            var connections = finder.GetConnections(null);
+            if (connections == null || connections.Length == 0) return;
+            int restored = 0;
+            using (var tx = new TransactionManager().CreateTransaction())
+            {
+                foreach (var wire in connections)
+                {
+                    if (wire == null || !wire.IsValid || wire.IsTemplate) continue;
+                    string cable = Read(() => wire.CableDefinitionLine.Name);
+                    if (cable.Length == 0 && Read(() => wire.KindOfWire) != "Cable") continue;
+                    string actual = Read(() => wire.Properties.CONNECTION_WIRENUMBER).Trim();
+                    var defPoints = wire.ConnectionDefPoints == null
+                        ? new ConnectionDefinitionPoint[0]
+                        : wire.ConnectionDefPoints.Where(p => p != null && p.IsValid).ToArray();
+                    var cablePoints = defPoints.Where(point =>
+                        cable.Length == 0 || String.Equals(cable, point.Name, StringComparison.Ordinal)).ToArray();
+                    string expectedCore = ReplacedCableCore(actual,
+                        cablePoints.Select(point => Read(() => point.Properties.CONNECTION_WIRENUMBER)));
+                    if (expectedCore.Length == 0) continue;
+
+                    wire.Properties.CONNECTION_WIRENUMBER = expectedCore;
+                    foreach (var other in defPoints)
+                    {
+                        if (cable.Length != 0 && String.Equals(cable, other.Name, StringComparison.Ordinal)) continue;
+                        string otherColor = Read(() => other.Properties.CONNECTION_WIRENUMBER).Trim();
+                        if (otherColor.Length != 0 && !String.Equals(otherColor, expectedCore, StringComparison.OrdinalIgnoreCase))
+                        {
+                            try
+                            {
+                                other.Properties.CONNECTION_WIRENUMBER = "";
+                                other.Properties.CDP_CON_WIRENUMBER = "";
+                            }
+                            catch (Eplan.EplApi.Base.BaseException) { }
+                        }
+                    }
+                    restored++;
+                }
+                if (restored > 0) tx.Commit();
+            }
+        }
     }
 }

@@ -455,7 +455,15 @@ namespace EplanEngineering.Runtime
             bool isStarSource)
         {
             var point = (InterruptionPoint)PlaceSymbol(page, symbol, variant, origin);
-            point.Name = name;
+            string normalized = String.IsNullOrWhiteSpace(name) ? name : name.Trim();
+            if (!String.IsNullOrEmpty(normalized)
+                && !normalized.Contains("=")
+                && !normalized.Contains("+")
+                && !normalized.StartsWith("-", StringComparison.Ordinal))
+            {
+                normalized = "=+-" + normalized;
+            }
+            point.Name = normalized;
             point.IsStarSource = isStarSource;
             if (isStarSource)
             {

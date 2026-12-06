@@ -24,12 +24,14 @@ EPLAN_SAFETY_STUBS = r"""
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.IO;
 using System.Linq;
 using System.Text.RegularExpressions;
 using Eplan.EplApi.Base;
 using Eplan.EplApi.DataModel;
 using Eplan.EplApi.DataModel.EObjects;
 using Eplan.EplApi.DataModel.MasterData;
+using Eplan.EplApi.HEServices;
 using G = Eplan.EplApi.DataModel.Graphics;
 
 namespace Eplan.EplApi.Base
@@ -59,11 +61,29 @@ namespace Eplan.EplApi.Base
         public MultiLangString(string text) { Text = text; }
         public override string ToString() { return Text ?? ""; }
     }
+
+    public static class PathMap
+    {
+        public static string SubstitutePath(string raw) { return raw; }
+    }
 }
 
 namespace Eplan.EplApi.DataModel.Graphics
 {
-    public static class TextBase
+    public struct Pen
+    {
+        public short ColorId;
+        public short StyleId;
+        public double PatternLength;
+        public double Width;
+        public int LineEndType;
+        public Pen(short color, short style, double pattern, double width, int endType)
+        {
+            ColorId = color; StyleId = style; PatternLength = pattern; Width = width; LineEndType = endType;
+        }
+    }
+
+    public class TextBase : SymbolReference
     {
         public enum JustificationType
         {
@@ -78,13 +98,35 @@ namespace Eplan.EplApi.DataModel.Graphics
         public double Height;
         public TextBase.JustificationType Justification;
         public bool IsVisible = true;
+        public bool IsValid = true;
         public bool IsDocked;
-        public void Remove() { IsVisible = false; }
+        public void Remove() { IsVisible = false; IsValid = false; }
     }
 
-    public class Rectangle { public PointD BottomLeft, TopRight; public string Text; }
-    public class Text { public string Content; public PointD Location; public double Rotation; public TextBase.JustificationType Justification; }
-    public class Line { public PointD Start, End; }
+    public class Rectangle
+    {
+        public Pen Pen;
+        public PointD BottomLeft, TopRight;
+        public string Text;
+        public void Create(Page page) { page.GraphicRects.Add(this); }
+        public void SetArea(PointD bl, PointD tr) { BottomLeft = bl; TopRight = tr; }
+    }
+
+    public class Text : TextBase
+    {
+        public Pen Pen;
+        public string Content;
+        public double Height;
+        public double Rotation;
+        public TextBase.JustificationType Justification;
+    }
+
+    public class Line
+    {
+        public Pen Pen;
+        public PointD Start, End;
+        public void Create(Page page, PointD start, PointD end) { Start = start; End = end; page.GraphicLines.Add(this); }
+    }
 }
 
 namespace Eplan.EplApi.DataModel.MasterData
@@ -103,6 +145,68 @@ namespace Eplan.EplApi.DataModel.MasterData
     }
 
     public class SymbolVariant { public string SymbolName; public int VariantNr; }
+
+    public class ArticlePropertyValue
+    {
+        public string Value;
+        public bool IsEmpty { get { return String.IsNullOrEmpty(Value); } }
+        public override string ToString() { return Value ?? ""; }
+        public static implicit operator ArticlePropertyValue(string v) { return new ArticlePropertyValue { Value = v }; }
+    }
+
+    public class ArticleProperties
+    {
+        public ArticlePropertyValue ARTICLE_MACRO = new ArticlePropertyValue();
+    }
+
+    public class Article
+    {
+        public bool IsValid = true;
+        public string PartNr;
+        public readonly ArticleProperties Properties = new ArticleProperties();
+    }
+
+    public class WindowMacro : IDisposable
+    {
+        public static class Enums
+        {
+            public enum RepresentationType { MultiLine = 1 }
+            public enum NumerationMode { None = 0 }
+        }
+        public static readonly Dictionary<string, Action<Page, PointD, int>> SimulatedMacros =
+            new Dictionary<string, Action<Page, PointD, int>>(StringComparer.OrdinalIgnoreCase);
+        public Enums.RepresentationType RepresentationType { get; private set; }
+        public void Open(string path, Project project, Enums.RepresentationType type, int variant, bool flag)
+        {
+            if (SimulatedMacros.ContainsKey(path))
+            {
+                RepresentationType = type;
+                return;
+            }
+            throw new BaseException("Macro not registered in stub");
+        }
+        public void Dispose() { }
+    }
+}
+
+namespace Eplan.EplApi.HEServices
+{
+    public class Insert
+    {
+        public enum MoveKind { Absolute }
+        public void WindowMacro(string path, Eplan.EplApi.DataModel.MasterData.WindowMacro.Enums.RepresentationType type,
+            int variant, Page page, PointD origin, MoveKind move,
+            Eplan.EplApi.DataModel.MasterData.WindowMacro.Enums.NumerationMode mode)
+        {
+            Action<Page, PointD, int> emitter;
+            if (Eplan.EplApi.DataModel.MasterData.WindowMacro.SimulatedMacros.TryGetValue(path, out emitter))
+            {
+                emitter(page, origin, variant);
+                return;
+            }
+            throw new BaseException("Macro not registered in stub");
+        }
+    }
 }
 
 namespace Eplan.EplApi.DataModel
@@ -138,10 +242,11 @@ namespace Eplan.EplApi.DataModel
     public class PinBase
     {
         public enum Directions { Up, Down, Left, Right }
+        public string Name { get; set; }
         public PointD Location;
         public Directions Direction;
         public Eplan.EplApi.Base.Enums.PinPotentialType PinPotential;
-        public PinBase(double x, double y, Directions d) { Location = new PointD(x, y); Direction = d; }
+        public PinBase(double x, double y, Directions d, string name = "") { Location = new PointD(x, y); Direction = d; Name = name; }
     }
 
     public class IndexedStringMap
@@ -192,15 +297,26 @@ namespace Eplan.EplApi.DataModel
         public PointD Location;
         public SymbolVariant SymbolVariant = new SymbolVariant();
         public bool UseLocalPropertyPlacements;
+        public bool IsValid = true;
         public readonly List<G.PropertyPlacement> PropertyPlacements = new List<G.PropertyPlacement>();
         public void SwitchLocalPropertyPlacements(bool local) { UseLocalPropertyPlacements = local; }
+        public virtual void Remove() { IsValid = false; }
+    }
+
+    public class Group : SymbolReference
+    {
+        public void DeepUnGroup() { }
+    }
+
+    public class MacroBox : SymbolReference
+    {
+        public PointD[] GetBoundingBox() { return new[] { new PointD(0.0, 0.0), new PointD(0.0, 0.0) }; }
     }
 
     public class Function : SymbolReference
     {
         public PinBase[] Pins = new PinBase[0];
         public bool IsMainFunction;
-        public bool IsValid = true;
         public string PartNumber;
         public FunctionDefinition FunctionDefinition;
         public readonly FunctionPropertyBag Properties = new FunctionPropertyBag();
@@ -218,7 +334,11 @@ namespace Eplan.EplApi.DataModel
         public Project Project;
         public string Plant, Location, Counter, Title, Frame;
         public readonly List<SymbolReference> AllPlacements = new List<SymbolReference>();
+        public SymbolReference[] AllFirstLevelPlacements { get { return AllPlacements.Where(p => p.IsValid).ToArray(); } }
+        public Function[] Functions { get { return AllPlacements.OfType<Function>().Where(f => f.IsValid).ToArray(); } }
         public readonly List<G.Rectangle> Warnings = new List<G.Rectangle>();
+        public readonly List<G.Rectangle> GraphicRects = new List<G.Rectangle>();
+        public readonly List<G.Line> GraphicLines = new List<G.Line>();
         public readonly List<G.Text> Labels = new List<G.Text>();
         public readonly List<G.Line> DashedLines = new List<G.Line>();
         public readonly List<Tuple<string, string, PointD, PointD, string>> FieldBoxes =
@@ -230,6 +350,7 @@ namespace Eplan.EplApi.DataModel
     public class Project
     {
         public readonly List<Page> Pages = new List<Page>();
+        public readonly List<Article> ArticlesList = new List<Article>();
         public readonly List<Tuple<string, string, int, string, string>> FinalizedStrips =
             new List<Tuple<string, string, int, string, string>>();
     }
@@ -239,7 +360,11 @@ namespace Eplan.EplApi.DataModel.EObjects
 {
     public class Terminal : Function { public string KindName; }
     public class TerminalStrip : Function { }
-    public class BoxedDevice : Function { public PointD BottomLeft, TopRight; }
+    public class BoxedDevice : Function
+    {
+        public PointD BottomLeft, TopRight;
+        public PointD[] GetBoundingBox() { return new[] { BottomLeft, TopRight }; }
+    }
     public class PLC : Function
     {
         public PointD BottomLeft, TopRight;
@@ -259,6 +384,14 @@ namespace Eplan.EplApi.DataModel.EObjects
 
 namespace EplanEngineering.Runtime
 {
+    public static class EplanProjectCli
+    {
+        public static Article[] SafeProjectArticles(Project project)
+        {
+            return project == null ? new Article[0] : project.ArticlesList.ToArray();
+        }
+    }
+
     public static class EplanApiToolkit
     {
         public sealed class CableCoreMap
@@ -532,6 +665,19 @@ namespace EplanEngineering.Runtime
             return item;
         }
 
+        public static SymbolReference AddTee(Page page, PointD origin, TeeStem stem)
+        {
+            string sym = stem == TeeStem.Down ? "TLRU"
+                : (stem == TeeStem.Right ? "TOUR" : (stem == TeeStem.Up ? "TLRO" : "TOUL"));
+            var item = new SymbolReference
+            {
+                Page = page, Symbol = sym, Variant = 0,
+                Location = origin, SymbolVariant = new SymbolVariant { SymbolName = sym }
+            };
+            page.AllPlacements.Add(item);
+            return item;
+        }
+
         public static InterruptionPoint AddInterruptionUp(Page page, string name, PointD origin, bool isStarSource = false)
         { return AddIp(page, "BPIN", 1, name, origin, isStarSource); }
         public static InterruptionPoint AddInterruptionDown(Page page, string name, PointD origin, bool isStarSource = false)
@@ -550,7 +696,7 @@ namespace EplanEngineering.Runtime
 
         public static G.Text AddZoneLabel(Page page, string text, PointD anchor, double height = 1.6)
         {
-            var label = new G.Text { Content = text, Location = anchor };
+            var label = new G.Text { Content = text, Location = anchor, Height = height };
             page.Labels.Add(label);
             return label;
         }
@@ -573,11 +719,13 @@ TEST_DRIVER_CS = r"""
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.IO;
 using System.Linq;
 using System.Web.Script.Serialization;
 using Eplan.EplApi.Base;
 using Eplan.EplApi.DataModel;
 using Eplan.EplApi.DataModel.EObjects;
+using Eplan.EplApi.DataModel.MasterData;
 using D = EplanEngineering.Runtime.EplanSchematicDsl;
 using T = EplanEngineering.Runtime.EplanApiToolkit;
 
@@ -595,7 +743,8 @@ public static class SafetySmokeDriver
 
             foreach (var item in page.AllPlacements)
             {
-                if (item is TerminalStrip || item is LocationBox) continue;
+                if (item is TerminalStrip || item is LocationBox || item is MacroBox) continue;
+                if (!item.IsValid) continue;
 
                 // Grid check for all primary electrical placements.
                 if (Math.Abs(item.Location.X / grid - Math.Round(item.Location.X / grid)) > 1e-6)
@@ -638,9 +787,9 @@ public static class SafetySmokeDriver
             }
 
             // Verify every BoxedDevice/PLC boundary pin lies on its parent box edge.
-            var boxes = page.AllPlacements.OfType<BoxedDevice>().ToArray();
-            var plcs = page.AllPlacements.OfType<PLC>().ToArray();
-            foreach (var dcp in page.AllPlacements.OfType<Function>().Where(f => f.Symbol == "DCP"))
+            var boxes = page.AllPlacements.OfType<BoxedDevice>().Where(b => b.IsValid).ToArray();
+            var plcs = page.AllPlacements.OfType<PLC>().Where(p => p.IsValid).ToArray();
+            foreach (var dcp in page.AllPlacements.OfType<Function>().Where(f => f.IsValid && f.Symbol == "DCP"))
             {
                 var owner = boxes.FirstOrDefault(b => String.Equals(b.Name, dcp.Name, StringComparison.OrdinalIgnoreCase));
                 if (owner == null) throw new Exception("DCP pin has no parent BoxedDevice on page " + page.Counter + ": " + dcp.Name);
@@ -1089,6 +1238,8 @@ public static class SafetySmokeDriver
             var z1Sto2 = ips.Single(p => p.Name == "STO2_Z1");
             var z2Sto1 = ips.Single(p => p.Name == "STO1_Z2");
             var z2Sto2 = ips.Single(p => p.Name == "STO2_Z2");
+            var relayBox = page0.AllPlacements.OfType<BoxedDevice>().Single();
+            var blueLabels = page0.Labels.Where(l => l.Pen.ColorId == 5).Select(l => l.Content).ToArray();
 
             Console.WriteLine(json.Serialize(new
             {
@@ -1109,10 +1260,211 @@ public static class SafetySmokeDriver
                 cableCount = page0.RecordedCables.Count,
                 recordedCoreCount = cfg.CoreMap.Recorded.Count,
                 fieldBoxCount = page0.FieldBoxes.Count,
-                warningCount = page0.Warnings.Count,
-                warningHasCat = page0.Warnings.Any(w => w.Text.Contains("PL e / Cat. 4")),
+                relayWidth = relayBox.TopRight.X - relayBox.BottomLeft.X,
+                relayRightX = relayBox.TopRight.X,
+                hasTopSupplyTee = page0.AllPlacements.Any(s => s.Symbol == "TLRU"),
+                graphicRectCount = page0.GraphicRects.Count,
+                graphicLineCount = page0.GraphicLines.Count,
+                hasCoilLabel = blueLabels.Any(s => s.Contains("24V DC")),
+                hasNoteTitle = blueLabels.Any(s => s == "安全急停与双路 STO 回路说明"),
+                noteHasCat = blueLabels.Any(s => s.Contains("PL e / Cat. 4")),
+                noteHasSto = blueLabels.Any(s => s.Contains("STO1_Z1") && s.Contains("STO2_Z1")),
                 z1IsStar = z1Sto1.IsStarSource || z1Sto2.IsStarSource,
                 z2IsStar = z2Sto1.IsStarSource && z2Sto2.IsStarSource
+            }));
+        }
+        else if (cmd == "r05-extras")
+        {
+            // 1. Custom NoteTitle & NoteLines on R05 compact layout (all NoteLines formatted as bullets; default title when NoteTitle omitted)
+            var cfgCustom = MakeCompactConfig();
+            cfgCustom.NoteTitle = "定制安全说明";
+            cfgCustom.NoteLines = new[] { "双路 STO 严禁短接", "急停状态回传 PLC" };
+            var prjCustom = new Project();
+            var resCustom = D.BuildSafetyPages(prjCustom, cfgCustom);
+            AssertGeometryClean(prjCustom, cfgCustom);
+            var customBlue = resCustom.Pages[0].Labels.Where(l => l.Pen.ColorId == 5).Select(l => l.Content).ToArray();
+
+            var cfgDefaultTitle = MakeCompactConfig();
+            cfgDefaultTitle.NoteLines = new[] { "单行定制规范", "第二条规范" };
+            var prjDefaultTitle = new Project();
+            var resDefaultTitle = D.BuildSafetyPages(prjDefaultTitle, cfgDefaultTitle);
+            AssertGeometryClean(prjDefaultTitle, cfgDefaultTitle);
+            var defTitleBlue = resDefaultTitle.Pages[0].Labels.Where(l => l.Pen.ColorId == 5).Select(l => l.Content).ToArray();
+
+            // Verify E-stop CH1/CH2 labels are on the RIGHT with non-empty VisibleName and cyan field box left edge is >= 10 mm left of CH1.
+            var compactEstops = resCustom.Pages[0].AllPlacements.OfType<Function>().Where(f => f.IsValid && f.Symbol == "SONOT2").ToArray();
+            bool estopLabelsRight = compactEstops.Length == 4 && compactEstops.All(e =>
+                !String.IsNullOrWhiteSpace(e.VisibleName) && e.VisibleName.StartsWith("+", StringComparison.Ordinal) &&
+                e.PropertyPlacements.Any(p => p.IsValid && p.IsVisible && !p.IsDocked && p.DisplayedProperty.AsInt == 20010 &&
+                    p.Location.X > 0.0 && p.Justification == Eplan.EplApi.DataModel.Graphics.TextBase.JustificationType.TopLeft));
+            var firstEstop = compactEstops.OrderBy(e => e.Location.X).First();
+            var firstFieldBox = resCustom.Pages[0].FieldBoxes.OrderBy(b => b.Item3.X).First();
+            double fieldLeftClearance = firstEstop.Location.X - firstFieldBox.Item3.X;
+
+            // 2. Legacy opt-out (UseR05CompactLayout = false)
+            var cfgLegacy = MakeCompactConfig();
+            cfgLegacy.UseR05CompactLayout = false;
+            var prjLegacy = new Project();
+            var resLegacy = D.BuildSafetyPages(prjLegacy, cfgLegacy);
+            AssertGeometryClean(prjLegacy, cfgLegacy);
+            var legacyBox = resLegacy.Pages[0].AllPlacements.OfType<BoxedDevice>().Single(b => b.IsValid);
+
+            // 3. Realistic vendor RT=1 macro with (0,0) MacroBox sentinel + internal decorative 2-pin K coil
+            // emitted BEFORE external single-pin DCP terminals + tight reset pins (S52/S34 < 28 mm -> right-labeled reset button).
+            string simMacro = Path.Combine(Path.GetTempPath(), "sim_safety_relay_" + Guid.NewGuid().ToString("N") + ".ema");
+            File.WriteAllText(simMacro, "stub");
+            bool macroInserted = false;
+            string macroHostName = "";
+            bool macroA1Aligned = false, macroA2Aligned = false, macroResetAligned = false, macroDoglegsMatchPins = false;
+            bool macroHostLabelsClean = false, macroZeroWireInBounds = false, macroResetRightVisible = false;
+            try
+            {
+                WindowMacro.SimulatedMacros[simMacro] = (pg, origin, v) =>
+                {
+                    macroInserted = true;
+                    // Intentional +2mm off-grid pin offset on first pass to verify auto-grid snap & re-insert.
+                    double ox = origin.X + 2.0;
+                    double oy = origin.Y - 2.0;
+                    // EPLAN (0,0) sentinel MacroBox that previously dragged BodyLeft=0 and BodyBottom=0!
+                    pg.AllPlacements.Add(new MacroBox { Page = pg, Location = new PointD(0.0, 0.0) });
+                    // Internal decorative 2-pin K coil emitted FIRST at ox+24 — MUST NOT shadow external DCP A1/A2 at ox+8!
+                    var innerCoil = new Function
+                    {
+                        Page = pg, Name = "MACRO_RELAY", Symbol = "K", IsMainFunction = false,
+                        SymbolVariant = new SymbolVariant { SymbolName = "K" },
+                        Location = new PointD(ox + 24.0, oy - 20.0),
+                        Pins = new[]
+                        {
+                            new PinBase(0.0, 4.0, PinBase.Directions.Up, "A1"),
+                            new PinBase(0.0, -4.0, PinBase.Directions.Down, "A2")
+                        }
+                    };
+                    innerCoil.Properties.FUNC_CONNECTIONDESIGNATION[1] = "A1";
+                    innerCoil.Properties.FUNC_CONNECTIONDESIGNATION[2] = "A2";
+                    pg.AllPlacements.Add(innerCoil);
+
+                    var host = new BoxedDevice
+                    {
+                        Page = pg, Name = "MACRO_RELAY", Symbol = "DC", IsMainFunction = true,
+                        SymbolVariant = new SymbolVariant { SymbolName = "DC" },
+                        Location = new PointD(ox, oy),
+                        BottomLeft = new PointD(ox, oy - 40.0),
+                        TopRight = new PointD(ox + 80.0, oy)
+                    };
+                    pg.AllPlacements.Add(host);
+                    var topPins = new[]
+                    {
+                        Tuple.Create("A1", 8.0), Tuple.Create("S11", 24.0), Tuple.Create("S21", 40.0),
+                        Tuple.Create("S22", 56.0), Tuple.Create("S12", 72.0)
+                    };
+                    foreach (var tp in topPins)
+                    {
+                        var pf = new Function
+                        {
+                            Page = pg, Name = "MACRO_RELAY", Symbol = "DCP", IsMainFunction = false,
+                            SymbolVariant = new SymbolVariant { SymbolName = "DCP" },
+                            Location = new PointD(ox + tp.Item2, oy),
+                            Pins = new[] { new PinBase(0, 0, PinBase.Directions.Up, tp.Item1) }
+                        };
+                        pf.Properties.FUNC_CONNECTIONDESIGNATION[1] = tp.Item1;
+                        pg.AllPlacements.Add(pf);
+                    }
+                    var botPins = new[]
+                    {
+                        Tuple.Create("A2", 8.0), Tuple.Create("S52", 56.0), Tuple.Create("S34", 72.0)
+                    };
+                    foreach (var bp in botPins)
+                    {
+                        var pf = new Function
+                        {
+                            Page = pg, Name = "MACRO_RELAY", Symbol = "DCP", IsMainFunction = false,
+                            SymbolVariant = new SymbolVariant { SymbolName = "DCP" },
+                            Location = new PointD(ox + bp.Item2, oy - 40.0),
+                            Pins = new[] { new PinBase(0, 0, PinBase.Directions.Down, bp.Item1) }
+                        };
+                        pf.Properties.FUNC_CONNECTIONDESIGNATION[1] = bp.Item1;
+                        pg.AllPlacements.Add(pf);
+                    }
+                };
+                var cfgMacro = MakeCompactConfig();
+                cfgMacro.ControllerMacroPath = simMacro;
+                cfgMacro.ControllerMacroVariant = 0;
+                cfgMacro.EdmContacts = new D.SafetyEdmContactSpec[0];
+                var prjMacro = new Project();
+                var resMacro = D.BuildSafetyPages(prjMacro, cfgMacro);
+                AssertGeometryClean(prjMacro, cfgMacro);
+                var macroPage = resMacro.Pages[0];
+                var validPlacements = macroPage.AllPlacements.Where(p => p.IsValid).ToArray();
+                var macroHost = validPlacements.OfType<BoxedDevice>().Single();
+                macroHostName = macroHost.Name;
+
+                var macroPinMap = validPlacements.OfType<Function>()
+                    .Where(f => f.Symbol == "DCP")
+                    .ToDictionary(f => f.Properties.FUNC_CONNECTIONDESIGNATION[1], f => f.Location, StringComparer.OrdinalIgnoreCase);
+
+                double a1x = macroPinMap["A1"].X;
+                double a2x = macroPinMap["A2"].X;
+                double s52x = macroPinMap["S52"].X;
+                double s34x = macroPinMap["S34"].X;
+                double topRailY = validPlacements.OfType<InterruptionPoint>().First(ip => ip.Name == cfgMacro.SupplyNet).Location.Y;
+                macroA1Aligned = validPlacements.Any(s => (s.Symbol == "TLRU" || s.Symbol == "CO") && Math.Abs(s.Location.X - a1x) < 0.01 && Math.Abs(s.Location.Y - topRailY) < 0.01);
+                macroA2Aligned = validPlacements.OfType<InterruptionPoint>().Any(ip => ip.Name == cfgMacro.ZeroNet && Math.Abs(ip.Location.X - a2x) < 0.01);
+
+                // Verify host tags (20010 / 20100 / 20011) sit strictly at dx = -6.0 left of macro body (NOT clipped at x < 0 by MacroBox!)
+                var hostDt = macroHost.PropertyPlacements.SingleOrDefault(p => p.IsValid && p.IsVisible && !p.IsDocked && p.DisplayedProperty.AsInt == 20010);
+                var hostPart = macroHost.PropertyPlacements.SingleOrDefault(p => p.IsValid && p.IsVisible && !p.IsDocked && p.DisplayedProperty.AsInt == 20100);
+                var hostDesc = macroHost.PropertyPlacements.SingleOrDefault(p => p.IsValid && p.IsVisible && !p.IsDocked && p.DisplayedProperty.AsInt == 20011);
+                macroHostLabelsClean = macroHost.VisibleName == "+C1-KSR1" &&
+                    hostDt != null && Math.Abs(hostDt.Location.X - (-6.0)) < 0.01 && Math.Abs(hostDt.Height - 2.2) < 0.01 &&
+                    hostDt.Justification == Eplan.EplApi.DataModel.Graphics.TextBase.JustificationType.TopRight &&
+                    hostPart != null && Math.Abs(hostPart.Location.X - (-6.0)) < 0.01 && Math.Abs(hostPart.Height - 1.7) < 0.01 &&
+                    hostDesc != null && Math.Abs(hostDesc.Location.X - (-6.0)) < 0.01 && Math.Abs(hostDesc.Height - 1.8) < 0.01;
+
+                // Verify 0V wire number sits cleanly above BottomLeft.Y (NOT dragged down by MacroBox y=0!)
+                var zeroWireCdp = validPlacements.OfType<ConnectionDefinitionPoint>()
+                    .SingleOrDefault(c => c.Name == cfgMacro.ZeroNet && Math.Abs(c.Location.X - a2x) < 0.01);
+                macroZeroWireInBounds = zeroWireCdp != null && zeroWireCdp.Location.Y > cfgMacro.BottomLeft.Y + 20.0;
+
+                var resetBtn = validPlacements.OfType<Function>().Single(f => f.Symbol == "SSD");
+                macroResetAligned = Math.Abs(resetBtn.Location.X - s34x) < 0.01 &&
+                    validPlacements.Any(s => s.Symbol == "CO" && Math.Abs(s.Location.X - s52x) < 0.01) &&
+                    validPlacements.Any(s => s.Symbol == "CO" && Math.Abs(s.Location.X - s34x) < 0.01);
+                macroResetRightVisible = resetBtn.VisibleName == "+D1-SB60" &&
+                    resetBtn.PropertyPlacements.Any(p => p.IsValid && p.IsVisible && !p.IsDocked &&
+                        p.DisplayedProperty.AsInt == 20010 && p.Location.X > 0.0 &&
+                        p.Justification == Eplan.EplApi.DataModel.Graphics.TextBase.JustificationType.TopLeft);
+                macroDoglegsMatchPins = new[] { "S11", "S12", "S21", "S22" }.All(pn =>
+                {
+                    double px = macroPinMap[pn].X;
+                    bool hasCorner = validPlacements.Any(s => s.Symbol == "CO" && Math.Abs(s.Location.X - px) < 0.01);
+                    bool directTerm = validPlacements.OfType<Terminal>().Any(t => Math.Abs(t.Location.X - px) < 0.01);
+                    return hasCorner || directTerm;
+                });
+            }
+            finally
+            {
+                WindowMacro.SimulatedMacros.Remove(simMacro);
+                if (File.Exists(simMacro)) File.Delete(simMacro);
+            }
+
+            Console.WriteLine(json.Serialize(new
+            {
+                customHasTitle = customBlue.Contains("定制安全说明"),
+                customHasBothBullets = customBlue.Any(s => s == "· 双路 STO 严禁短接") && customBlue.Any(s => s == "· 急停状态回传 PLC"),
+                defaultTitlePreserved = defTitleBlue.Contains("安全急停与双路 STO 回路说明") && defTitleBlue.Any(s => s == "· 单行定制规范"),
+                estopLabelsRight = estopLabelsRight,
+                fieldLeftClearance = fieldLeftClearance,
+                legacyWarningCount = resLegacy.Pages[0].Warnings.Count,
+                legacyRelayWidth = legacyBox.TopRight.X - legacyBox.BottomLeft.X,
+                macroInserted = macroInserted,
+                macroHostName = macroHostName,
+                macroA1Aligned = macroA1Aligned,
+                macroA2Aligned = macroA2Aligned,
+                macroResetAligned = macroResetAligned,
+                macroDoglegsMatchPins = macroDoglegsMatchPins,
+                macroHostLabelsClean = macroHostLabelsClean,
+                macroZeroWireInBounds = macroZeroWireInBounds,
+                macroResetRightVisible = macroResetRightVisible
             }));
         }
         else if (cmd == "multipage")
@@ -1586,10 +1938,37 @@ class SafetyBuilderCompiledTests(unittest.TestCase):
         self.assertEqual(data["cableCount"], 2)
         self.assertEqual(data["recordedCoreCount"], 8)
         self.assertEqual(data["fieldBoxCount"], 2)
-        self.assertEqual(data["warningCount"], 1)
-        self.assertTrue(data["warningHasCat"])
+        # R05 compact layout: left-middle safety relay (NOT full-page-width bar), internal 24V coil, top +24V rail, bottom-right note box
+        self.assertLess(data["relayWidth"], 180)
+        self.assertLess(data["relayRightX"], 220)
+        self.assertTrue(data["hasTopSupplyTee"])
+        self.assertGreaterEqual(data["graphicRectCount"], 3)
+        self.assertGreaterEqual(data["graphicLineCount"], 2)
+        self.assertTrue(data["hasCoilLabel"])
+        self.assertTrue(data["hasNoteTitle"])
+        self.assertTrue(data["noteHasCat"])
+        self.assertTrue(data["noteHasSto"])
         self.assertFalse(data["z1IsStar"])
         self.assertTrue(data["z2IsStar"])
+
+    def test_r05_compact_custom_notes_legacy_opt_out_and_vendor_macro(self):
+        data = self.run_driver("r05-extras")
+        self.assertTrue(data["customHasTitle"])
+        self.assertTrue(data["customHasBothBullets"])
+        self.assertTrue(data["defaultTitlePreserved"])
+        self.assertTrue(data["estopLabelsRight"])
+        self.assertGreaterEqual(data["fieldLeftClearance"], 10.0)
+        self.assertEqual(data["legacyWarningCount"], 1)
+        self.assertGreater(data["legacyRelayWidth"], 260)
+        self.assertTrue(data["macroInserted"])
+        self.assertEqual(data["macroHostName"], "=SYS+C1-KSR1")
+        self.assertTrue(data["macroA1Aligned"])
+        self.assertTrue(data["macroA2Aligned"])
+        self.assertTrue(data["macroResetAligned"])
+        self.assertTrue(data["macroDoglegsMatchPins"])
+        self.assertTrue(data["macroHostLabelsClean"])
+        self.assertTrue(data["macroZeroWireInBounds"])
+        self.assertTrue(data["macroResetRightVisible"])
 
     def test_multipage_6_estops_2_doors_light_curtain_edm_and_multizone_sto_broadcast(self):
         data = self.run_driver("multipage")
@@ -1703,7 +2082,14 @@ class ApiKitSafetyBuildTests(unittest.TestCase):
                         "using D = EplanEngineering.Runtime.EplanSchematicDsl;\n"
                         "public static class SafetyContract {\n"
                         "    public static D.SafetyPagePlan[] Plan(D.SafetySystemConfig c) { return D.PlanSafetyPagination(c); }\n"
-                        "    public static D.SafetySystemResult Build(Project p, D.SafetySystemConfig c) { return D.BuildSafetyPages(p, c); }\n"
+                        "    public static D.SafetySystemResult Build(Project p, D.SafetySystemConfig c) {\n"
+                        "        c.ControllerMacroPath = null;\n"
+                        "        c.ControllerMacroVariant = 0;\n"
+                        "        c.NoteTitle = \"Safety Notes\";\n"
+                        "        c.NoteLines = new[] { \"Rule 1\" };\n"
+                        "        c.UseR05CompactLayout = true;\n"
+                        "        return D.BuildSafetyPages(p, c);\n"
+                        "    }\n"
                         "    public static D.SafetyControllerKind Kind() { return D.SafetyControllerKind.SafetyPlcModule; }\n"
                         "    public static object Types() {\n"
                         "        return new object[] {\n"

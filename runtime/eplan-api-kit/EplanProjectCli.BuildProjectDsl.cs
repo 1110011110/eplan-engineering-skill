@@ -24,9 +24,22 @@ namespace EplanEngineering.Runtime
         {
             if (arguments.Length < 4)
                 throw new ArgumentException(
-                    "Usage: build-project-dsl BLUEPRINT.json WORKING.elk REPORT.json [--resolved-parts FILE.json] [--macro-dir DIR] [--no-backup].");
+                    "Usage: build-project-dsl BLUEPRINT.json WORKING.elk REPORT.json [--resolved-parts FILE.json] [--macro-dir DIR] [--no-backup] [--allow-procedural-fallback].");
 
-            var options = ParseOptions(arguments, 4, new[] { "--resolved-parts", "--macro-dir", "--no-backup" });
+            bool allowProceduralFallback = false;
+            var filteredArgs = new List<string>(arguments.Length);
+            for (int i = 0; i < arguments.Length; i++)
+            {
+                if (i >= 4 && String.Equals(arguments[i], "--allow-procedural-fallback", StringComparison.Ordinal))
+                {
+                    if (allowProceduralFallback)
+                        throw new ArgumentException("Unknown or duplicate option: --allow-procedural-fallback");
+                    allowProceduralFallback = true;
+                    continue;
+                }
+                filteredArgs.Add(arguments[i]);
+            }
+            var options = ParseOptions(filteredArgs.ToArray(), 4, new[] { "--resolved-parts", "--macro-dir", "--no-backup" });
             string blueprintPath = Path.GetFullPath(arguments[1]);
             string input = Path.GetFullPath(arguments[2]);
             string report = Path.GetFullPath(arguments[3]);
@@ -119,6 +132,8 @@ namespace EplanEngineering.Runtime
                         try
                         {
                             phase = "build";
+                            var preExistingPages = SnapshotProjectPageNames(project);
+                            bool buildSucceeded = false;
                             var previousBuilder = activeBuilder;
                             activeBuilder = transactions;
                             try
@@ -131,17 +146,44 @@ namespace EplanEngineering.Runtime
                                     {
                                         ResolvedPartsPath = resolvedParts,
                                         MacroDirectory = macroDir,
-                                        BaseDirectory = Path.GetDirectoryName(blueprintPath)
+                                        BaseDirectory = Path.GetDirectoryName(blueprintPath),
+                                        AllowProceduralFallback = allowProceduralFallback
                                     });
                                 transactions.Commit(true);
+                                buildSucceeded = true;
                             }
                             finally
                             {
                                 activeBuilder = previousBuilder;
                                 transactions.Dispose();
+                                if (!buildSucceeded)
+                                {
+                                    try
+                                    {
+                                        int rolledBack = RollbackCreatedPages(project, preExistingPages);
+                                        if (rolledBack > 0)
+                                        {
+                                            diagnostics.Add(new
+                                            {
+                                                severity = "info",
+                                                message = "Rolled back " + rolledBack.ToString(CultureInfo.InvariantCulture) +
+                                                    " newly created page(s) after build failure."
+                                            });
+                                        }
+                                    }
+                                    catch (Eplan.EplApi.Base.BaseException cleanupEx)
+                                    {
+                                        diagnostics.Add(new { severity = "warning", message = "Page rollback warning: " + cleanupEx.Message });
+                                    }
+                                    catch (InvalidOperationException cleanupEx)
+                                    {
+                                        diagnostics.Add(new { severity = "warning", message = "Page rollback warning: " + cleanupEx.Message });
+                                    }
+                                }
                             }
                             phase = "generate-connections";
                             new Generate().Connections(project, true);
+                            RestoreCableCoreColorsAfterGenerate(project);
                             phase = "close";
                         }
                         finally { CloseBuilderProject(project); }
@@ -184,6 +226,45 @@ namespace EplanEngineering.Runtime
             });
             Console.WriteLine(report);
             return passed ? 0 : 2;
+        }
+
+        internal static HashSet<string> SnapshotProjectPageNames(Project project)
+        {
+            var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            if (project == null || !project.IsValid || project.Pages == null)
+                return names;
+            foreach (Page p in project.Pages)
+            {
+                if (p != null && p.IsValid && !String.IsNullOrWhiteSpace(p.Name))
+                    names.Add(p.Name);
+            }
+            return names;
+        }
+
+        internal static int RollbackCreatedPages(Project project, HashSet<string> preExistingPages)
+        {
+            if (project == null || !project.IsValid || project.Pages == null || preExistingPages == null)
+                return 0;
+            Page[] leakedPages = project.Pages
+                .Where(p => p != null && p.IsValid && !preExistingPages.Contains(p.Name ?? ""))
+                .ToArray();
+            if (leakedPages.Length == 0)
+                return 0;
+            int removed = 0;
+            using (var cleanupTx = new TransactionManager().CreateTransaction())
+            {
+                for (int i = 0; i < leakedPages.Length; i++)
+                {
+                    Page page = leakedPages[i];
+                    if (page != null && page.IsValid)
+                    {
+                        page.Remove();
+                        removed++;
+                    }
+                }
+                cleanupTx.Commit();
+            }
+            return removed;
         }
     }
 }

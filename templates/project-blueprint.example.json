@@ -8,6 +8,7 @@
     "bottomLeft": [40, 56],
     "topRight": [402, 268],
     "gridMm": 4,
+    "allowProceduralFallback": false,
     "articles": [
       {
         "partNumber": "PXC.3031212",
@@ -269,12 +270,20 @@
     "bottomLeft": [24, 56],
     "topRight": [396, 268],
     "routingTitle": "LINE01 设备分布与动力弱电走线总览",
+    "zoneTitle": "LINE01 输送与压装生产单元",
     "includeLegend": true,
+    "summaryNotes": [
+      "动力线缆与控制/PROFINET 弱电桥架分层敷设，最小间距 >= 150 mm",
+      "所有现场站 PE 均在主电柜 +c01 总接地排单点汇接",
+      "预留 20% 桥架余量供后续工位扩展使用"
+    ],
     "blocks": [
       {
         "id": "c01",
         "label": "+c01 主控制柜",
         "category": "Cabinet",
+        "shapeKind": "Cabinet",
+        "zoneGroup": "控制柜区",
         "gridX": 32,
         "gridY": 200,
         "widthMm": 88,
@@ -285,6 +294,8 @@
         "id": "f01_conv",
         "label": "+f01 输送与压装工位",
         "category": "Machine",
+        "shapeKind": "Press",
+        "zoneGroup": "现场加工区",
         "gridX": 228,
         "gridY": 164,
         "widthMm": 104,
@@ -295,6 +306,8 @@
         "id": "f01_op",
         "label": "+c01 柜门操作站",
         "category": "FieldBox",
+        "shapeKind": "Equipment",
+        "zoneGroup": "控制柜区",
         "gridX": 32,
         "gridY": 96,
         "widthMm": 88,
@@ -332,6 +345,8 @@
       "location": "c01",
       "title": "三相五线进线与总开关",
       "system": "ThreePhaseFiveWire",
+      "layoutStyle": "R05BottomUp",
+      "supplyCaption": "AC 400V 3P+N+PE / 50Hz 总进线",
       "upstreamTag": "=LINE01+f01-10X1",
       "upstreamPart": "LINE01.INTERFACE-3P-N-PE",
       "upstreamPins": ["L1", "L2", "L3", "N", "PE"],
@@ -368,6 +383,7 @@
         "stripDescription": "直流控制电源分配端子排",
         "comb": {
           "group": 1,
+          "layoutStyle": "R05Industrial",
           "acBreakerTag": "=LINE01+c01-20QF1",
           "acBreakerPart": "SE.A9F74206",
           "supplyTag": "=LINE01+c01-20PS1",
@@ -381,8 +397,16 @@
           "earthPin": "PE",
           "returnPin": "-V",
           "positivePin": "+V",
+          "wireCrossSection": "1.5mm²",
+          "returnGroupCaption": "0V 直流公共端分配",
+          "positiveGroupCaption": "+24V 直流供电分配",
           "pinEvidence": "MWP.NDR-120-24: L/N/PE, -V/+V",
           "note": "左 0 V / 右 +24 V",
+          "noteLines": [
+            "1. 24V 直流输出采用左 0V / 右 +24V 独立短接梳分配",
+            "2. 直流主线采用 1.5mm² 蓝色导线，分支按负载核算线径",
+            "3. 保留第 6 路作为后续 I/O 与传感器扩展备用支路"
+          ],
           "branches": [
             {
               "number": 1,
@@ -468,6 +492,11 @@
           "cores": ["1", "2", "3", "GNYE"],
           "coilCommand": "MOTOR_RUN",
           "coilReturn": "0V0103",
+          "fieldLocationCaption": "+f01 输送工位现场电机",
+          "noteLines": [
+            "热磁脱扣电流按电机铭牌额定电流现场整定",
+            "首次试车点动核对输送带转向，反相时对调端子 1/2"
+          ],
           "pinEvidence": "SE.GV2ME07 / SE.LC1D09BD / M3_1"
         }
       }
@@ -481,6 +510,7 @@
     "switchDescription": "工业以太网交换机",
     "switchModelCaption": "SCALANCE XB008",
     "switchPartNumber": "SIE.6GK5008-0BA10-1AB2",
+    "useR05CardStyle": true,
     "powerFeeds": [
       { "pinName": "1", "roleLabel": "PE", "netName": "PE" },
       { "pinName": "2", "roleLabel": "M", "netName": "0V0102" },
@@ -539,6 +569,9 @@
       "cableType": "7 x 0.75 mm2",
       "cableLength": "3 m",
       "cablePartNumber": "LAPP.1119807",
+      "placePowerPinsOnRight": true,
+      "upperZoneCaption": "数字量输入与现场按钮区 (DI)",
+      "lowerZoneCaption": "数字量输出与中间继电器驱动区 (DO)",
       "powerPins": [
         { "plug": "X11", "pin": "18", "label": "CPU L+", "netName": "24V0101", "upperSide": true, "group": 2, "kind": 5 },
         { "plug": "X12", "pin": "1", "label": "2L+", "netName": "24V0101", "upperSide": true, "group": 2, "kind": 5 },
@@ -713,6 +746,10 @@
     "pageTitlePrefix": "现场机构与检测回路",
     "stripTagPrefix": "=LINE01+c01-200XT",
     "feedTerminalPart": "PXC.3031212",
+    "noteLines": [
+      "双电控电磁阀失电保持当前阀位，复位由顺控逻辑统一触发",
+      "磁性开关到位信号采用三线制 PNP，现场端加装线号套管"
+    ],
     "entries": [
       {
         "kind": "DoubleCoilCylinder",
@@ -765,13 +802,18 @@
     "supplyNet": "24V0104",
     "zeroNet": "0V0104",
     "supplyPins": ["A1", "A2"],
-    "stripTagPrefix": "=LINE01+c01-600XT",
+    "stripTagPrefix": "=LINE01+c01-600XT1",
     "feedTerminalPart": "PXC.3031212",
     "resetButtonTag": "=LINE01+f01-600SB1",
     "resetButtonPart": "SE.XB2BA31C",
     "resetButtonPins": ["13", "14"],
     "resetLoopPins": ["S33", "S34"],
     "safetyCategoryNote": "PL d / Cat. 3",
+    "useR05CompactLayout": true,
+    "noteLines": [
+      "双通道急停回路交叉短路监测，任意通道断开立即切断安全输出",
+      "复位按钮串联外部接触器 EDM 镜像常闭触点后方可手动复位"
+    ],
     "pinEvidence": "PILZ.774300: A1/A2, S11/S12, S21/S22, S33/S34, 13/14, 23/24",
     "emergencyStops": [
       {
@@ -822,6 +864,13 @@
       "doorCablePartNumber": "LAPP.1119812",
       "doorCableType": "12 x 0.75 mm2",
       "doorCableLength": "2",
+      "hmiNoteLines": [
+        "HMI 通过 PROFINET 接入 +c01-105SW1 P6 端口，固定地址 192.0.2.30"
+      ],
+      "doorNoteLines": [
+        "柜门线束经铰链侧波纹软管过渡，预留 >= 150 mm 弯曲裕度",
+        "开孔尺寸按设备原厂安装手册复核，门板内侧张贴标识铭牌"
+      ],
       "devices": [
         {
           "deviceTag": "=LINE01+c01-700HMI1",
@@ -892,6 +941,18 @@
     "plateHeightMm": 620,
     "shellWidthMm": 700,
     "shellHeightMm": 700,
+    "drawR05DuctDiagonals": true,
+    "drawDinRails": true,
+    "alternateDenseItemNumbers": true,
+    "sheetHeaderText": "+c01 主控制柜安装板正面布置图 (比例自适应)",
+    "ductSpecLabel": "40×60 灰色线槽",
+    "zoneLabels": [
+      "进线与支路保护",
+      "电源与动力",
+      "PLC 与通信",
+      "控制继电器",
+      "现场接线端子"
+    ],
     "descriptions": {
       "10QF1": "总进线断路器",
       "20QF1": "交流进线保护",

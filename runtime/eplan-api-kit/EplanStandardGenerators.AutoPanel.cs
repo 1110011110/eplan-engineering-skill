@@ -20,11 +20,26 @@ namespace EplanEngineering.Runtime
                 throw new ArgumentException("Assign the mounting plate to its actual cabinet function.");
             EplanProjectCli.PreparePanelArticles(drawing.Project, drawing.Spec.Value, drawing.Devices.Values,
                 Boolean(drawing.Spec.Value, "usePlannedPanelMacros", false));
+            EnforcePanelMacroFallbackPolicy(drawing.Spec.Value);
             if (drawing.Spec.Section != "panelPages") return;
             string form = Name(drawing.Spec.Value, "embeddedForm");
             if (form.Length == 0) form = "STANDARD_PANEL_4COL";
             EplanProjectCli.EnsurePanelLegendForm(drawing.Project, form);
             drawing.Spec.Value["embeddedForm"] = Path.GetFileNameWithoutExtension(form);
+        }
+
+        // Strict NO-SILENT-PROCEDURAL-FALLBACK guard: unless the spec explicitly sets
+        // allowProceduralFallback=true (after user approval), halt whenever any device lacks
+        // an official RT=6 macro and would otherwise rely on a generated vector fallback.
+        internal static void EnforcePanelMacroFallbackPolicy(IDictionary<string, object> spec)
+        {
+            if (spec == null || Boolean(spec, "allowProceduralFallback", false)) return;
+            string[] generated = PanelVectorDevices(spec);
+            if (generated.Length == 0) return;
+            throw new InvalidOperationException(
+                "Missing official RT=6 panel macro(s) for device(s): " + String.Join(", ", generated) +
+                ". Silent procedural vector fallback is disabled by default; ask the user to supply official .ema macros, " +
+                "replace the part, or explicitly authorize procedural fallback (allowProceduralFallback=true).");
         }
 
         // Generate's two-argument call is the explicit-layout entry point. Keep the
@@ -782,11 +797,19 @@ namespace EplanEngineering.Runtime
             int macroVariant, PointD initialInsertion, PointD target, bool alignToLeft)
         {
             return PlaceAlignedArticle(panel, page, partNr, variant, macroVariant, initialInsertion, target,
-                alignToLeft, .01, null);
+                alignToLeft, .01, null, false);
         }
 
         public static Function PlaceAlignedArticle(Function panel, Page page, string partNr, string variant,
             int macroVariant, PointD initialInsertion, PointD target, bool alignToLeft, double tolerance, MacroOriginOffsetCache cache)
+        {
+            return PlaceAlignedArticle(panel, page, partNr, variant, macroVariant, initialInsertion, target,
+                alignToLeft, tolerance, cache, false);
+        }
+
+        public static Function PlaceAlignedArticle(Function panel, Page page, string partNr, string variant,
+            int macroVariant, PointD initialInsertion, PointD target, bool alignToLeft, double tolerance,
+            MacroOriginOffsetCache cache, bool allowProceduralFallback)
         {
             if (panel == null || page == null || !panel.Page.Equals(page))
                 throw new ArgumentException("The panel must belong to the supplied page.");
@@ -800,6 +823,17 @@ namespace EplanEngineering.Runtime
             bool preferPlanned = EplanProjectCli.TryGetPlannedPanelMacro(page.Project, partNr, variant, out planned);
             if (preferPlanned) row["panelMacroPath"] = planned;
             EplanProjectCli.PreparePanelArticles(page.Project, spec, new[] { device }, preferPlanned);
+            object macroSource;
+            if (!allowProceduralFallback &&
+                row.TryGetValue("panelMacroSource", out macroSource) &&
+                String.Equals(Convert.ToString(macroSource, System.Globalization.CultureInfo.InvariantCulture),
+                    "generated-vector", StringComparison.OrdinalIgnoreCase))
+            {
+                throw new InvalidOperationException(
+                    "Missing official RT=6 panel macro for " + partNr + " (variant " + variant +
+                    "). Silent procedural vector fallback is disabled by default; ask the user to supply an official .ema macro, " +
+                    "replace the part, or pass allowProceduralFallback: true after explicit user approval.");
+            }
             string macro = Convert.ToString(row["panelMacroPath"], System.Globalization.CultureInfo.InvariantCulture);
             var prior = new HashSet<string>(page.AllFirstLevelPlacements.Select(p => p.ObjectIdentifier.ToString()), StringComparer.Ordinal);
             try

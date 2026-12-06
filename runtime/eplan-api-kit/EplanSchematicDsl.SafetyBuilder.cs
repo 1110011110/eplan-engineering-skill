@@ -1,12 +1,14 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.IO;
 using System.Linq;
 using System.Text.RegularExpressions;
 using Eplan.EplApi.Base;
 using Eplan.EplApi.DataModel;
 using Eplan.EplApi.DataModel.EObjects;
 using Eplan.EplApi.DataModel.MasterData;
+using Eplan.EplApi.HEServices;
 using G = Eplan.EplApi.DataModel.Graphics;
 
 namespace EplanEngineering.Runtime
@@ -134,6 +136,11 @@ namespace EplanEngineering.Runtime
             public string ControllerTag;
             public string ControllerPartNumber;
             public string ControllerDescription;
+            public string ControllerMacroPath;
+            public int ControllerMacroVariant = 0;
+            public string NoteTitle;
+            public string[] NoteLines;
+            public bool UseR05CompactLayout = true;
             public string SupplyNet;
             public string ZeroNet;
             public string[] SupplyPins = new[] { "A1", "A2" };
@@ -415,10 +422,49 @@ namespace EplanEngineering.Runtime
                 lowerWorld = WorldPin(function, downIndex);
             }
 
+            private static bool HasArticleReference(Function function, string part)
+            {
+                if (function == null || String.IsNullOrWhiteSpace(part)) return false;
+                try
+                {
+                    var prop = function.GetType().GetProperty("ArticleReferences");
+                    if (prop != null)
+                    {
+                        var refs = prop.GetValue(function, null) as Array;
+                        if (refs != null)
+                        {
+                            for (int i = 0; i < refs.Length; i++)
+                            {
+                                var r = refs.GetValue(i);
+                                if (r == null) continue;
+                                var pProp = r.GetType().GetProperty("PartNr");
+                                string existing = pProp != null ? pProp.GetValue(r, null) as string : null;
+                                if (!String.IsNullOrWhiteSpace(existing) &&
+                                    String.Equals(existing.Trim(), part, StringComparison.OrdinalIgnoreCase))
+                                    return true;
+                            }
+                        }
+                    }
+                }
+                catch (BaseException) { }
+                catch (System.Reflection.TargetInvocationException) { }
+                try
+                {
+                    string p1 = function.Properties.FUNC_ARTICLE_PARTNR[1];
+                    if (!String.IsNullOrWhiteSpace(p1) &&
+                        String.Equals(p1.Trim(), part, StringComparison.OrdinalIgnoreCase))
+                        return true;
+                }
+                catch (BaseException) { }
+                catch (NullReferenceException) { }
+                return false;
+            }
+
             private static void AttachOptionalArticle(Function function, string partNumber, string variant)
             {
                 if (function == null || String.IsNullOrWhiteSpace(partNumber)) return;
                 string part = partNumber.Trim();
+                if (HasArticleReference(function, part)) return;
                 string ver = String.IsNullOrWhiteSpace(variant) ? "1" : variant.Trim();
                 try { function.AddArticleReference(part, ver, 1); }
                 catch (CannotAddArticleException)
@@ -1578,10 +1624,1111 @@ namespace EplanEngineering.Runtime
                 };
             }
 
+            private static void SetTextColor(G.Text text, short colorId)
+            {
+                if (text == null) return;
+                var p = text.Pen;
+                text.Pen = new G.Pen(colorId, p.StyleId, 1.0, p.Width, p.LineEndType);
+            }
+
+            private static string SafeArticleMacroPath(Article article)
+            {
+                if (article == null || !article.IsValid) return "";
+                try
+                {
+                    var pv = article.Properties.ARTICLE_MACRO;
+                    if (pv != null && !pv.IsEmpty)
+                    {
+                        string raw = pv.ToString();
+                        if (!String.IsNullOrWhiteSpace(raw)) return raw.Trim();
+                    }
+                }
+                catch (BaseException) { }
+                catch (NullReferenceException) { }
+                return "";
+            }
+
+            private static string ResolveSafetyMacroPath(Project project, SafetySystemConfig config)
+            {
+                if (!String.IsNullOrWhiteSpace(config.ControllerMacroPath))
+                {
+                    string raw = config.ControllerMacroPath.Trim();
+                    string substituted = raw;
+                    try { substituted = PathMap.SubstitutePath(raw); }
+                    catch (BaseException) { substituted = raw; }
+                    if (!String.IsNullOrWhiteSpace(substituted) && File.Exists(substituted))
+                        return Path.GetFullPath(substituted);
+                    if (File.Exists(raw))
+                        return Path.GetFullPath(raw);
+                }
+                if (project != null && !String.IsNullOrWhiteSpace(config.ControllerPartNumber))
+                {
+                    var art = EplanProjectCli.SafeProjectArticles(project).FirstOrDefault(a =>
+                        a != null && a.IsValid &&
+                        String.Equals(a.PartNr, config.ControllerPartNumber.Trim(), StringComparison.OrdinalIgnoreCase));
+                    string raw = SafeArticleMacroPath(art);
+                    if (raw.Length > 0)
+                    {
+                        string substituted = raw;
+                        try { substituted = PathMap.SubstitutePath(raw); }
+                        catch (BaseException) { substituted = raw; }
+                        if (!String.IsNullOrWhiteSpace(substituted) && File.Exists(substituted))
+                            return Path.GetFullPath(substituted);
+                    }
+                }
+                return null;
+            }
+
+            private sealed class InsertedSafetyMacroInfo
+            {
+                public Function Host;
+                public double BodyLeft;
+                public double BodyBottom;
+                public double BodyRight;
+                public double BodyTop;
+                public readonly Dictionary<string, PointD> PinCoords =
+                    new Dictionary<string, PointD>(StringComparer.OrdinalIgnoreCase);
+                public readonly Dictionary<string, PinBase.Directions> PinDirs =
+                    new Dictionary<string, PinBase.Directions>(StringComparer.OrdinalIgnoreCase);
+            }
+
+            private static string SafePinName(Function function, int index)
+            {
+                if (function == null || function.Pins == null || index < 0 || index >= function.Pins.Length)
+                    return "";
+                try
+                {
+                    var pin = function.Pins[index];
+                    var nameProp = pin.GetType().GetProperty("Name");
+                    if (nameProp != null)
+                    {
+                        var val = nameProp.GetValue(pin, null) as string;
+                        if (!String.IsNullOrWhiteSpace(val)) return val.Trim();
+                    }
+                }
+                catch (BaseException) { }
+                catch (NullReferenceException) { }
+                try
+                {
+                    string des = function.Properties.FUNC_CONNECTIONDESIGNATION[index + 1];
+                    if (!String.IsNullOrWhiteSpace(des)) return des.Trim();
+                }
+                catch (BaseException) { }
+                catch (NullReferenceException) { }
+                return "";
+            }
+
+            private static bool IsMacroMetadataPlacement(object item)
+            {
+                if (item == null) return true;
+                string typeName = item.GetType().Name;
+                return String.Equals(typeName, "MacroBox", StringComparison.Ordinal) ||
+                    String.Equals(typeName, "PlaceHolder", StringComparison.Ordinal);
+            }
+
+            private static bool IsOriginSentinelBox(PointD[] pts)
+            {
+                if (pts == null || pts.Length < 2) return true;
+                double minX = Double.PositiveInfinity, minY = Double.PositiveInfinity;
+                double maxX = Double.NegativeInfinity, maxY = Double.NegativeInfinity;
+                for (int i = 0; i < pts.Length; i++)
+                {
+                    if (Double.IsNaN(pts[i].X) || Double.IsInfinity(pts[i].X) ||
+                        Double.IsNaN(pts[i].Y) || Double.IsInfinity(pts[i].Y))
+                        return true;
+                    if (pts[i].X < minX) minX = pts[i].X;
+                    if (pts[i].X > maxX) maxX = pts[i].X;
+                    if (pts[i].Y < minY) minY = pts[i].Y;
+                    if (pts[i].Y > maxY) maxY = pts[i].Y;
+                }
+                return Math.Abs(minX) < 1e-6 && Math.Abs(maxX) < 1e-6 &&
+                    Math.Abs(minY) < 1e-6 && Math.Abs(maxY) < 1e-6;
+            }
+
+            private static string SafeSymbolName(Function function)
+            {
+                if (function == null) return "";
+                try
+                {
+                    if (function.SymbolVariant != null && !String.IsNullOrWhiteSpace(function.SymbolVariant.SymbolName))
+                        return function.SymbolVariant.SymbolName.Trim();
+                }
+                catch (BaseException) { }
+                catch (NullReferenceException) { }
+                return "";
+            }
+
+            private static void ScanAddedMacroPinsAndBounds(Page page, HashSet<string> priorIds,
+                HashSet<string> priorFuncIds, out Function host, out Function[] addedFuncs,
+                out InsertedSafetyMacroInfo info)
+            {
+                info = new InsertedSafetyMacroInfo();
+                addedFuncs = page.Functions
+                    .Where(f => f != null && f.IsValid && !priorFuncIds.Contains(f.ObjectIdentifier.ToString()) &&
+                        !(f is ConnectionDefinitionPoint))
+                    .ToArray();
+                host = addedFuncs.FirstOrDefault(f => f is BoxedDevice || f is PLC)
+                    ?? addedFuncs.FirstOrDefault(f => f.IsMainFunction && (f.Pins == null || f.Pins.Length != 1))
+                    ?? addedFuncs.FirstOrDefault(f => f.IsMainFunction)
+                    ?? (addedFuncs.Length > 0 ? addedFuncs[0] : null);
+                info.Host = host;
+
+                double minX = Double.PositiveInfinity, minY = Double.PositiveInfinity;
+                double maxX = Double.NegativeInfinity, maxY = Double.NegativeInfinity;
+
+                foreach (var func in addedFuncs)
+                {
+                    if (func.Pins == null) continue;
+                    for (int i = 0; i < func.Pins.Length; i++)
+                    {
+                        PointD world = new PointD(func.Location.X + func.Pins[i].Location.X,
+                            func.Location.Y + func.Pins[i].Location.Y);
+                        if (world.X < minX) minX = world.X;
+                        if (world.X > maxX) maxX = world.X;
+                        if (world.Y < minY) minY = world.Y;
+                        if (world.Y > maxY) maxY = world.Y;
+                    }
+                }
+
+                var addedPlacements = page.AllFirstLevelPlacements
+                    .Where(p => p != null && p.IsValid && !priorIds.Contains(p.ObjectIdentifier.ToString()))
+                    .ToArray();
+                foreach (var p in addedPlacements)
+                {
+                    if (p is G.TextBase) continue;
+                    if (IsMacroMetadataPlacement(p)) continue;
+                    var bboxMethod = p.GetType().GetMethod("GetBoundingBox", Type.EmptyTypes);
+                    if (bboxMethod != null)
+                    {
+                        try
+                        {
+                            var pts = bboxMethod.Invoke(p, null) as PointD[];
+                            if (!IsOriginSentinelBox(pts))
+                            {
+                                foreach (var pt in pts)
+                                {
+                                    if (pt.X < minX) minX = pt.X;
+                                    if (pt.X > maxX) maxX = pt.X;
+                                    if (pt.Y < minY) minY = pt.Y;
+                                    if (pt.Y > maxY) maxY = pt.Y;
+                                }
+                            }
+                        }
+                        catch (BaseException) { }
+                        catch (System.Reflection.TargetInvocationException) { }
+                    }
+                }
+
+                if (host is BoxedDevice && Double.IsInfinity(minX))
+                {
+                    minX = host.Location.X;
+                    maxX = host.Location.X + 80.0;
+                    minY = host.Location.Y;
+                    maxY = host.Location.Y + 40.0;
+                }
+                if (Double.IsInfinity(minX))
+                {
+                    minX = 0.0; maxX = 0.0; minY = 0.0; maxY = 0.0;
+                }
+
+                info.BodyLeft = minX;
+                info.BodyBottom = minY;
+                info.BodyRight = maxX;
+                info.BodyTop = maxY;
+
+                // Score every candidate pin so external single-pin perimeter terminals (DCP / PLCCP)
+                // strictly beat decorative internal multi-pin coils (e.g. K) sharing the same pin name.
+                bool hasBody = info.BodyRight > info.BodyLeft && info.BodyTop > info.BodyBottom;
+                var pinScores = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+                foreach (var func in addedFuncs)
+                {
+                    if (func.Pins == null || func.Pins.Length == 0) continue;
+                    int pinCount = func.Pins.Length;
+                    string symName = SafeSymbolName(func);
+                    bool isSinglePin = pinCount == 1;
+                    bool isTerminalSymbol = symName.StartsWith("DCP", StringComparison.OrdinalIgnoreCase) ||
+                        symName.StartsWith("PLCCP", StringComparison.OrdinalIgnoreCase);
+                    for (int i = 0; i < pinCount; i++)
+                    {
+                        string pinName = SafePinName(func, i);
+                        if (pinName.Length == 0) continue;
+                        PointD world = new PointD(func.Location.X + func.Pins[i].Location.X,
+                            func.Location.Y + func.Pins[i].Location.Y);
+                        PinBase.Directions dir = func.Pins[i].Direction;
+
+                        int score = 0;
+                        if (isSinglePin) score += 1000;
+                        if (isTerminalSymbol) score += 500;
+                        if (hasBody)
+                        {
+                            double distTop = Math.Abs(info.BodyTop - world.Y);
+                            double distBottom = Math.Abs(world.Y - info.BodyBottom);
+                            double distLeft = Math.Abs(world.X - info.BodyLeft);
+                            double distRight = Math.Abs(info.BodyRight - world.X);
+                            double distVertEdge = Math.Min(distTop, distBottom);
+                            double distAnyEdge = Math.Min(distVertEdge, Math.Min(distLeft, distRight));
+
+                            if (distVertEdge <= 4.5) score += 200;
+                            else if (distAnyEdge <= 4.5) score += 150;
+                            else if (distAnyEdge <= 8.5) score += 50;
+
+                            if ((dir == PinBase.Directions.Up && distTop <= 6.0) ||
+                                (dir == PinBase.Directions.Down && distBottom <= 6.0))
+                                score += 100;
+                        }
+
+                        int prevScore;
+                        if (!pinScores.TryGetValue(pinName, out prevScore) || score > prevScore)
+                        {
+                            pinScores[pinName] = score;
+                            info.PinCoords[pinName] = world;
+                            info.PinDirs[pinName] = dir;
+                        }
+                    }
+                }
+            }
+
+            private static void RemoveAddedPlacements(Page page, HashSet<string> priorIds)
+            {
+                foreach (var added in page.AllFirstLevelPlacements
+                    .Where(p => p != null && p.IsValid && !priorIds.Contains(p.ObjectIdentifier.ToString())).ToArray())
+                {
+                    try { added.Remove(); }
+                    catch (BaseException) { }
+                }
+            }
+
+            private static InsertedSafetyMacroInfo TryInsertSafetyRelayMacro(Page page, CircuitBlockResult result,
+                SafetySystemConfig config, string ctrlTag, string ctrlDesc, PointD origin,
+                double targetTopY, double minPinX, double grid)
+            {
+                string macroPath = ResolveSafetyMacroPath(page.Project, config);
+                if (String.IsNullOrWhiteSpace(macroPath)) return null;
+
+                int variant = config.ControllerMacroVariant >= 0 ? config.ControllerMacroVariant : 0;
+                try
+                {
+                    using (var probe = new WindowMacro())
+                    {
+                        probe.Open(macroPath, page.Project, WindowMacro.Enums.RepresentationType.MultiLine, variant, false);
+                        if (probe.RepresentationType != WindowMacro.Enums.RepresentationType.MultiLine)
+                            return null;
+                    }
+                }
+                catch (BaseException) { return null; }
+                catch (ApplicationException) { return null; }
+                catch (IOException) { return null; }
+
+                var priorIds = new HashSet<string>(
+                    page.AllFirstLevelPlacements
+                        .Where(p => p != null && p.IsValid)
+                        .Select(p => p.ObjectIdentifier.ToString()),
+                    StringComparer.Ordinal);
+                var priorFuncIds = new HashSet<string>(
+                    page.Functions
+                        .Where(f => f != null && f.IsValid)
+                        .Select(f => f.ObjectIdentifier.ToString()),
+                    StringComparer.Ordinal);
+
+                PointD currentOrigin = origin;
+                Function host = null;
+                Function[] addedFuncs = null;
+                InsertedSafetyMacroInfo info = null;
+
+                for (int pass = 0; pass < 2; pass++)
+                {
+                    try
+                    {
+                        new Insert().WindowMacro(macroPath, WindowMacro.Enums.RepresentationType.MultiLine, variant,
+                            page, currentOrigin, Insert.MoveKind.Absolute, WindowMacro.Enums.NumerationMode.None);
+                        foreach (var grp in page.AllFirstLevelPlacements.OfType<Eplan.EplApi.DataModel.Group>()
+                            .Where(g => g != null && g.IsValid && !priorIds.Contains(g.ObjectIdentifier.ToString())).ToArray())
+                        {
+                            grp.DeepUnGroup();
+                        }
+                    }
+                    catch (BaseException)
+                    {
+                        RemoveAddedPlacements(page, priorIds);
+                        return null;
+                    }
+
+                    ScanAddedMacroPinsAndBounds(page, priorIds, priorFuncIds, out host, out addedFuncs, out info);
+                    if (addedFuncs.Length == 0 || host == null)
+                    {
+                        RemoveAddedPlacements(page, priorIds);
+                        return null;
+                    }
+
+                    if (pass == 0 && info.PinCoords.Count > 0)
+                    {
+                        PointD anchorPin;
+                        if (!info.PinCoords.TryGetValue(config.SupplyPins[0].Trim(), out anchorPin))
+                            anchorPin = info.PinCoords.Values.OrderBy(pt => pt.X).ThenByDescending(pt => pt.Y).First();
+
+                        double maxUpY = info.PinCoords.Values.Max(pt => pt.Y);
+                        double desiredAnchorX = Snap(Math.Max(minPinX, anchorPin.X), grid);
+                        double desiredTopY = Snap(targetTopY, grid);
+                        double dx = desiredAnchorX - anchorPin.X;
+                        double dy = desiredTopY - maxUpY;
+
+                        if (Math.Abs(dx) > Tolerance || Math.Abs(dy) > Tolerance)
+                        {
+                            RemoveAddedPlacements(page, priorIds);
+                            currentOrigin = new PointD(currentOrigin.X + dx, currentOrigin.Y + dy);
+                            continue;
+                        }
+                    }
+                    break;
+                }
+
+                host.Name = ctrlTag;
+                string desiredHostVis = VisibleTag(ctrlTag);
+                if (!String.IsNullOrWhiteSpace(desiredHostVis))
+                {
+                    host.VisibleName = desiredHostVis;
+                    if (host.Name != ctrlTag) host.Name = ctrlTag;
+                }
+                host.IsMainFunction = true;
+                if (!String.IsNullOrWhiteSpace(ctrlDesc))
+                    host.Properties.FUNC_TEXT = Localized(ctrlDesc);
+                if (!String.IsNullOrWhiteSpace(config.ControllerPartNumber))
+                    AttachOptionalArticle(host, config.ControllerPartNumber, "1");
+
+                int hostDtPropId = (!String.IsNullOrWhiteSpace(host.VisibleName) && host.VisibleName != "=") ? 20010 : 20006;
+                double bodyLeft = info.BodyRight > info.BodyLeft ? info.BodyLeft : host.Location.X;
+                double bodyTop = info.BodyTop > info.BodyBottom ? info.BodyTop : host.Location.Y;
+                double labelRelX = bodyLeft - host.Location.X - 6.0;
+                double labelRelTopY = bodyTop - host.Location.Y;
+                host.SwitchLocalPropertyPlacements(true);
+                foreach (var old in host.PropertyPlacements.ToArray())
+                    if (old.IsValid) old.Remove();
+                EplanApiToolkit.AppendProperty(host, MakeProperty(hostDtPropId, 0),
+                    new PointD(labelRelX, labelRelTopY - 6.0), 2.2, G.TextBase.JustificationType.TopRight);
+                if (!String.IsNullOrWhiteSpace(config.ControllerPartNumber))
+                {
+                    AnyPropertyId partProp = Properties.Function.FUNC_ARTICLE_PARTNR;
+                    partProp.Index = 1;
+                    EplanApiToolkit.AppendProperty(host, partProp,
+                        new PointD(labelRelX, labelRelTopY - 12.0), 1.7, G.TextBase.JustificationType.TopRight);
+                }
+                EplanApiToolkit.AppendProperty(host, Properties.Function.FUNC_TEXT,
+                    new PointD(labelRelX, labelRelTopY - 17.5), 1.8, G.TextBase.JustificationType.TopRight);
+
+                foreach (var child in addedFuncs)
+                {
+                    if (!child.Equals(host))
+                    {
+                        var savedPins = new string[child.Pins != null ? child.Pins.Length : 0];
+                        for (int i = 0; i < savedPins.Length; i++)
+                            savedPins[i] = SafePinName(child, i);
+                        child.IsMainFunction = false;
+                        child.VisibleName = "";
+                        child.Name = ctrlTag;
+                        for (int i = 0; i < savedPins.Length; i++)
+                        {
+                            if (!String.IsNullOrWhiteSpace(savedPins[i]))
+                            {
+                                try { child.Properties.FUNC_CONNECTIONDESIGNATION[i + 1] = savedPins[i]; }
+                                catch (BaseException) { }
+                            }
+                        }
+                    }
+                    result.Functions.Add(child);
+                }
+                return info;
+            }
+
+            private static void ArrangeRightLabels(Function function, double rightOffset, double topOffset,
+                double spacing, double height, bool showPart)
+            {
+                string full = function.Name ?? "";
+                int location = full.IndexOf('+');
+                string desired = location >= 0 ? full.Substring(location) : full;
+                if (!String.IsNullOrWhiteSpace(desired) && function.VisibleName != desired)
+                {
+                    function.VisibleName = desired;
+                    if (function.Name != full) function.Name = full;
+                }
+                bool hasVisibleTag = !String.IsNullOrWhiteSpace(function.VisibleName) && function.VisibleName != "=" &&
+                    (location < 0 || function.VisibleName == desired);
+
+                if (!function.UseLocalPropertyPlacements) function.SwitchLocalPropertyPlacements(true);
+                foreach (var old in function.PropertyPlacements.ToArray())
+                {
+                    if (old.DisplayedProperty.AsInt == 20022) continue;
+                    if (old.IsValid) old.Remove();
+                }
+                double y = topOffset;
+                EplanApiToolkit.AppendProperty(function, MakeProperty(hasVisibleTag ? 20010 : 20006, 0),
+                    new PointD(rightOffset, y), height + 0.3, G.TextBase.JustificationType.TopLeft);
+                y -= spacing;
+                if (showPart)
+                {
+                    AnyPropertyId partProp = Properties.Function.FUNC_ARTICLE_PARTNR;
+                    partProp.Index = 1;
+                    EplanApiToolkit.AppendProperty(function, partProp,
+                        new PointD(rightOffset, y), height - 0.1, G.TextBase.JustificationType.TopLeft);
+                    y -= spacing;
+                }
+                EplanApiToolkit.AppendProperty(function, Properties.Function.FUNC_TEXT,
+                    new PointD(rightOffset, y), height, G.TextBase.JustificationType.TopLeft);
+            }
+
+            private static void ConnectPinToLane(Page page, double pinX, double laneX, double trackY)
+            {
+                if (Math.Abs(pinX - laneX) <= Tolerance) return;
+                bool goingRight = laneX > pinX;
+                AddCorner(page, new PointD(pinX, trackY), goingRight, false);
+                AddCorner(page, new PointD(laneX, trackY), !goingRight, true);
+            }
+
+            private static bool TryGetMacroPin(InsertedSafetyMacroInfo info, string pinName, out PointD coord)
+            {
+                coord = new PointD(0, 0);
+                if (info == null || String.IsNullOrWhiteSpace(pinName)) return false;
+                return info.PinCoords.TryGetValue(pinName.Trim(), out coord);
+            }
+
+            private static void ResolveMacroResetPins(InsertedSafetyMacroInfo info, SafetySystemConfig config,
+                double defaultFeedX, double defaultRetX, double defaultBottomY,
+                out double feedX, out double retX, out double bottomPinY)
+            {
+                feedX = defaultFeedX;
+                retX = defaultRetX;
+                bottomPinY = defaultBottomY;
+                if (info == null || info.PinCoords.Count == 0) return;
+
+                PointD p1, p2;
+                if (config.ResetLoopPins != null && config.ResetLoopPins.Length == 2 &&
+                    TryGetMacroPin(info, config.ResetLoopPins[0], out p1) &&
+                    TryGetMacroPin(info, config.ResetLoopPins[1], out p2))
+                {
+                    feedX = Math.Min(p1.X, p2.X);
+                    retX = Math.Max(p1.X, p2.X);
+                    bottomPinY = Math.Min(p1.Y, p2.Y);
+                    return;
+                }
+
+                if (TryGetMacroPin(info, "S34", out p1) && TryGetMacroPin(info, "S52", out p2))
+                {
+                    feedX = Math.Min(p1.X, p2.X);
+                    retX = Math.Max(p1.X, p2.X);
+                    bottomPinY = Math.Min(p1.Y, p2.Y);
+                    return;
+                }
+
+                string zeroPin = config.SupplyPins != null && config.SupplyPins.Length > 1 ? config.SupplyPins[1].Trim() : "A2";
+                double minPinY = info.PinCoords.Values.Min(pt => pt.Y);
+                var bottomCandidates = info.PinCoords
+                    .Where(kv => !String.Equals(kv.Key, zeroPin, StringComparison.OrdinalIgnoreCase) &&
+                        ((info.PinDirs.ContainsKey(kv.Key) && info.PinDirs[kv.Key] == PinBase.Directions.Down) ||
+                         Math.Abs(kv.Value.Y - minPinY) <= 4.0))
+                    .OrderBy(kv => kv.Value.X)
+                    .ToArray();
+                if (bottomCandidates.Length >= 2)
+                {
+                    feedX = bottomCandidates[0].Value.X;
+                    retX = bottomCandidates[bottomCandidates.Length - 1].Value.X;
+                    bottomPinY = Math.Min(bottomCandidates[0].Value.Y, bottomCandidates[bottomCandidates.Length - 1].Value.Y);
+                }
+            }
+
+            private static void PlaceCompactIndustrialSafetyRelay(Page page, CircuitBlockResult result,
+                SafetySystemConfig config, string ctrlTag, string ctrlDesc,
+                double boxLeft, double boxBottom, double boxRight, double boxTop, double coilX)
+            {
+                var box = AddDeviceBox(page, ctrlTag, new PointD(boxLeft, boxBottom), new PointD(boxRight, boxTop),
+                    ctrlDesc, null);
+                box.IsMainFunction = true;
+                if (!String.IsNullOrWhiteSpace(config.ControllerPartNumber))
+                    AttachOptionalArticle(box, config.ControllerPartNumber, "1");
+                else
+                    MarkPending(box, ctrlDesc, new PointD(3, -6));
+                box.VisibleName = VisibleTag(ctrlTag);
+                if (box.Name != ctrlTag) box.Name = ctrlTag;
+
+                // Clean left-outside labels matching R05 compact safety relay style.
+                int boxDtPropId = (!String.IsNullOrWhiteSpace(box.VisibleName) && box.VisibleName != "=") ? 20010 : 20006;
+                box.SwitchLocalPropertyPlacements(true);
+                foreach (var old in box.PropertyPlacements.ToArray())
+                    if (old.IsValid) old.Remove();
+
+                double leftRelX = boxLeft - box.Location.X - 4.0;
+                double topRelY = boxTop - box.Location.Y;
+                EplanApiToolkit.AppendProperty(box, MakeProperty(boxDtPropId, 0),
+                    new PointD(leftRelX, topRelY - 6.0), 2.1, G.TextBase.JustificationType.TopRight);
+                if (!String.IsNullOrWhiteSpace(config.ControllerPartNumber))
+                {
+                    AnyPropertyId partProp = Properties.Function.FUNC_ARTICLE_PARTNR;
+                    partProp.Index = 1;
+                    EplanApiToolkit.AppendProperty(box, partProp,
+                        new PointD(leftRelX, topRelY - 12.0), 1.65, G.TextBase.JustificationType.TopRight);
+                }
+                EplanApiToolkit.AppendProperty(box, Properties.Function.FUNC_TEXT,
+                    new PointD(leftRelX, topRelY - 18.0), 1.7, G.TextBase.JustificationType.TopRight);
+                result.Functions.Add(box);
+
+                // Heavy industrial relay outer frame (0.25 mm black).
+                var outer = new G.Rectangle();
+                outer.Create(page);
+                outer.SetArea(new PointD(boxLeft, boxBottom), new PointD(boxRight, boxTop));
+                outer.Pen = new G.Pen(0, 0, 1.0, 0.25, outer.Pen.LineEndType);
+
+                // Internal 24V DC coil diagram aligned between A1 (top) and A2 (bottom) at coilX.
+                double midY = (boxBottom + boxTop) / 2.0;
+                double coilHalfW = 4.0;
+                double coilHalfH = 3.5;
+                var coilRect = new G.Rectangle();
+                coilRect.Create(page);
+                coilRect.SetArea(new PointD(coilX - coilHalfW, midY - coilHalfH), new PointD(coilX + coilHalfW, midY + coilHalfH));
+                coilRect.Pen = new G.Pen(0, 0, 1.0, 0.20, coilRect.Pen.LineEndType);
+
+                var topLead = new G.Line();
+                topLead.Create(page, new PointD(coilX, boxTop - 6.5), new PointD(coilX, midY + coilHalfH));
+                topLead.Pen = new G.Pen(0, 0, 1.0, 0.16, topLead.Pen.LineEndType);
+
+                var botLead = new G.Line();
+                botLead.Create(page, new PointD(coilX, midY - coilHalfH), new PointD(coilX, boxBottom + 6.5));
+                botLead.Pen = new G.Pen(0, 0, 1.0, 0.16, botLead.Pen.LineEndType);
+
+                var coilCaption = AddZoneLabel(page, "24V DC", new PointD(coilX + coilHalfW + 2.0, midY + 1.2), 1.35);
+                coilCaption.Justification = G.TextBase.JustificationType.TopLeft;
+                SetTextColor(coilCaption, 5);
+
+                // Model / category caption inside the right interior of the compact safety relay.
+                double infoCenterX = (coilX + coilHalfW + 14.0 + boxRight) / 2.0;
+                if (boxRight - (coilX + coilHalfW + 14.0) >= 24.0)
+                {
+                    string modelLine = !String.IsNullOrWhiteSpace(config.ControllerPartNumber)
+                        ? config.ControllerPartNumber.Trim()
+                        : ctrlDesc;
+                    var modelLbl = AddZoneLabel(page, modelLine, new PointD(infoCenterX, midY + 3.0), 1.45);
+                    modelLbl.Justification = G.TextBase.JustificationType.TopCenter;
+                    SetTextColor(modelLbl, 5);
+
+                    string catLine = String.IsNullOrWhiteSpace(config.SafetyCategoryNote)
+                        ? "PL d / Cat. 3"
+                        : config.SafetyCategoryNote.Trim();
+                    var catLbl = AddZoneLabel(page, catLine, new PointD(infoCenterX, midY - 1.5), 1.3);
+                    catLbl.Justification = G.TextBase.JustificationType.TopCenter;
+                    SetTextColor(catLbl, 5);
+                }
+            }
+
+            private static void PlaceR05SafetyNoteBox(Page page, SafetySystemConfig config,
+                ResolvedPlan plan, List<SafetyOutputZoneSpec> zones,
+                double left, double bottom, double right, double top)
+            {
+                string title = String.IsNullOrWhiteSpace(config.NoteTitle)
+                    ? "安全急停与双路 STO 回路说明"
+                    : config.NoteTitle.Trim();
+                var bullets = new List<string>();
+
+                if (config.NoteLines != null)
+                {
+                    var cleaned = config.NoteLines
+                        .Where(l => !String.IsNullOrWhiteSpace(l))
+                        .Select(l => l.Trim())
+                        .ToArray();
+                    if (cleaned.Length == 0) return;
+                    bullets.AddRange(cleaned);
+                }
+                else
+                {
+                    string cat = String.IsNullOrWhiteSpace(config.SafetyCategoryNote)
+                        ? "PL d / Cat. 3"
+                        : config.SafetyCategoryNote.Trim();
+                    bullets.Add("安全等级: " + cat + "；双通道独立核对，严禁短接 CH1/CH2；");
+                    if (zones != null && zones.Count > 0)
+                    {
+                        foreach (var z in zones)
+                        {
+                            string p1 = z.Channel1OutputPins[0].Trim() + "-" + z.Channel1OutputPins[1].Trim();
+                            string p2 = z.Channel2OutputPins[0].Trim() + "-" + z.Channel2OutputPins[1].Trim();
+                            string targets = (z.TargetDescriptions != null && z.TargetDescriptions.Length > 0)
+                                ? " -> " + String.Join("/", z.TargetDescriptions.Where(t => !String.IsNullOrWhiteSpace(t)).Select(t => t.Trim()).ToArray())
+                                : "";
+                            bullets.Add(z.ZoneName.Trim() + ": 触点 " + p1 + " (" + z.Sto1Net.Trim() +
+                                ") 与 " + p2 + " (" + z.Sto2Net.Trim() + ") 同步断开" + targets + "；");
+                        }
+                    }
+                    if (!String.IsNullOrWhiteSpace(config.AuxMonitorNet) &&
+                        config.AuxMonitorPins != null && config.AuxMonitorPins.Length == 2)
+                    {
+                        bullets.Add("辅助触点 " + config.AuxMonitorPins[0].Trim() + "-" + config.AuxMonitorPins[1].Trim() +
+                            " (" + config.AuxMonitorNet.Trim() + ") 送入 PLC DI 报急停状态并参与联锁。");
+                    }
+                    if (!String.IsNullOrWhiteSpace(config.ResetButtonTag) || plan.EdmContacts.Length > 0)
+                    {
+                        bullets.Add("EDM 强制导向反馈与复位回路经 " + config.ResetLoopPins[0].Trim() + "-" +
+                            config.ResetLoopPins[1].Trim() + " 闭环监测。");
+                    }
+                }
+
+                if (bullets.Count == 0 || !(right - left >= 60.0) || !(top - bottom >= 28.0))
+                    return;
+
+                var border = new G.Rectangle();
+                border.Create(page);
+                border.SetArea(new PointD(left, bottom), new PointD(right, top));
+                border.Pen = new G.Pen(0, 0, 1.0, 0.25, border.Pen.LineEndType);
+
+                var titleLabel = AddZoneLabel(page, title, new PointD(left + 5.0, top - 4.0), 1.85);
+                titleLabel.Justification = G.TextBase.JustificationType.TopLeft;
+                SetTextColor(titleLabel, 5);
+
+                double availableH = Math.Max(16.0, (top - bottom) - 16.0);
+                double lineStep = Math.Min(8.5, Math.Max(6.5, availableH / Math.Max(1, bullets.Count)));
+                for (int i = 0; i < bullets.Count; i++)
+                {
+                    double y = top - 12.5 - i * lineStep;
+                    if (y < bottom + 3.0) break;
+                    string line = bullets[i];
+                    if (!line.StartsWith("·", StringComparison.Ordinal) && !line.StartsWith("-", StringComparison.Ordinal))
+                        line = "· " + line;
+                    var rowLabel = AddZoneLabel(page, line, new PointD(left + 5.0, y), 1.5);
+                    rowLabel.Justification = G.TextBase.JustificationType.TopLeft;
+                    SetTextColor(rowLabel, 5);
+                }
+            }
+
+            private static CircuitBlockResult DrawR05CompactCombinedPage(Page page, SafetySystemConfig config,
+                ResolvedPlan plan, PlannedPageDetail detail, HashSet<string> placedCableTags,
+                List<TerminalStrip> strips, ref int stripIndex)
+            {
+                var result = new CircuitBlockResult();
+                double grid = plan.Grid;
+                int nE = plan.EStops.Length;
+                bool hasAux = !String.IsNullOrWhiteSpace(config.AuxMonitorNet) &&
+                              config.AuxMonitorPins != null && config.AuxMonitorPins.Length == 2;
+                int nOut = detail.OutputZones.Count * 2 + (hasAux ? 1 : 0);
+
+                // Left-middle compact safety relay dimensions scaled cleanly to area & E-stop count.
+                double usableH = plan.Top - plan.Bottom;
+                double boxBottom = Snap(plan.Bottom + (usableH >= 224.0 ? 72.0 : 64.0), grid);
+                double boxHeight = usableH >= 224.0 ? 40.0 : 36.0;
+                double boxTop = Snap(boxBottom + boxHeight, grid);
+                double topRailY = SnapDown(plan.Top - 12.0, grid);
+                if (boxTop > topRailY - 104.0)
+                {
+                    boxTop = SnapDown(topRailY - 104.0, grid);
+                    boxBottom = SnapDown(boxTop - boxHeight, grid);
+                }
+
+                double laneGap = nE == 1 ? SnapUp(24.0, grid) : (nE == 2 ? SnapUp(20.0, grid) : SnapUp(16.0, grid));
+                double ch2Offset = nE == 1 ? SnapUp(36.0, grid) : (nE == 2 ? SnapUp(32.0, grid) : SnapUp(24.0, grid));
+                double stationWidth = ch2Offset + laneGap;
+                double stationStep = SnapUp(stationWidth + 12.0, grid);
+
+                double railFeedX = SnapUp(plan.Left + 8.0, grid);
+                double boxLeft = SnapUp(plan.Left + (nE == 1 ? 36.0 : (nE == 2 ? 16.0 : 12.0)), grid);
+                double supX = Snap(boxLeft + 8.0, grid);
+                double baseStationX = Snap(supX + 20.0, grid);
+                double lastStationEndX = baseStationX + (nE - 1) * stationStep + stationWidth;
+                double boxRight = SnapUp(Math.Max(boxLeft + 80.0, lastStationEndX + 8.0), grid);
+
+                string ctrlTag = config.ControllerTag.Trim();
+                string ctrlDesc = String.IsNullOrWhiteSpace(config.ControllerDescription)
+                    ? "安全继电器" : config.ControllerDescription.Trim();
+
+                // Try vendor RT=1 macro first and scan its exact pin coordinates; otherwise draw compact industrial relay.
+                var macroInfo = TryInsertSafetyRelayMacro(page, result, config, ctrlTag, ctrlDesc,
+                    new PointD(boxLeft, boxTop), boxTop, railFeedX + 16.0, grid);
+                bool placedMacro = macroInfo != null;
+
+                double a1X = supX;
+                double a2X = supX;
+                double relayTopY = boxTop;
+                double relayBottomY = boxBottom;
+                bool hasMacroInputPins = false;
+                double macroS11X = 0.0, macroS12X = 0.0, macroS21X = 0.0, macroS22X = 0.0;
+
+                if (placedMacro)
+                {
+                    if (macroInfo.BodyRight > macroInfo.BodyLeft)
+                    {
+                        boxLeft = Math.Min(boxLeft, SnapDown(macroInfo.BodyLeft, grid));
+                        boxRight = Math.Max(boxRight, SnapUp(macroInfo.BodyRight, grid));
+                    }
+                    if (macroInfo.BodyTop > macroInfo.BodyBottom)
+                    {
+                        relayTopY = Snap(macroInfo.BodyTop, grid);
+                        relayBottomY = Snap(macroInfo.BodyBottom, grid);
+                    }
+                    PointD pA1, pA2;
+                    if (TryGetMacroPin(macroInfo, config.SupplyPins[0], out pA1))
+                    {
+                        a1X = pA1.X;
+                        relayTopY = pA1.Y;
+                    }
+                    if (TryGetMacroPin(macroInfo, config.SupplyPins[1], out pA2))
+                    {
+                        a2X = pA2.X;
+                        relayBottomY = Math.Min(relayBottomY, pA2.Y);
+                    }
+                    else
+                    {
+                        a2X = a1X;
+                    }
+
+                    PointD pS11, pS12, pS21, pS22;
+                    if (TryGetMacroPin(macroInfo, DefaultRelayCh1Send, out pS11) &&
+                        TryGetMacroPin(macroInfo, DefaultRelayCh1Recv, out pS12) &&
+                        TryGetMacroPin(macroInfo, DefaultRelayCh2Send, out pS21) &&
+                        TryGetMacroPin(macroInfo, DefaultRelayCh2Recv, out pS22))
+                    {
+                        hasMacroInputPins = true;
+                        macroS11X = pS11.X;
+                        macroS12X = pS12.X;
+                        macroS21X = pS21.X;
+                        macroS22X = pS22.X;
+                        relayTopY = Math.Max(relayTopY, Math.Max(Math.Max(pS11.Y, pS12.Y), Math.Max(pS21.Y, pS22.Y)));
+
+                        // Choose baseStationX >= a1X + 20 so cyan field box clears A1 drop AND dogleg lanes never collide with other macro pin Xs.
+                        double candidateBase = SnapUp(a1X + 20.0, grid);
+                        double[] otherPinXs = macroInfo.PinCoords.Values.Select(pt => pt.X).Concat(new[] { a1X }).Distinct().ToArray();
+                        for (int shift = 0; shift < 20; shift++)
+                        {
+                            double tryBase = candidateBase + shift * grid;
+                            double tryFirstXA = tryBase;
+                            double tryFirstXC = tryBase + ch2Offset;
+                            double tryLastXB = tryBase + (nE - 1) * stationStep + laneGap;
+                            double tryLastXD = tryBase + (nE - 1) * stationStep + ch2Offset + laneGap;
+                            bool clash =
+                                (Math.Abs(tryFirstXA - macroS11X) > Tolerance && otherPinXs.Any(px => Math.Abs(px - tryFirstXA) <= Tolerance)) ||
+                                (Math.Abs(tryLastXB - macroS12X) > Tolerance && otherPinXs.Any(px => Math.Abs(px - tryLastXB) <= Tolerance)) ||
+                                (Math.Abs(tryFirstXC - macroS21X) > Tolerance && otherPinXs.Any(px => Math.Abs(px - tryFirstXC) <= Tolerance)) ||
+                                (Math.Abs(tryLastXD - macroS22X) > Tolerance && otherPinXs.Any(px => Math.Abs(px - tryLastXD) <= Tolerance));
+                            if (!clash)
+                            {
+                                baseStationX = tryBase;
+                                break;
+                            }
+                        }
+                        lastStationEndX = baseStationX + (nE - 1) * stationStep + stationWidth;
+                        boxRight = Math.Max(boxRight, SnapUp(lastStationEndX + 8.0, grid));
+                    }
+                }
+                else
+                {
+                    PlaceCompactIndustrialSafetyRelay(page, result, config, ctrlTag, ctrlDesc,
+                        boxLeft, boxBottom, boxRight, boxTop, supX);
+                }
+
+                // Upper-left dual-channel E-stop input chain strictly below top +24V supply rail.
+                double trackBaseY = hasMacroInputPins ? Snap(relayTopY + 4.0, grid) : relayTopY;
+                double busCh2Y = hasMacroInputPins ? Snap(relayTopY + 20.0, grid) : Snap(relayTopY + 8.0, grid);
+                double busCh1Y = hasMacroInputPins ? Snap(relayTopY + 24.0, grid) : Snap(relayTopY + 16.0, grid);
+                double termY = hasMacroInputPins ? Snap(relayTopY + 32.0, grid) : Snap(relayTopY + 28.0, grid);
+                double cableY = Snap(termY + 12.0, grid);
+                double fieldBoxBottom = Snap(cableY + 8.0, grid);
+                double contactY = Snap(Math.Min(topRailY - 36.0, fieldBoxBottom + 20.0), grid);
+                double loopTopY = Snap(Math.Min(topRailY - 20.0, contactY + 20.0), grid);
+                double fieldBoxTop = Snap(Math.Min(topRailY - 8.0, loopTopY + 12.0), grid);
+
+                bool anyTerminals = plan.EStops.Any(e => e.TerminalsCh1 != null && e.TerminalsCh1.Length == 2);
+                var pageTerminals = new List<Terminal>();
+                string stripTag = anyTerminals
+                    ? ResolveStripTag(config, detail.PublicPlan.PageNumber, stripIndex, plan.StripPageCount) : null;
+
+                double firstXA = 0.0, firstXC = 0.0, lastXB = 0.0, lastXD = 0.0;
+                double prevXB = 0.0, prevXD = 0.0;
+
+                for (int s = 0; s < nE; s++)
+                {
+                    var stop = plan.EStops[s];
+                    double xA = Snap(baseStationX + s * stationStep, grid);
+                    double xB = Snap(xA + laneGap, grid);
+                    double xC = Snap(xA + ch2Offset, grid);
+                    double xD = Snap(xC + laneGap, grid);
+                    if (s == 0) { firstXA = xA; firstXC = xC; }
+                    else
+                    {
+                        AddCorner(page, new PointD(prevXB, busCh1Y), true, true);
+                        AddCorner(page, new PointD(xA, busCh1Y), false, true);
+                        AddCorner(page, new PointD(prevXD, busCh2Y), true, true);
+                        AddCorner(page, new PointD(xC, busCh2Y), false, true);
+                    }
+                    prevXB = xB;
+                    prevXD = xD;
+                    lastXB = xB;
+                    lastXD = xD;
+
+                    string stopTag = stop.DeviceTag.Trim();
+                    string stopDesc = String.IsNullOrWhiteSpace(stop.Description) ? "急停" : stop.Description.Trim();
+
+                    if (stop.TerminalsCh1 != null && stop.TerminalsCh1.Length == 2)
+                    {
+                        double[] xs = new[] { xA, xB, xC, xD };
+                        string[] ids = new[]
+                        {
+                            stop.TerminalsCh1[0].Trim(), stop.TerminalsCh1[1].Trim(),
+                            stop.TerminalsCh2[0].Trim(), stop.TerminalsCh2[1].Trim()
+                        };
+                        for (int k = 0; k < 4; k++)
+                        {
+                            var term = AddTerminal(page, stripTag, ids[k], new PointD(xs[k], termY),
+                                TerminalKind.FeedThrough, description: stopDesc);
+                            PointD up, down;
+                            AlignVerticalTwoPin(term, xs[k], termY, null, null, out up, out down);
+                            pageTerminals.Add(term);
+                            result.Terminals.Add(term);
+                        }
+                    }
+
+                    if (!String.IsNullOrWhiteSpace(stop.CableTag))
+                    {
+                        var crossings = new List<Tuple<double, string>>
+                        {
+                            Tuple.Create(xA, "1"),
+                            Tuple.Create(xB, "2"),
+                            Tuple.Create(xC, "3"),
+                            Tuple.Create(xD, "4")
+                        };
+                        PlaceCableOverLanes(page, result, config, placedCableTags,
+                            stop.CableTag, stop.CableType, stop.CablePartNumber,
+                            stopDesc, cableY, crossings);
+                    }
+
+                    var c1 = AddEmergencyStop(page, stopTag, new PointD(xA, contactY), stopDesc + " CH1",
+                        stop.PartNumber, stop.Channel1Pins, main: true);
+                    PointD up1, down1;
+                    AlignVerticalTwoPin(c1, xA, contactY, stop.Channel1Pins[0].Trim(), stop.Channel1Pins[1].Trim(), out up1, out down1);
+                    if (String.IsNullOrWhiteSpace(stop.PartNumber)) MarkPending(c1, stopDesc + " CH1", new PointD(3, -4));
+                    ArrangeRightLabels(c1, 4.5, 6.5, 3.0, 1.4, !String.IsNullOrWhiteSpace(stop.PartNumber));
+                    result.Functions.Add(c1);
+
+                    var c2 = AddEmergencyStop(page, stopTag, new PointD(xC, contactY), stopDesc + " CH2",
+                        null, stop.Channel2Pins, main: false);
+                    PointD up2, down2;
+                    AlignVerticalTwoPin(c2, xC, contactY, stop.Channel2Pins[0].Trim(), stop.Channel2Pins[1].Trim(), out up2, out down2);
+                    ArrangeRightLabels(c2, 4.5, 5.5, 3.0, 1.4, false);
+                    result.Functions.Add(c2);
+
+                    AddCorner(page, new PointD(xA, loopTopY), true, false);
+                    AddCorner(page, new PointD(xB, loopTopY), false, false);
+                    AddCorner(page, new PointD(xC, loopTopY), true, false);
+                    AddCorner(page, new PointD(xD, loopTopY), false, false);
+
+                    // Widen cyan field box left edge >= 10 mm left of CH1 mushroom-head symbol while staying right of A1 supply drop.
+                    double desiredLeft = SnapDown(xA - 12.0, grid);
+                    double minLeftClearOfA1 = SnapUp(a1X + 8.0, grid);
+                    double fieldLeft = s == 0 ? Math.Max(minLeftClearOfA1, desiredLeft) : desiredLeft;
+                    if (xA - fieldLeft < 10.0) fieldLeft = SnapDown(xA - 10.0, grid);
+                    double fieldRight = Snap(xD + 8.0, grid);
+                    PlaceBoxedFieldZone(page, config, stop.Location,
+                        fieldLeft, fieldBoxBottom, fieldRight, fieldBoxTop, stopDesc);
+                }
+
+                // Route macro real pins (S11/S12/S21/S22) onto E-stop chain via non-colliding orthogonal doglegs,
+                // or place procedural compact relay DCP pins directly aligned with lanes.
+                if (hasMacroInputPins)
+                {
+                    ConnectPinToLane(page, macroS11X, firstXA, trackBaseY);
+                    ConnectPinToLane(page, macroS12X, lastXB, Snap(trackBaseY + grid, grid));
+                    ConnectPinToLane(page, macroS21X, firstXC, Snap(trackBaseY + 2.0 * grid, grid));
+                    ConnectPinToLane(page, macroS22X, lastXD, Snap(trackBaseY + 3.0 * grid, grid));
+                }
+                else if (!placedMacro)
+                {
+                    PlaceBoxPin(page, result, ctrlTag, config.SupplyPins[0].Trim(), new PointD(a1X, relayTopY), true);
+                    PlaceBoxPin(page, result, ctrlTag, DefaultRelayCh1Send, new PointD(firstXA, relayTopY), true);
+                    PlaceBoxPin(page, result, ctrlTag, DefaultRelayCh1Recv, new PointD(lastXB, relayTopY), true);
+                    PlaceBoxPin(page, result, ctrlTag, DefaultRelayCh2Send, new PointD(firstXC, relayTopY), true);
+                    PlaceBoxPin(page, result, ctrlTag, DefaultRelayCh2Recv, new PointD(lastXD, relayTopY), true);
+                    PlaceBoxPin(page, result, ctrlTag, config.SupplyPins[1].Trim(), new PointD(a2X, relayBottomY), false);
+                }
+
+                // Bottom-left 0V return straight down from real A2 pin X.
+                double zeroIpY = SnapUp(plan.Bottom + 32.0, grid);
+                if (zeroIpY > relayBottomY - 16.0) zeroIpY = SnapUp(plan.Bottom + 12.0, grid);
+                var ipZero = AddInterruptionDown(page, config.ZeroNet.Trim(), new PointD(a2X, zeroIpY));
+                result.Interruptions.Add(ipZero);
+                result.Ports["controller.zero"] = ipZero.Location;
+                AddWireNumber(page, config.ZeroNet.Trim(), new PointD(a2X, Snap((relayBottomY + zeroIpY) / 2.0, grid)));
+
+                // Bottom-middle EDM + Reset U-loop wired directly to real macro reset pins (S33/S34 or S34/S52) when present.
+                if (!String.IsNullOrWhiteSpace(config.ResetButtonTag) || plan.EdmContacts.Length > 0)
+                {
+                    double edmFeedX = Snap(a2X + 24.0, grid);
+                    double edmRetX = Snap(Math.Min(boxRight - 8.0, edmFeedX + 44.0), grid);
+                    double edmPinY = relayBottomY;
+                    if (placedMacro)
+                    {
+                        ResolveMacroResetPins(macroInfo, config, edmFeedX, edmRetX, relayBottomY,
+                            out edmFeedX, out edmRetX, out edmPinY);
+                    }
+                    else
+                    {
+                        PlaceBoxPin(page, result, ctrlTag, config.ResetLoopPins[0].Trim(), new PointD(edmFeedX, relayBottomY), false);
+                        PlaceBoxPin(page, result, ctrlTag, config.ResetLoopPins[1].Trim(), new PointD(edmRetX, relayBottomY), false);
+                    }
+
+                    var loopItems = new List<Tuple<bool, string, string, string[], string>>();
+                    if (!String.IsNullOrWhiteSpace(config.ResetButtonTag))
+                    {
+                        loopItems.Add(Tuple.Create(true, config.ResetButtonTag.Trim(), "安全手动复位",
+                            config.ResetButtonPins, config.ResetButtonPart));
+                    }
+                    for (int i = 0; i < plan.EdmContacts.Length; i++)
+                    {
+                        var edm = plan.EdmContacts[i];
+                        string edmDesc = String.IsNullOrWhiteSpace(edm.Description) ? "EDM 强制导向反馈" : edm.Description.Trim();
+                        loopItems.Add(Tuple.Create(false, edm.ContactorTag.Trim(), edmDesc, edm.Pins, (string)null));
+                    }
+
+                    double edmBottomY = SnapUp(plan.Bottom + 8.0, grid);
+                    double availEdmH = edmPinY - edmBottomY;
+                    double stepY = availEdmH >= 60.0 ? SnapUp(20.0, grid) : SnapUp(16.0, grid);
+                    int maxPerLeg = Math.Max(1, (int)Math.Floor((availEdmH - 20.0) / stepY));
+                    int rightCount = Math.Min(loopItems.Count, maxPerLeg);
+                    int leftCount = loopItems.Count - rightCount;
+
+                    AddCorner(page, new PointD(edmFeedX, edmBottomY), true, true);
+                    AddCorner(page, new PointD(edmRetX, edmBottomY), false, true);
+
+                    bool rightLabelsOnRightLeg = (edmRetX - edmFeedX) < 28.0;
+                    for (int i = 0; i < rightCount; i++)
+                    {
+                        var item = loopItems[i];
+                        double cy = Snap(edmPinY - 16.0 - i * stepY, grid);
+                        PlaceEdmOrResetContact(page, result, item.Item1, item.Item2, item.Item3, item.Item4, item.Item5,
+                            edmRetX, cy, rightLabelsOnRightLeg);
+                    }
+                    for (int i = 0; i < leftCount; i++)
+                    {
+                        var item = loopItems[rightCount + i];
+                        double cy = Snap(edmPinY - 16.0 - i * stepY, grid);
+                        PlaceEdmOrResetContact(page, result, item.Item1, item.Item2, item.Item3, item.Item4, item.Item5, edmFeedX, cy);
+                    }
+                }
+
+                // Right-side vertical safety output contacts fed by top horizontal +24V rail.
+                var sharedRailDrops = new List<double> { a1X };
+                double outAreaLeft = SnapUp(boxRight + 20.0, grid);
+                double outAreaRight = SnapDown(plan.Right - 8.0, grid);
+                double outContactY = SnapDown(topRailY - 40.0, grid);
+                double stoIpY = SnapDown(outContactY - 48.0, grid);
+                string supplyNet = config.SupplyNet.Trim();
+
+                if (nOut > 0)
+                {
+                    if (outAreaRight - outAreaLeft < (nOut - 1) * 20.0 + 16.0)
+                        outAreaLeft = SnapUp(boxRight + 12.0, grid);
+                    double outMargin = (outAreaRight - outAreaLeft) >= (nOut - 1) * 20.0 + 16.0 ? 8.0 : 4.0;
+                    double[] outXs = AutoColumns(outAreaLeft, outAreaRight, nOut, grid, 16.0, 44.0, outMargin);
+
+                    int colIdx = 0;
+                    for (int zIdx = 0; zIdx < detail.OutputZones.Count; zIdx++)
+                    {
+                        var zone = detail.OutputZones[zIdx];
+                        string feed1 = String.IsNullOrWhiteSpace(zone.OutputFeed1Net) ? supplyNet : zone.OutputFeed1Net.Trim();
+                        string feed2 = String.IsNullOrWhiteSpace(zone.OutputFeed2Net) ? supplyNet : zone.OutputFeed2Net.Trim();
+                        string sto1 = zone.Sto1Net.Trim();
+                        string sto2 = zone.Sto2Net.Trim();
+                        bool isStar = zone.TargetCount >= 2;
+
+                        double x1 = outXs[colIdx++];
+                        double x2 = outXs[colIdx++];
+
+                        string zoneCap = zone.ZoneName.Trim();
+                        if (zone.TargetDescriptions != null && zone.TargetDescriptions.Length > 0)
+                        {
+                            var nonEmpty = zone.TargetDescriptions.Where(t => !String.IsNullOrWhiteSpace(t)).Select(t => t.Trim()).ToArray();
+                            if (nonEmpty.Length > 0)
+                                zoneCap = zoneCap + " (" + String.Join("/", nonEmpty) + ")";
+                        }
+                        var zLbl = AddZoneLabel(page, zoneCap, new PointD((x1 + x2) / 2.0, Math.Min(plan.Top - 2.0, topRailY + 8.0)), 1.5);
+                        zLbl.Justification = G.TextBase.JustificationType.TopCenter;
+
+                        DrawR05OutputContactLane(page, result, grid, ctrlTag, zone.Channel1OutputPins,
+                            feed1, supplyNet, sto1, isStar, zone.ZoneName.Trim() + " STO CH1",
+                            x1, topRailY, outContactY, stoIpY, sharedRailDrops);
+                        DrawR05OutputContactLane(page, result, grid, ctrlTag, zone.Channel2OutputPins,
+                            feed2, supplyNet, sto2, isStar, zone.ZoneName.Trim() + " STO CH2",
+                            x2, topRailY, outContactY, stoIpY, sharedRailDrops);
+                    }
+
+                    if (hasAux)
+                    {
+                        double auxX = outXs[colIdx++];
+                        string auxNet = config.AuxMonitorNet.Trim();
+                        DrawR05OutputContactLane(page, result, grid, ctrlTag, config.AuxMonitorPins,
+                            supplyNet, supplyNet, auxNet, false, "安全状态监控",
+                            auxX, topRailY, outContactY, stoIpY, sharedRailDrops);
+                        result.Ports["aux.monitor"] = new PointD(auxX, stoIpY);
+                    }
+                }
+
+                // Draw top horizontal +24V supply rail spanning from railFeedX to rightmost shared contact lane.
+                var orderedDrops = sharedRailDrops.Distinct().OrderBy(x => x).ToArray();
+                var ipSup = AddInterruptionLeft(page, supplyNet, new PointD(railFeedX, topRailY));
+                result.Interruptions.Add(ipSup);
+                result.Ports["controller.supply"] = ipSup.Location;
+                for (int i = 0; i < orderedDrops.Length; i++)
+                {
+                    var pt = new PointD(orderedDrops[i], topRailY);
+                    if (i == orderedDrops.Length - 1)
+                        AddCorner(page, pt, false, false);
+                    else
+                        AddTee(page, pt, TeeStem.Down);
+                }
+                AddWireNumber(page, supplyNet, new PointD(a1X, Snap((topRailY + relayTopY) / 2.0, grid)));
+
+                // Bottom-right bordered safety engineering note box matching R05 layout.
+                double noteLeft = SnapUp(Math.Max(boxRight + 16.0, outAreaLeft - 8.0), grid);
+                double noteRight = SnapDown(plan.Right - 4.0, grid);
+                double noteBottom = SnapUp(plan.Bottom + 8.0, grid);
+                double noteTop = SnapDown(Math.Min(stoIpY - 24.0, noteBottom + 56.0), grid);
+                PlaceR05SafetyNoteBox(page, config, plan, detail.OutputZones, noteLeft, noteBottom, noteRight, noteTop);
+
+                if (pageTerminals.Count > 0)
+                {
+                    var strip = FinalizeTerminalStrip(page, stripTag, pageTerminals,
+                        config.FeedTerminalPart, null, config.EarthTerminalPart, "安全回路端子排");
+                    strips.Add(strip);
+                    stripIndex++;
+                }
+
+                return result;
+            }
+
+            private static void DrawR05OutputContactLane(Page page, CircuitBlockResult result, double grid,
+                string ownerTag, string[] contactPins, string feedNet, string railSupplyNet,
+                string stoNet, bool isStar, string description,
+                double x, double topRailY, double contactY, double stoIpY, List<double> sharedRailDrops)
+            {
+                if (String.Equals(feedNet, railSupplyNet, StringComparison.OrdinalIgnoreCase))
+                {
+                    sharedRailDrops.Add(x);
+                }
+                else
+                {
+                    var ipFeed = AddInterruptionUp(page, feedNet, new PointD(x, SnapDown(topRailY - 12.0, grid)));
+                    result.Interruptions.Add(ipFeed);
+                }
+
+                var contact = AddContactNO(page, ownerTag, new PointD(x, contactY), description, contactPins);
+                PointD up, down;
+                AlignVerticalTwoPin(contact, x, contactY, contactPins[0].Trim(), contactPins[1].Trim(), out up, out down);
+                ArrangeLeftLabels(contact, -6.5, 6.0, 2.6, 1.4);
+                var ipSto = AddInterruptionDown(page, stoNet, new PointD(x, stoIpY), isStar);
+                AddWireNumber(page, feedNet, new PointD(x, Snap((topRailY + up.Y) / 2.0, grid)));
+                AddWireNumber(page, stoNet, new PointD(x, Snap((down.Y + stoIpY) / 2.0, grid)));
+
+                result.Functions.Add(contact);
+                result.Interruptions.Add(ipSto);
+                result.Ports["sto:" + stoNet] = ipSto.Location;
+            }
+
             private static CircuitBlockResult DrawCombinedPage(Page page, SafetySystemConfig config,
                 ResolvedPlan plan, PlannedPageDetail detail, HashSet<string> placedCableTags,
                 List<TerminalStrip> strips, ref int stripIndex)
             {
+                if (config.UseR05CompactLayout && config.ControllerKind == SafetyControllerKind.SafetyRelay)
+                    return DrawR05CompactCombinedPage(page, config, plan, detail, placedCableTags, strips, ref stripIndex);
+
                 var result = new CircuitBlockResult();
                 double grid = plan.Grid;
                 double boxBottom = Snap(plan.Bottom + 84.0, grid);
@@ -2337,7 +3484,7 @@ namespace EplanEngineering.Runtime
 
             private static void PlaceEdmOrResetContact(Page page, CircuitBlockResult result,
                 bool isReset, string tag, string description, string[] pins, string partNumber,
-                double x, double upperPinY)
+                double x, double upperPinY, bool labelsOnRight = false)
             {
                 Function f = isReset
                     ? AddPushButton(page, tag, new PointD(x, upperPinY), false, description, partNumber, pins)
@@ -2348,12 +3495,18 @@ namespace EplanEngineering.Runtime
                 {
                     if (String.IsNullOrWhiteSpace(partNumber))
                         MarkPending(f, description, new PointD(3, -5));
-                    ArrangeLeftLabels(f, -12.0, 4.5, 2.8, 1.4);
+                    if (labelsOnRight)
+                        ArrangeRightLabels(f, 4.5, 4.5, 2.8, 1.4, !String.IsNullOrWhiteSpace(partNumber));
+                    else
+                        ArrangeLeftLabels(f, -12.0, 4.5, 2.8, 1.4);
                 }
                 else
                 {
                     // Keep EDM contact tag & description well above EPLAN's automatic contact cross-reference (e.g. /50.6:B).
-                    ArrangeLeftLabels(f, -7.5, 5.6, 2.6, 1.4);
+                    if (labelsOnRight)
+                        ArrangeRightLabels(f, 4.5, 5.6, 2.6, 1.4, false);
+                    else
+                        ArrangeLeftLabels(f, -7.5, 5.6, 2.6, 1.4);
                 }
                 result.Functions.Add(f);
             }

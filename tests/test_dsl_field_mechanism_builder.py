@@ -49,9 +49,22 @@ namespace Eplan.EplApi.Base
 
 namespace Eplan.EplApi.DataModel.Graphics
 {
+    public struct Pen
+    {
+        public short ColorId;
+        public short StyleId;
+        public double PatternLength;
+        public double Width;
+        public int LineEndType;
+        public Pen(short color, short style, double pattern, double width, int endType)
+        {
+            ColorId = color; StyleId = style; PatternLength = pattern; Width = width; LineEndType = endType;
+        }
+    }
+
     public static class TextBase
     {
-        public enum JustificationType { TopLeft, TopCenter, TopRight, BottomLeft, BottomRight, BottomCenter, MiddleRight }
+        public enum JustificationType { TopLeft, TopCenter, TopRight, BottomLeft, BottomRight, BottomCenter, MiddleLeft, MiddleRight }
     }
 
     public class PropertyPlacement
@@ -64,7 +77,23 @@ namespace Eplan.EplApi.DataModel.Graphics
         public void Remove() { IsVisible = false; }
     }
 
-    public class Text { public string Content; public PointD Location; public double Rotation; }
+    public class Rectangle
+    {
+        public Pen Pen;
+        public PointD BottomLeft, TopRight;
+        public void Create(Page page) { page.NoteRects.Add(this); }
+        public void SetArea(PointD bl, PointD tr) { BottomLeft = bl; TopRight = tr; }
+    }
+
+    public class Text
+    {
+        public Pen Pen;
+        public string Content;
+        public PointD Location;
+        public double Height;
+        public double Rotation;
+        public TextBase.JustificationType Justification;
+    }
 }
 
 namespace Eplan.EplApi.DataModel.MasterData
@@ -161,6 +190,7 @@ namespace Eplan.EplApi.DataModel
         public string Plant, Location, Counter, Title, Frame;
         public readonly List<SymbolReference> AllPlacements = new List<SymbolReference>();
         public readonly List<G.Text> Labels = new List<G.Text>();
+        public readonly List<G.Rectangle> NoteRects = new List<G.Rectangle>();
         public readonly List<Tuple<PointD, PointD>> DashedLines = new List<Tuple<PointD, PointD>>();
         public readonly List<Tuple<PointD, PointD>> DashedRects = new List<Tuple<PointD, PointD>>();
     }
@@ -522,7 +552,7 @@ namespace EplanEngineering.Runtime
 
         public static G.Text AddZoneLabel(Page page, string text, PointD anchor, double height = 1.6)
         {
-            var lbl = new G.Text { Content = text, Location = anchor };
+            var lbl = new G.Text { Content = text, Location = anchor, Height = height };
             page.Labels.Add(lbl);
             return lbl;
         }
@@ -944,7 +974,139 @@ public static class Program
                 lowSideDoX = res.Blocks[1].Ports["valve.extend.do"].X,
                 lowSideCommonX = res.Blocks[1].Ports["valve.extend.common"].X,
                 highSideDoX = res.Blocks[0].Ports["valve.extend.do"].X,
-                highSideCommonX = res.Blocks[0].Ports["valve.extend.common"].X
+                highSideCommonX = res.Blocks[0].Ports["valve.extend.common"].X,
+                p0NoteRectCount = p0.NoteRects.Count,
+                p1NoteRectCount = p1.NoteRects.Count,
+                p1NoteRectColor = p1.NoteRects.Count > 0 ? p1.NoteRects[0].Pen.ColorId : -1,
+                p1NoteRectWidth = p1.NoteRects.Count > 0 ? p1.NoteRects[0].Pen.Width : 0.0,
+                p1NoteLeft = p1.NoteRects.Count > 0 ? p1.NoteRects[0].BottomLeft.X : 0.0,
+                p1BlueLabelCount = p1.Labels.Count(l => l.Pen.ColorId == 5)
+            }));
+            return 0;
+        }
+
+        if (mode == "sparse-notes")
+        {
+            // Custom NoteLines on a 1-column sparse page + opt-out with empty NoteLines array
+            var pCustom = new Project();
+            var customBatch = new D.FieldMechanismBatchConfig
+            {
+                Plant = "LINE01",
+                Location = "c01",
+                FieldLocation = "f01",
+                StartPageNumber = 200,
+                NoteLines = new[]
+                {
+                    "气动电磁阀配电说明",
+                    "支路 24V0203 / 0V0203 经 200XT1 出柜",
+                    "预留扩展通道按需增配中继与电磁阀"
+                },
+                Entries = new[]
+                {
+                    new D.FieldMechanismEntry
+                    {
+                        Kind = D.FieldMechanismKind.SingleCoilValve,
+                        Label = "定位气缸阀",
+                        SingleCoilValve = MakeSingleValve("V1", "=LINE01+f01-200YV1", "=LINE01+c01-200W1", "1", false, 0)
+                    }
+                }
+            };
+            var resCustom = D.BuildFieldMechanismPages(pCustom, customBatch);
+            var pgCustom = resCustom.Pages[0];
+            var pgFieldBox = pCustom.FieldBoxes[0];
+
+            var pDisabled = new Project();
+            var disabledBatch = new D.FieldMechanismBatchConfig
+            {
+                Plant = "LINE01",
+                Location = "c01",
+                FieldLocation = "f01",
+                StartPageNumber = 200,
+                NoteLines = new string[0],
+                Entries = new[]
+                {
+                    new D.FieldMechanismEntry
+                    {
+                        Kind = D.FieldMechanismKind.SingleCoilValve,
+                        Label = "定位气缸阀",
+                        SingleCoilValve = MakeSingleValve("V1", "=LINE01+f01-200YV1", "=LINE01+c01-200W1", "1", false, 0)
+                    }
+                }
+            };
+            var resDisabled = D.BuildFieldMechanismPages(pDisabled, disabledBatch);
+
+            // Explicit NoteLines on a 4-column dense page must render a compact horizontal note band below cyan field boxes!
+            var pDense = new Project();
+            var denseBatch = new D.FieldMechanismBatchConfig
+            {
+                Plant = "LINE01",
+                Location = "c01",
+                FieldLocation = "f01",
+                StartPageNumber = 200,
+                NoteLines = new[]
+                {
+                    "四路电磁阀组配电说明",
+                    "支路 24V0203 经 200XT1 分路出柜",
+                    "现场阀组共地回线 0V0203"
+                },
+                Entries = new[]
+                {
+                    new D.FieldMechanismEntry { Kind = D.FieldMechanismKind.SingleCoilValve, Label = "阀1", SingleCoilValve = MakeSingleValve("D1", "=LINE01+f01-200YV1", "=LINE01+c01-200W1", "1", false, 0) },
+                    new D.FieldMechanismEntry { Kind = D.FieldMechanismKind.SingleCoilValve, Label = "阀2", SingleCoilValve = MakeSingleValve("D2", "=LINE01+f01-200YV2", "=LINE01+c01-200W2", "2", false, 0) },
+                    new D.FieldMechanismEntry { Kind = D.FieldMechanismKind.SingleCoilValve, Label = "阀3", SingleCoilValve = MakeSingleValve("D3", "=LINE01+f01-200YV3", "=LINE01+c01-200W3", "3", false, 0) },
+                    new D.FieldMechanismEntry { Kind = D.FieldMechanismKind.SingleCoilValve, Label = "阀4", SingleCoilValve = MakeSingleValve("D4", "=LINE01+f01-200YV4", "=LINE01+c01-200W4", "4", false, 0) }
+                }
+            };
+            var resDense = D.BuildFieldMechanismPages(pDense, denseBatch);
+            var pgDense = resDense.Pages[0];
+            var denseValves = pgDense.AllPlacements.OfType<Function>().Where(f => f.Symbol == "Y1").OrderBy(f => f.Location.X).ToArray();
+            var firstDenseBox = pDense.FieldBoxes.OrderBy(b => b.Item3.X).First();
+            double fieldBoxLeftClearance = denseValves[0].Location.X - firstDenseBox.Item3.X;
+            var denseCaptionLbl = pgDense.Labels.FirstOrDefault(l => l.Content == "D1");
+            bool denseCaptionClearOfWire = denseCaptionLbl != null && Math.Abs(denseCaptionLbl.Location.X - (firstDenseBox.Item3.X + 4.0)) < 0.01;
+            var denseBand = pgDense.NoteRects.SingleOrDefault();
+
+            // Also test 2-line NoteLines on a 4-column dense page (matching live /200): both lines MUST get uniform "· " bullets!
+            var pDense2 = new Project();
+            var dense2Batch = new D.FieldMechanismBatchConfig
+            {
+                Plant = "LINE01",
+                Location = "c01",
+                FieldLocation = "f01",
+                StartPageNumber = 200,
+                NoteLines = new[]
+                {
+                    "电磁阀与磁开关均经 200XT1 出柜",
+                    "阀体电缆与传感器电缆分开敷设"
+                },
+                Entries = new[]
+                {
+                    new D.FieldMechanismEntry { Kind = D.FieldMechanismKind.SingleCoilValve, Label = "阀1", SingleCoilValve = MakeSingleValve("E1", "=LINE01+f01-200YV1", "=LINE01+c01-200W1", "1", false, 0) },
+                    new D.FieldMechanismEntry { Kind = D.FieldMechanismKind.SingleCoilValve, Label = "阀2", SingleCoilValve = MakeSingleValve("E2", "=LINE01+f01-200YV2", "=LINE01+c01-200W2", "2", false, 0) },
+                    new D.FieldMechanismEntry { Kind = D.FieldMechanismKind.SingleCoilValve, Label = "阀3", SingleCoilValve = MakeSingleValve("E3", "=LINE01+f01-200YV3", "=LINE01+c01-200W3", "3", false, 0) },
+                    new D.FieldMechanismEntry { Kind = D.FieldMechanismKind.SingleCoilValve, Label = "阀4", SingleCoilValve = MakeSingleValve("E4", "=LINE01+f01-200YV4", "=LINE01+c01-200W4", "4", false, 0) }
+                }
+            };
+            var resDense2 = D.BuildFieldMechanismPages(pDense2, dense2Batch);
+            var pgDense2 = resDense2.Pages[0];
+
+            Console.WriteLine(json.Serialize(new
+            {
+                customRectCount = pgCustom.NoteRects.Count,
+                customRectColor = pgCustom.NoteRects.Count > 0 ? pgCustom.NoteRects[0].Pen.ColorId : -1,
+                customRectWidth = pgCustom.NoteRects.Count > 0 ? pgCustom.NoteRects[0].Pen.Width : 0.0,
+                customNoteLeft = pgCustom.NoteRects.Count > 0 ? pgCustom.NoteRects[0].BottomLeft.X : 0.0,
+                customFieldBoxRight = pgFieldBox.Item4.X,
+                customBlueLabels = pgCustom.Labels.Where(l => l.Pen.ColorId == 5).Select(l => l.Content).ToArray(),
+                disabledRectCount = resDisabled.Pages[0].NoteRects.Count,
+                fieldBoxLeftClearance = fieldBoxLeftClearance,
+                denseCaptionClearOfWire = denseCaptionClearOfWire,
+                densePageCols = resDense.PagePlans[0].TotalColumns,
+                denseBandCount = pgDense.NoteRects.Count,
+                denseBandWidth = denseBand != null ? denseBand.Pen.Width : 0.0,
+                denseBandBelowFieldBox = denseBand != null && denseBand.TopRight.Y < firstDenseBox.Item3.Y,
+                denseBandBlueLabels = pgDense.Labels.Where(l => l.Pen.ColorId == 5).Select(l => l.Content).ToArray(),
+                dense2BandBlueLabels = pgDense2.Labels.Where(l => l.Pen.ColorId == 5).Select(l => l.Content).ToArray()
             }));
             return 0;
         }
@@ -1323,6 +1485,35 @@ class FieldMechanismBuilderOfflineTests(unittest.TestCase):
         self.assertGreater(data["lowSideDoX"], data["lowSideCommonX"])
         for net in ("ST01_EXT_DO", "ST01_RET_DO", "0V0101", "24V0102", "0V0102", "ST01_EXT_DI", "ST01_RET_DI"):
             self.assertIn(net, data["crossPageNets"])
+        # Dense 4-col page 200 has no right note box; sparse 2-col page 205 auto-generates R05 0.25 mm bordered note box
+        self.assertEqual(data["p0NoteRectCount"], 0)
+        self.assertEqual(data["p1NoteRectCount"], 1)
+        self.assertEqual(data["p1NoteRectColor"], 0)
+        self.assertAlmostEqual(data["p1NoteRectWidth"], 0.25, places=3)
+        self.assertGreaterEqual(data["p1BlueLabelCount"], 3)
+
+    def test_sparse_page_r05_custom_and_disabled_note_box(self):
+        data = self.run_driver("sparse-notes")
+        self.assertEqual(data["customRectCount"], 1)
+        self.assertEqual(data["customRectColor"], 0)
+        self.assertAlmostEqual(data["customRectWidth"], 0.25, places=3)
+        self.assertGreater(data["customNoteLeft"], data["customFieldBoxRight"])
+        self.assertIn("气动电磁阀配电说明", data["customBlueLabels"])
+        self.assertTrue(any("24V0203" in s for s in data["customBlueLabels"]))
+        self.assertEqual(data["disabledRectCount"], 0)
+        # Cyan field box left margin >= 43 mm left of leftmost device (clamped to areaLeft + 2) + caption clear of vertical wires
+        self.assertGreaterEqual(data["fieldBoxLeftClearance"], 42.99)
+        self.assertTrue(data["denseCaptionClearOfWire"])
+        # Explicit NoteLines on a 4-column dense page renders compact horizontal 0.25 mm note band below cyan boxes with uniform "· " bullets
+        self.assertEqual(data["densePageCols"], 4)
+        self.assertEqual(data["denseBandCount"], 1)
+        self.assertAlmostEqual(data["denseBandWidth"], 0.25, places=3)
+        self.assertTrue(data["denseBandBelowFieldBox"])
+        self.assertTrue(any("四路电磁阀组配电说明" in s for s in data["denseBandBlueLabels"]))
+        self.assertTrue(any("24V0203" in s for s in data["denseBandBlueLabels"]))
+        self.assertTrue(all(s.startswith("· ") for s in data["denseBandBlueLabels"]))
+        self.assertEqual(len(data["dense2BandBlueLabels"]), 2)
+        self.assertTrue(all(s.startswith("· ") for s in data["dense2BandBlueLabels"]))
 
     def test_single_coil_valve_relay_feedback_and_sensor_cluster_continuation(self):
         data = self.run_driver("single-and-cluster")
@@ -1451,6 +1642,7 @@ class ApiKitFieldMechanismBuildTests(unittest.TestCase):
                         "        return D.PlanFieldMechanismPagination(c);\n"
                         "    }\n"
                         "    public static D.FieldMechanismBatchResult Build(Project p, D.FieldMechanismBatchConfig c) {\n"
+                        "        c.NoteLines = new[] { \"Distribution Notes\", \"Line 1\" };\n"
                         "        return D.BuildFieldMechanismPages(p, c);\n"
                         "    }\n"
                         "    public static D.FieldMechanismEntry SampleEntries() {\n"

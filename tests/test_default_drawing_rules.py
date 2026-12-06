@@ -88,6 +88,33 @@ class DefaultDrawingRulesTests(unittest.TestCase):
         for name in ("zeroConn", "dupMainCables", "openBrkPins", "singleSideTerms", "unpairedIP"):
             self.assertEqual(native[name], 0)
 
+    def test_missing_part_policy_and_r05_visual_defaults(self):
+        graphics = self.rules["partGraphics"]
+        self.assertEqual(graphics["missingPartPolicy"], "ask_user_before_procedural")
+        self.assertIs(graphics["allowSilentProceduralFallback"], False)
+        self.assertEqual(graphics["missingPartExitCode"], 3)
+        self.assertEqual(graphics["missingPartStatus"], "needs_user_decision")
+        self.assertEqual(graphics["missingPartConstructorError"], "MISSING_VENDOR_MACRO_USER_DECISION_REQUIRED")
+        self.assertEqual(
+            graphics["userApprovedProceduralFlags"],
+            ["--user-approved-procedural", "--allow-procedural-fallback"],
+        )
+        self.assertEqual(len(graphics["missingPartUserOptions"]), 3)
+        gates = self.rules["antiDegradationGates"]
+        self.assertEqual(gates["missingPartPolicy"], "ask_user_before_procedural")
+        self.assertIs(gates["allowSilentProceduralFallback"], False)
+
+        self.assertEqual(self.rules["acNumbering"]["inletDirection"], "bottom_up")
+        self.assertIs(self.rules["acNumbering"]["lightningWarningBox"], True)
+        self.assertIs(self.rules["drawing"]["dcPowerPageLayout"]["slashWireGaugeMarkers"], True)
+        self.assertIs(self.rules["panelLayout"]["ductCrossLine"], True)
+        self.assertEqual(self.rules["panelLayout"]["defaultWireDuctSizeMm"], {"width": 40, "height": 60})
+        self.assertIs(self.rules["panelLayout"]["alternatingDenseItemNumbers"], True)
+        defaults = self.rules["drawing"]["r05VisualDefaults"]
+        self.assertEqual(defaults["inletDirection"], "bottom_up")
+        self.assertIs(defaults["ductCrossLine"], True)
+        self.assertIs(defaults["safetyCompactLeftMiddleTop24VRail"], True)
+
 
 if __name__ == "__main__":
     unittest.main()

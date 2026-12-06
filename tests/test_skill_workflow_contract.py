@@ -35,7 +35,13 @@ class SkillWorkflowContractTests(unittest.TestCase):
                             for section in sections(document)),
                         f"{document} must explain these together: {patterns}")
 
-    def test_parts_resolution_order_and_closed_result(self):
+    def test_skill_md_stays_concise_and_memorable(self):
+        raw = (ROOT / SKILL).read_bytes()
+        lines = raw.decode("utf-8").splitlines()
+        self.assertLessEqual(len(lines), 95, f"SKILL.md has {len(lines)} lines (limit: 95)")
+        self.assertLessEqual(len(raw), 9500, f"SKILL.md has {len(raw)} UTF-8 bytes (limit: 9500)")
+
+    def test_parts_resolution_order_and_strict_missing_part_policy(self):
         for document in (SKILL, PARTS):
             with self.subTest(document=document):
                 self.assertIn(ROOT / RESOLVER, linked_paths(document))
@@ -47,6 +53,18 @@ class SkillWorkflowContractTests(unittest.TestCase):
                                            "只读.*?官方.*?--check-2d.*?纯(?:净)?矢量", r"RT=6", r"\.ema")
                 self.assert_in_one_section(document, "禁|不得|不能|不可|切勿", r"PartNr", r"LoadFromMasterdata",
                                            r"断链|失效|丢失", r"JPG|JPEG")
+                self.assert_in_one_section(
+                    document,
+                    r"needs_user_decision",
+                    r"MISSING_VENDOR_MACRO_USER_DECISION_REQUIRED",
+                    r"--user-approved-procedural",
+                    r"--allow-procedural-fallback",
+                    r"(?:退出码|返回).*?3",
+                    r"停下|停止|暂停",
+                    r"询问用户|问用户",
+                    r"(?:严禁|禁止).*?静默降级",
+                    r"(?:授权|同意).*?procedural_2d",
+                )
 
     def test_resolver_invocations_match_cli_arguments(self):
         commands = [shlex.split(line.strip().strip("`"))
@@ -55,7 +73,9 @@ class SkillWorkflowContractTests(unittest.TestCase):
         for args in (
             ["--query", "NXM-125S/3300", "NXC-50", "--output", "resolved-parts.json"],
             ["--workbook", "intake.xlsx", "--output", "resolved-parts.json", "--region", "cn",
-             "--macro-out-dir", "macros_2d", "--fallback-procedural"],
+             "--macro-out-dir", "macros_2d"],
+            ["--workbook", "intake.xlsx", "--output", "resolved-parts.json", "--region", "cn",
+             "--macro-out-dir", "macros_2d", "--user-approved-procedural"],
         ):
             with self.subTest(arguments=args):
                 self.assertIn(["python", RESOLVER, *args], commands)

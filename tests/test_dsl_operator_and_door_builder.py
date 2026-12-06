@@ -174,13 +174,25 @@ namespace Eplan.EplApi.DataModel
             return new[] { new PointD(Location.X - 5.0, Location.Y - 5.0), new PointD(Location.X + 5.0, Location.Y + 5.0) };
         }
         public void LockObject() { }
+        public void Move(PointD delta)
+        {
+            Location = new PointD(Location.X + delta.X, Location.Y + delta.Y);
+            if (Bounds != null)
+            {
+                for (int i = 0; i < Bounds.Length; i++)
+                    Bounds[i] = new PointD(Bounds[i].X + delta.X, Bounds[i].Y + delta.Y);
+            }
+        }
         public void Remove() { IsValid = false; IsPlaced = false; }
     }
 
     public class Group : Placement
     {
         public Placement[] SubPlacements = new Placement[0];
+        public void DeepUnGroup() { }
     }
+
+    public class ReportBlockReference : Group { }
 
     public sealed class SymbolVariant
     {
@@ -288,6 +300,7 @@ namespace Eplan.EplApi.DataModel
         public readonly List<G.Text> ZoneLabels = new List<G.Text>();
         public readonly List<G.Arc> Arcs = new List<G.Arc>();
         public readonly List<G.Line> Lines = new List<G.Line>();
+        public readonly List<G.Rectangle> Rectangles = new List<G.Rectangle>();
         public readonly List<LocationBox> LocationBoxes = new List<LocationBox>();
         public readonly List<InterruptionPoint> Interruptions = new List<InterruptionPoint>();
         public readonly List<string> WireNumbers = new List<string>();
@@ -393,6 +406,7 @@ namespace Eplan.EplApi.DataModel
             public static class Enums
             {
                 public enum RepresentationType { MultiLine = 1, ArticlePlacement = 6 }
+                public enum NumerationMode { None = 0 }
             }
             public Enums.RepresentationType RepresentationType = Enums.RepresentationType.ArticlePlacement;
             public Placement[] Objects = new Placement[0];
@@ -484,7 +498,7 @@ namespace Eplan.EplApi.DataModel
         {
             public PointD BottomLeft;
             public PointD TopRight;
-            public void Create(Page page) { Page = page; page.PlacementsList.Add(this); }
+            public void Create(Page page) { Page = page; page.Rectangles.Add(this); page.PlacementsList.Add(this); }
             public void SetArea(PointD a, PointD b)
             {
                 BottomLeft = a;
@@ -534,6 +548,41 @@ namespace Eplan.EplApi.DataModel
             public string FileName = "";
             public PointD PhysicalDimension = new PointD(0, 0);
             public PointD GetPhysicalDimensionOfImage(string path) { return new PointD(0, 0); }
+        }
+    }
+}
+
+namespace Eplan.EplApi.HEServices
+{
+    using Eplan.EplApi.Base;
+    using Eplan.EplApi.DataModel;
+    using Eplan.EplApi.DataModel.MasterData;
+
+    public sealed class Insert
+    {
+        public enum MoveKind { Absolute, Relative }
+
+        public void WindowMacro(
+            string path,
+            WindowMacro.Enums.RepresentationType repType,
+            int variant,
+            Page page,
+            PointD origin,
+            MoveKind moveKind,
+            WindowMacro.Enums.NumerationMode numMode)
+        {
+            var fn = new Function
+            {
+                Page = page,
+                Name = "MACRO_HMI",
+                IsMainFunction = true,
+                Library = "MACRO",
+                Symbol = "HMI_RT1",
+                SymbolVariant = new SymbolVariant { SymbolName = "HMI_RT1" },
+                Location = origin
+            };
+            page.FunctionsList.Add(fn);
+            page.PlacementsList.Add(fn);
         }
     }
 }
@@ -630,6 +679,17 @@ namespace EplanEngineering.Runtime
             };
             if (description != null) box.Properties.FUNC_TEXT = Localized(description);
             if (!String.IsNullOrWhiteSpace(partNumber)) box.AddArticleReference(partNumber, articleVariant, 1);
+            // Seed default symbol 20301 cross-reference right on box left edge to test repositioning.
+            var defaultXref = new G.PropertyPlacement
+            {
+                DisplayedProperty = new AnyPropertyId { AsInt = 20301 },
+                Location = new PointD(0.0, 0.0),
+                IsDocked = true,
+                IsVisible = true,
+                Height = 1.45,
+                Justification = G.TextBase.JustificationType.TopLeft
+            };
+            box.PropertyPlacementsList.Add(defaultXref);
             page.FunctionsList.Add(box);
             page.PlacementsList.Add(box);
             return box;
@@ -827,6 +887,16 @@ namespace EplanEngineering.Runtime
                 Bounds = new[] { bottomLeft, topRight }
             };
             if (!String.IsNullOrWhiteSpace(text)) pan.Properties.FUNC_TEXT = Localized(text);
+            // Seed default tiny unscaled 20010 placement on PAN to verify cleanup removes corner speck.
+            var defaultPanTag = new G.PropertyPlacement
+            {
+                DisplayedProperty = new AnyPropertyId { AsInt = 20010 },
+                Location = new PointD(0.0, 0.0),
+                IsDocked = true,
+                IsVisible = true,
+                Height = 2.0
+            };
+            pan.PropertyPlacementsList.Add(defaultPanTag);
             page.FunctionsList.Add(pan);
             page.PlacementsList.Add(pan);
             return pan;
@@ -894,6 +964,13 @@ namespace EplanEngineering.Runtime
         internal static bool HealthyPanelMacro(string path, IEnumerable<int> variants, Func<string, string> expand, string imgRoot)
         {
             return !String.IsNullOrWhiteSpace(path) && File.Exists(path);
+        }
+
+        internal static bool HasMacroVariant(string path, string repType, int variant)
+        {
+            if (String.IsNullOrWhiteSpace(path) || !File.Exists(path)) return false;
+            string text = File.ReadAllText(path);
+            return text.Contains("RepresentationType=\"" + repType + "\"");
         }
 
         internal static double[] VerifiedDrawingBounds(Page page)
@@ -1041,6 +1118,20 @@ namespace EplanEngineering.Runtime
         public static void EmbedPanelLegend(Project project, Page page, Function panel, string formName, PointD position)
         {
             project.EmbeddedLegends.Add(Tuple.Create(page, panel, formName, position));
+            double s = page.Properties.PAGE_SCALE;
+            if (s <= 0.0) s = 1.0;
+            // Simulate STANDARD_PANEL_4COL geometry (x = +12..+166 mm, y = -46..+10 mm paper).
+            var legendStub = new ReportBlockReference
+            {
+                Page = page,
+                Location = position,
+                Bounds = new[]
+                {
+                    new PointD(position.X + 12.0 * s, position.Y - 46.0 * s),
+                    new PointD(position.X + 166.0 * s, position.Y + 10.0 * s)
+                }
+            };
+            page.PlacementsList.Add(legendStub);
         }
     }
 }
@@ -1219,12 +1310,37 @@ public static class Program
 
     private static void Case01_FullDualOutput(string tempRoot)
     {
+        // Verify default AllowProceduralFallback is false and refuses missing RT=6 door macros.
+        var gateProject = new Project
+        {
+            ProjectDirectoryPath = tempRoot,
+            VerifiedBoundsOverride = new[] { 16.0, 36.0, 404.0, 283.0 }
+        };
+        var gateCfg = CreateFullConfig(tempRoot);
+        Assert(!gateCfg.AllowProceduralFallback, "OperatorDoorConfig.AllowProceduralFallback must default to false");
+        gateCfg.GenerateSchematic = false;
+        string refusalMsg = null;
+        try
+        {
+            D.BuildOperatorAndDoorPages(gateProject, gateCfg);
+        }
+        catch (InvalidOperationException ex)
+        {
+            refusalMsg = ex.Message;
+        }
+        Assert(refusalMsg != null, "Default BuildOperatorAndDoorPages must refuse missing RT=6 door macros");
+        Assert(refusalMsg.Contains("MISSING_VENDOR_MACRO_USER_DECISION_REQUIRED"), "Refusal message must contain standard code");
+        Assert(refusalMsg.Contains("=LINE01+d01-700HMI1 (HMI-7IN-24V)"), "Refusal message must list missing HMI part");
+        Assert(refusalMsg.Contains("=LINE01+d01-700SB3 (PB-NO-BL-22)"), "Refusal message must list all missing door parts");
+        Assert(gateProject.Pages.Length == 0, "Refused door build must not create orphan /805 pages");
+
         var project = new Project
         {
             ProjectDirectoryPath = tempRoot,
             VerifiedBoundsOverride = new[] { 16.0, 36.0, 404.0, 283.0 }
         };
         var cfg = CreateFullConfig(tempRoot);
+        cfg.AllowProceduralFallback = true;
         var res = D.BuildOperatorAndDoorPages(project, cfg);
 
         // Columns: HMI(3) + StackLight(5) -> page 700 has HMI(3), page 701 has StackLight(5),
@@ -1243,10 +1359,29 @@ public static class Program
             Assert(mains.Length == 1, "Expected exactly 1 main schematic function for " + spec.DeviceTag + ", found " + mains.Length);
         }
 
-        // Verify HMI breaker + IP note.
+        // Verify HMI breaker + IP note + R05 right-side bordered HMI configuration note box.
         var hmiBreaker = allSchematicFns.SingleOrDefault(f => f.Name == "=LINE01+c01-700QF1" && f.Symbol == "FA1");
         Assert(hmiBreaker != null && hmiBreaker.IsMainFunction, "HMI supply breaker FA1 must be placed as main function");
         Assert(res.SchematicPages[0].ZoneLabels.Any(z => z.Contents.ToString().Contains("192.168.10.20")), "HMI IP address note missing");
+        Assert(res.SchematicPages[0].Rectangles.Count >= 1, "R05 bordered HMI note box rectangle missing on /700");
+        Assert(res.SchematicPages[0].ZoneLabels.Any(z => z.Contents.ToString() == "触摸屏组态与安装说明"), "R05 HMI note box title missing");
+        Assert(res.SchematicPages[0].ZoneLabels.Any(z => z.Contents.ToString().Contains("HMI-7IN-24V")), "Auto-populated HMI model note missing");
+        Assert(res.SchematicPages[0].ZoneLabels.Any(z => z.Contents.ToString().Contains("205×148 mm")), "Auto-populated HMI cutout note missing");
+
+        // QA REGRESSION CHECKS on /700:
+        // (a) Combined HMI LocationBox + right-side note box horizontally centered around (BottomLeft.X + TopRight.X) / 2.
+        var p700Lb = res.SchematicPages[0].LocationBoxes[0];
+        var p700NoteRect = res.SchematicPages[0].Rectangles[0];
+        double p700CombinedCenterX = (p700Lb.BottomLeft.X + p700NoteRect.TopRight.X) / 2.0;
+        double p700TargetCenterX = (cfg.SchematicBottomLeft.X + cfg.SchematicTopRight.X) / 2.0;
+        Assert(Math.Abs(p700CombinedCenterX - p700TargetCenterX) <= 6.0,
+            "HMI /700 combined layout centerX (" + p700CombinedCenterX + ") must stay within 6 mm of " + p700TargetCenterX);
+        // (b) HMI 20301 cross-reference shifted >= 5.5 mm left of HMI box left blue border with TopRight justification.
+        var hmiMainBox = res.SchematicPages[0].Functions.OfType<BoxedDevice>().Single(f => f.Name == "=LINE01+d01-700HMI1");
+        var hmiXref = hmiMainBox.PropertyPlacements.Single(pp => pp.DisplayedProperty.AsInt == 20301);
+        Assert(!hmiXref.IsDocked && hmiXref.Justification == Eplan.EplApi.DataModel.Graphics.TextBase.JustificationType.TopRight &&
+            hmiMainBox.Location.X + hmiXref.Location.X <= hmiMainBox.BottomLeft.X - 5.5 + 1e-4,
+            "HMI 20301 cross-reference must sit >= 5.5 mm left of HMI blue border (TopRight)");
 
         // Verify PE terminal and earth part assignment.
         var peTerms = res.Blocks.SelectMany(b => b.Terminals).Where(t => t.KindName == "ProtectiveEarth").ToArray();
@@ -1328,7 +1463,26 @@ public static class Program
                 "FUNC_TEXT (20011) must sync between /805 PANP and schematic main function for " + ap.Name);
         }
 
-        // Verify cutout callouts, circular arcs, procedural RT=6 macros created on disk, NumberPanelRows, and STANDARD_PANEL_4COL legend.
+        // Verify cutout callouts, R05 top header + machining note box, circular arcs, procedural RT=6 macros created on disk, NumberPanelRows, and STANDARD_PANEL_4COL legend.
+        var doorHeaderLbl = res.DoorPage.ZoneLabels.Single(z => z.Contents.ToString().Contains("+d01 柜门正面布置与开孔加工图（1:"));
+        int doorScale = res.DoorPlan.Scale;
+        AssertNear(doorHeaderLbl.Location.X / doorScale, 16.0 + 13.0, 1e-4, "/805 header left margin must be OriginXPaper + 13.0 mm (>= 8.0 mm PDF)");
+        AssertNear(doorHeaderLbl.Location.Y / doorScale, 283.0 - 12.5, 1e-4, "/805 header top margin must be frameTop - 12.5 mm (>= 8.0 mm PDF)");
+        var doorPanFn = res.DoorPage.Functions.Single(f => f.Symbol == "PAN" && f.Name == "=LINE01+d01-805DR1");
+        Assert(doorPanFn.PropertyPlacements.All(pp => !pp.IsVisible),
+            "/805 PAN door plate must hide default tiny unscaled 20010 tag speck");
+        Assert(res.DoorPage.Rectangles.Count >= 1, "R05 bottom-right machining note box rectangle missing on /805");
+        var doorNoteRect = res.DoorPage.Rectangles[res.DoorPage.Rectangles.Count - 1];
+        Assert(doorNoteRect.BottomLeft.Y / doorScale >= 54.0 - 1e-4,
+            "/805 machining note box bottom must sit >= 54 mm paper (>= 8.0 mm PDF above title block), got " + (doorNoteRect.BottomLeft.Y / doorScale));
+        Assert(doorNoteRect.TopRight.X / doorScale <= 404.0 - 13.0 + 1e-4,
+            "/805 machining note box right edge must inset >= 13 mm paper from right frame (>= 8.0 mm PDF), got " + (doorNoteRect.TopRight.X / doorScale));
+        var doorLegendPlacement = res.DoorPage.AllFirstLevelPlacements.OfType<ReportBlockReference>().Last();
+        double doorLegendRightPaper = doorLegendPlacement.GetBoundingBox().Max(pt => pt.X) / doorScale;
+        Assert(doorLegendRightPaper <= 404.0 - 13.0 + 1e-4,
+            "/805 embedded legend right edge must stay >= 13 mm inside right frame, got " + doorLegendRightPaper);
+        Assert(res.DoorPage.ZoneLabels.Any(z => z.Contents.ToString() == "加工与装配核对要点"),
+            "R05 machining note box title missing on /805");
         Assert(res.DoorPage.ZoneLabels.Any(z => z.Contents.ToString() == "开孔 205×148 mm"), "HMI rectangular cutout callout missing");
         Assert(res.DoorPage.ZoneLabels.Any(z => z.Contents.ToString() == "开孔 Ø22.5 mm"), "Circular Ø22.5 cutout callout missing");
         Assert(res.DoorPage.Arcs.Count == 7, "Expected 7 circular cutout arcs (all except rectangular HMI), got " + res.DoorPage.Arcs.Count);
@@ -1544,8 +1698,10 @@ public static class Program
         Assert(String.Equals(art.Properties.ARTICLE_MACRO.ToString(), Path.GetFullPath(vendorEma), StringComparison.OrdinalIgnoreCase),
             "Article should bind Tier-2 MacroDirectory .ema path");
 
-        // Also test schematic-only mode.
-        var schOnlyCfg = new D.OperatorDoorConfig
+        // Also test schematic-only mode with vendor RT=1 HMI macro + custom HmiNoteLines and custom DoorNoteLines.
+        string hmiVendorEma = Path.Combine(customMacroDir, "HMI-VENDOR-RT1.ema");
+        File.WriteAllText(hmiVendorEma, "<EplanPxfRoot><MacroVariant RepresentationType=\"1\" Variant=\"0\" /></EplanPxfRoot>");
+        var hmiCustomCfg = new D.OperatorDoorConfig
         {
             Plant = "LINE01",
             CabinetLocation = "c01",
@@ -1554,22 +1710,31 @@ public static class Program
             GenerateDoorLayout = false,
             StripTag = "=LINE01+c01-720XT1",
             SchematicStartPage = 720,
+            HmiMacroPath = hmiVendorEma,
+            HmiMacroVariant = 0,
+            HmiNoteLines = new[] { "· 自定义组态说明 A", "· 自定义安装说明 B" },
+            DoorNoteLines = new[] { "· 自定义门板加工说明" },
             Devices = new[]
             {
                 new D.OperatorDoorDeviceSpec
                 {
-                    DeviceTag = "=LINE01+d01-720SB1",
-                    Kind = D.OperatorDeviceKind.PushButtonNO,
-                    Description = "测试按钮",
+                    DeviceTag = "=LINE01+d01-720HMI1",
+                    Kind = D.OperatorDeviceKind.HmiPanel,
+                    Description = "操作屏",
+                    PartNumber = "HMI-VENDOR",
                     PositiveNet = "24V",
-                    DiNet = "DI_TEST",
+                    ZeroNet = "0V",
                     Terminals = new[] { "1", "2" }
                 }
             }
         };
-        var schOnlyRes = D.BuildOperatorAndDoorPages(project, schOnlyCfg);
+        var schOnlyRes = D.BuildOperatorAndDoorPages(project, hmiCustomCfg);
         Assert(schOnlyRes.SchematicPages.Length == 1 && schOnlyRes.DoorPage == null && schOnlyRes.DoorPlan == null,
             "Schematic-only mode must generate schematic without door page");
+        Assert(schOnlyRes.SchematicPages[0].Functions.Any(f => f.Name == "=LINE01+d01-720HMI1" && f.Symbol == "HMI_RT1"),
+            "Vendor RT=1 HmiMacroPath must be placed instead of fallback device box");
+        Assert(schOnlyRes.SchematicPages[0].ZoneLabels.Any(z => z.Contents.ToString() == "· 自定义组态说明 A"),
+            "Custom HmiNoteLines must be rendered inside HMI note box");
     }
 
     private static void Case04_NegativeOverflowCollisionsAndDuplicates(string tempRoot)
@@ -1790,6 +1955,8 @@ public static class Program
             SchematicTopRight = new PointD(268.0, 188.0), // compact 144 mm height (36 grid units)
             StripTag = "=CELL02+c02-700XT1",
             DoorCableTag = "=CELL02+c02-700W1",
+            AllowProceduralFallback = true,
+            DoorNoteLines = new[] { "· 紧凑柜门加工核对 1", "· 紧凑柜门加工核对 2" },
             Devices = new[]
             {
                 new D.OperatorDoorDeviceSpec
@@ -1847,6 +2014,8 @@ public static class Program
         Assert(res.DoorPlan.Cutouts[0].CenterYMm > res.DoorPlan.Cutouts[1].CenterYMm &&
                res.DoorPlan.Cutouts[1].CenterYMm > res.DoorPlan.Cutouts[2].CenterYMm,
                "Custom RowGroups must stack strictly top-to-bottom");
+        Assert(res.DoorPage.ZoneLabels.Any(z => z.Contents.ToString() == "· 紧凑柜门加工核对 1"),
+               "Custom DoorNoteLines must be rendered on /805");
     }
 
     public static int Main(string[] args)

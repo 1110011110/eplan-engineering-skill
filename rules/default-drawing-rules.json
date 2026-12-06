@@ -4,7 +4,7 @@
   "sourceRevision": {
     "drawing": "R08",
     "modulePinConsolidation": "R07",
-    "drawingRulesUpdated": "2026-11-27"
+    "drawingRulesUpdated": "2026-12-04"
   },
   "title": "工业自动化 EPLAN A4 默认制图与配线标准",
   "deliveryModes": {
@@ -255,7 +255,29 @@
       "one_psu_per_page": true,
       "flow_direction": "自上而下（电源在上→保护/短接排→分配端子排→向下梳状出线与竖排去向标签）",
       "polarity_separation": "左0V（-V直落）、右24V（+V经保护直落），正负极零交叉",
-      "expandability": "新增或删减开关电源时独立增删整页，不影响既有电源页排版"
+      "expandability": "新增或删减开关电源时独立增删整页，不影响既有电源页排版",
+      "slashWireGaugeMarkers": true,
+      "rightEngineeringSpecNotes": true
+    },
+    "r05VisualDefaults": {
+      "benchmarkReference": "examples/r05-reference/README.md",
+      "inletDirection": "bottom_up",
+      "lightningWarningBox": true,
+      "slashWireGaugeMarkers": true,
+      "rightEngineeringSpecNotes": true,
+      "servoPartitionedHarnessNotes": true,
+      "networkThickPeerCards": true,
+      "plcDualZoneRightPowerPins": true,
+      "fieldRightDistributionNotes": true,
+      "safetyCompactLeftMiddleTop24VRail": true,
+      "overviewAntiOverlapRouting": true,
+      "ductCrossLine": true,
+      "defaultWireDuctSizeMm": {
+        "width": 40,
+        "height": 60
+      },
+      "alternatingDenseItemNumbers": true,
+      "doorAssemblyNotes": true
     },
     "plantLayoutOverview": {
       "cadPage": 1,
@@ -270,6 +292,20 @@
     }
   },
   "partGraphics": {
+    "missingPartPolicy": "ask_user_before_procedural",
+    "allowSilentProceduralFallback": false,
+    "missingPartExitCode": 3,
+    "missingPartStatus": "needs_user_decision",
+    "missingPartConstructorError": "MISSING_VENDOR_MACRO_USER_DECISION_REQUIRED",
+    "userApprovedProceduralFlags": [
+      "--user-approved-procedural",
+      "--allow-procedural-fallback"
+    ],
+    "missingPartUserOptions": [
+      "用户提供本机部件库或官方 .ema 宏，或更换为库内已有型号",
+      "用户明确授权 AI 查官方手册尺寸后纯矢量手绘 RT=6 .ema",
+      "暂缓该部件或按用户指定方案处理"
+    ],
     "schematicPreference": [
       "精确型号的适用原理图宏",
       "原生功能模板和符号",
@@ -279,7 +315,7 @@
       "精确型号的原厂 RT=6 安装宏",
       "同品牌同外形且已核对的原厂真 2D",
       "用户确认的等价真 2D",
-      "按原厂毫米尺寸自绘 RT=6"
+      "经用户明确授权后，按原厂手册毫米尺寸纯矢量手绘 RT=6"
     ],
     "verifySuitabilityFromActualVariant": true,
     "preserveExistingPartIdentity": true,
@@ -318,6 +354,8 @@
   },
   "acNumbering": {
     "scope": "每柜",
+    "inletDirection": "bottom_up",
+    "lightningWarningBox": true,
     "incoming": [
       "L1",
       "L2",
@@ -489,6 +527,12 @@
     "nativeArticlePlacement": "PANP",
     "articleMacroRepresentationType": 6,
     "placementAlignmentTargetMm": 0,
+    "ductCrossLine": true,
+    "defaultWireDuctSizeMm": {
+      "width": 40,
+      "height": 60
+    },
+    "alternatingDenseItemNumbers": true,
     "simplify2dSource": {
       "lineAttributes": {
         "A414": "0",
@@ -573,7 +617,9 @@
     "minPanelDeviceCoverageRatio": 0.9,
     "disallowZeroConnectionTerminals": true,
     "legacyRedrawRequiresSourceManifest": true,
-    "detailedFallback2dMacroStyle": "detailed"
+    "detailedFallback2dMacroStyle": "detailed",
+    "missingPartPolicy": "ask_user_before_procedural",
+    "allowSilentProceduralFallback": false
   },
   "qa": {
     "native": {

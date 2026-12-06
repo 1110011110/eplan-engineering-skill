@@ -75,6 +75,24 @@ class R05ConstructorBuilderOfflineContract(unittest.TestCase):
         self.assertTrue(LEGACY_BUILDER.is_file())
         self.assertIn("public static class R05FullReferenceBuilder", LEGACY_BUILDER.read_text(encoding="utf-8-sig"))
 
+    def test_example_explicitly_documents_procedural_opt_in_while_production_defaults_false(self):
+        # Offline zero-library benchmark must explicitly opt into AllowProceduralFallback = true with rationale comment.
+        self.assertEqual(self.source.count("AllowProceduralFallback = true"), 2)
+        self.assertIn("production code keeps default false", self.source)
+
+        # Verify production C# config defaults enforce NO silent procedural fallback.
+        kit = ROOT / "runtime/eplan-api-kit"
+        panel_src = (kit / "EplanSchematicDsl.PanelBuilder.cs").read_text(encoding="utf-8-sig")
+        self.assertIn("AllowProceduralFallback = false;", panel_src)
+        net_src = (kit / "EplanSchematicDsl.NetworkAndFinish.cs").read_text(encoding="utf-8-sig")
+        self.assertRegex(net_src, r"public\s+bool\s+AllowProceduralFallback\s*\{\s*get;\s*set;\s*\}")
+        self.assertNotIn("AllowProceduralFallback = true;", net_src)
+        door_src = (kit / "EplanSchematicDsl.OperatorAndDoorBuilder.cs").read_text(encoding="utf-8-sig")
+        self.assertRegex(door_src, r"public\s+bool\s+AllowProceduralFallback\s*\{\s*get;\s*set;\s*\}")
+        self.assertNotIn("AllowProceduralFallback = true;", door_src)
+        hydrate_src = (kit / "EplanSchematicDsl.AutoBalanceAndHydrate.cs").read_text(encoding="utf-8-sig")
+        self.assertIn("ThrowOnNeedsUserDecision = true;", hydrate_src)
+
     def test_v24_constructor_docs_match_public_csharp_api(self):
         dsl_sources = sorted((ROOT / "runtime/eplan-api-kit").glob("EplanSchematicDsl*.cs"))
         self.assertTrue(dsl_sources)

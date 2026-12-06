@@ -837,13 +837,98 @@ public static class AutoBalanceHydrateSmoke
         ExpectThrows<ArgumentNullException>(() => D.HydrateFromRecords(project, null), "null records");
         ExpectThrows<FileNotFoundException>(() => D.HydrateFromResolvedParts(project, Path.Combine(workDir, "no-such-file.json")), "missing json file");
 
+        // Hard gate: needs_user_decision / requiresUserDecision=true refuses by default without mutating project articles.
+        var defaultOpts = new D.HydrateOptions();
+        Check(defaultOpts.ThrowOnNeedsUserDecision, "HydrateOptions.ThrowOnNeedsUserDecision must default to true");
+
+        string pendingJsonPath = Path.Combine(workDir, "pending-decision.json");
+        File.WriteAllText(pendingJsonPath, @"{
+            ""schemaVersion"": 1,
+            ""items"": [
+                {
+                    ""partNumber"": ""BRAND.OK-PART"",
+                    ""source"": ""local_db"",
+                    ""dimensionsMm"": { ""width"": 18, ""height"": 90, ""depth"": 70 },
+                    ""macroPath"": ""macros_2d/part-a.ema""
+                },
+                {
+                    ""query"": ""CUSTOM-SENSOR-X1"",
+                    ""source"": ""needs_user_decision"",
+                    ""identitySource"": ""unresolved"",
+                    ""partNumber"": null,
+                    ""requiresUserDecision"": true,
+                    ""macroPath"": null
+                },
+                {
+                    ""query"": ""SPECIAL-DRV-99"",
+                    ""source"": ""verified_catalog"",
+                    ""partNumber"": ""VND.SPECIAL-DRV-99"",
+                    ""requiresUserDecision"": true,
+                    ""macroPath"": null
+                }
+            ]
+        }");
+
+        var gateProject = new Project();
+        string gateErr = null;
+        try
+        {
+            D.HydrateFromResolvedParts(gateProject, pendingJsonPath);
+        }
+        catch (InvalidOperationException ex)
+        {
+            gateErr = ex.Message;
+        }
+        Check(gateErr != null, "Default HydrateFromResolvedParts must throw on needs_user_decision");
+        Check(gateErr.Contains("MISSING_VENDOR_MACRO_USER_DECISION_REQUIRED"), "Gate error code missing");
+        Check(gateErr.Contains("CUSTOM-SENSOR-X1") && gateErr.Contains("VND.SPECIAL-DRV-99"),
+            "Gate error must list all pending user-decision parts");
+        Check(gateProject.ArticlesList.Count == 0, "Refused hydration must not mutate project articles");
+
+        // When ThrowOnNeedsUserDecision = false, valid items hydrate and pending items are reported cleanly.
+        var softReport = D.HydrateFromResolvedParts(gateProject, pendingJsonPath, new D.HydrateOptions
+        {
+            ThrowOnNeedsUserDecision = false
+        });
+        Check(softReport.NeedsUserDecisionCount == 2, "Expected NeedsUserDecisionCount == 2, got " + softReport.NeedsUserDecisionCount);
+        Check(softReport.NeedsUserDecisionParts.SequenceEqual(new[] { "CUSTOM-SENSOR-X1", "VND.SPECIAL-DRV-99" }),
+            "NeedsUserDecisionParts must list both pending parts");
+        Check(softReport.CreatedCount == 1 && softReport.HydratedCount == 1,
+            "Only the valid part should hydrate when ThrowOnNeedsUserDecision=false");
+        Check(gateProject.ArticlesList.Count == 1 && gateProject.ArticlesList[0].PartNr == "BRAND.OK-PART",
+            "Pending user-decision parts must not create bogus project articles");
+
         Console.WriteLine("OK:hydrate_end_to_end");
     }
 
-    static void CaseHydrateRealResolvePartsOutput(string resolvedJsonPath)
+    static void CaseHydrateRealResolvePartsOutput(string defaultJsonPath, string approvedJsonPath)
     {
+        // 1) Default resolve_parts.py (--no-online, without --user-approved-procedural) emits needs_user_decision
+        //    whenever official macros are missing; HydrateFromResolvedParts must refuse by default and report cleanly when disabled.
+        var defaultProject = new Project();
+        var defaultRecs = D.ParseResolvedPartsJson(File.ReadAllText(defaultJsonPath), Path.GetDirectoryName(defaultJsonPath));
+        bool anyPending = defaultRecs.Any(r => r.RequiresUserDecision ||
+            String.Equals(r.Source, "needs_user_decision", StringComparison.OrdinalIgnoreCase));
+        if (anyPending)
+        {
+            string msg = null;
+            try { D.HydrateFromResolvedParts(defaultProject, defaultJsonPath); }
+            catch (InvalidOperationException ex) { msg = ex.Message; }
+            Check(msg != null && msg.Contains("MISSING_VENDOR_MACRO_USER_DECISION_REQUIRED"),
+                "Real resolve_parts.py needs_user_decision output must trigger default hard refusal gate");
+            var soft = D.HydrateFromResolvedParts(defaultProject, defaultJsonPath, new D.HydrateOptions
+            {
+                ThrowOnNeedsUserDecision = false
+            });
+            Check(soft.NeedsUserDecisionCount >= 1 && soft.NeedsUserDecisionParts.Count >= 1,
+                "Non-throwing hydration must populate NeedsUserDecisionCount and NeedsUserDecisionParts");
+        }
+
+        // 2) Explicitly user-approved procedural output (--user-approved-procedural) hydrates cleanly with 0 pending decisions.
         var project = new Project();
-        var report = D.HydrateFromResolvedParts(project, resolvedJsonPath);
+        var report = D.HydrateFromResolvedParts(project, approvedJsonPath);
+        Check(report.NeedsUserDecisionCount == 0 && report.NeedsUserDecisionParts.Count == 0,
+            "Approved procedural output should have 0 pending user decisions");
         Check(report.TotalRecords >= 2, "expected at least 2 resolved records from real resolve_parts.py, got " + report.TotalRecords);
         Check(report.CreatedCount == report.TotalRecords, "all distinct resolved records created");
         Check(report.MacrosBound == report.TotalRecords, "all generated 2D macros bound on disk");
@@ -875,7 +960,7 @@ public static class AutoBalanceHydrateSmoke
             case "autobalance_unpaired_throw_and_filters": CaseAutoBalanceUnpairedThrowAndFilters(); return 0;
             case "parse_resolved_parts_json": CaseParseResolvedPartsJson(); return 0;
             case "hydrate_end_to_end": CaseHydrateEndToEnd(args[1]); return 0;
-            case "hydrate_real_resolve_parts": CaseHydrateRealResolvePartsOutput(args[1]); return 0;
+            case "hydrate_real_resolve_parts": CaseHydrateRealResolvePartsOutput(args[1], args[2]); return 0;
             default:
                 Console.Error.WriteLine("Unknown test case: " + args[0]);
                 return 2;
@@ -951,16 +1036,25 @@ class AutoBalanceAndHydrateRuntimeTests(unittest.TestCase):
 
     def test_hydrate_interoperates_with_real_resolve_parts_py_output(self):
         with tempfile.TemporaryDirectory() as tmp:
-            out_json = Path(tmp) / "resolved-parts.json"
-            proc = subprocess.run(
+            default_json = Path(tmp) / "resolved-parts-default.json"
+            approved_json = Path(tmp) / "resolved-parts-approved.json"
+            proc_default = subprocess.run(
                 [sys.executable, "-B", "-X", "utf8", str(RESOLVE_PARTS),
                  "--query", "LC1D09BD", "NDR-240-24", "NONEXISTENT-MODEL-9999",
-                 "--no-online", "--output", str(out_json)],
+                 "--no-online", "--output", str(default_json)],
                 cwd=str(REPO), capture_output=True, text=True, errors="replace", timeout=60,
             )
-            self.assertEqual(proc.returncode, 0, f"resolve_parts.py failed:\n{proc.stdout}\n{proc.stderr}")
-            self.assertTrue(out_json.is_file())
-            self.run_case("hydrate_real_resolve_parts", str(out_json))
+            self.assertIn(proc_default.returncode, (0, 3), f"resolve_parts.py default failed:\n{proc_default.stdout}\n{proc_default.stderr}")
+            self.assertTrue(default_json.is_file())
+            proc_approved = subprocess.run(
+                [sys.executable, "-B", "-X", "utf8", str(RESOLVE_PARTS),
+                 "--query", "LC1D09BD", "NDR-240-24", "NONEXISTENT-MODEL-9999",
+                 "--no-online", "--user-approved-procedural", "--output", str(approved_json)],
+                cwd=str(REPO), capture_output=True, text=True, errors="replace", timeout=60,
+            )
+            self.assertEqual(proc_approved.returncode, 0, f"resolve_parts.py approved failed:\n{proc_approved.stdout}\n{proc_approved.stderr}")
+            self.assertTrue(approved_json.is_file())
+            self.run_case("hydrate_real_resolve_parts", str(default_json), str(approved_json))
 
 
 @unittest.skipUnless(POWERSHELL and CSC.is_file(), "Requires PowerShell and .NET Framework C# compiler")
@@ -1023,7 +1117,10 @@ class ApiKitAutoBalanceHydrateBuildTests(unittest.TestCase):
                         "        return D.HydrateFromResolvedParts(prj, path, o);\n"
                         "    }\n"
                         "    public static D.HydrateReport HydrateRecs(Project prj, IEnumerable<D.ResolvedPartRecord> r, D.HydrateOptions o) {\n"
-                        "        return D.HydrateFromRecords(prj, r, o);\n"
+                        "        o.ThrowOnNeedsUserDecision = true;\n"
+                        "        D.HydrateReport rep = D.HydrateFromRecords(prj, r, o);\n"
+                        "        int pending = rep.NeedsUserDecisionCount + rep.NeedsUserDecisionParts.Count;\n"
+                        "        return pending >= 0 ? rep : rep;\n"
                         "    }\n"
                         "}\n",
                         encoding="utf-8",

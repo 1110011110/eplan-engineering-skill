@@ -137,6 +137,7 @@ namespace EplanEngineering.Runtime
             public double DepthMm { get; set; }
             public string MacroPath { get; set; }
             public string GroupSymbolMacroPath { get; set; }
+            public bool RequiresUserDecision { get; set; }
         }
 
         /// <summary>
@@ -148,12 +149,14 @@ namespace EplanEngineering.Runtime
             {
                 OverwriteExistingDimensions = false;
                 BindMacros = true;
+                ThrowOnNeedsUserDecision = true;
             }
 
             public string BaseDirectory { get; set; }
             public bool OverwriteExistingDimensions { get; set; }
             public bool BindMacros { get; set; }
             public string MacroDirectory { get; set; }
+            public bool ThrowOnNeedsUserDecision { get; set; }
         }
 
         /// <summary>
@@ -166,6 +169,7 @@ namespace EplanEngineering.Runtime
                 SkippedMissingMacros = new string[0];
                 PartNumbers = new string[0];
                 BySource = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+                NeedsUserDecisionParts = new List<string>();
             }
 
             public int TotalRecords { get; set; }
@@ -173,6 +177,8 @@ namespace EplanEngineering.Runtime
             public int CreatedCount { get; set; }
             public int UpdatedCount { get; set; }
             public int MacrosBound { get; set; }
+            public int NeedsUserDecisionCount { get; set; }
+            public IList<string> NeedsUserDecisionParts { get; set; }
             public string[] SkippedMissingMacros { get; set; }
             public string[] PartNumbers { get; set; }
             public Dictionary<string, int> BySource { get; set; }
@@ -1058,7 +1064,14 @@ namespace EplanEngineering.Runtime
 
                     string identitySource = JsonString(row, "identitySource");
                     string explicitPart = JsonString(row, "partNumber", "partNr", "matchedPartNumber", "articleNumber");
-                    if (explicitPart == null &&
+                    string rawSource = JsonString(row, "source", "tier", "resolutionSource", "identitySource");
+                    bool? requiresDecisionFlag = JsonBool(row, "requiresUserDecision", "requires_user_decision");
+                    bool needsUserDecision =
+                        String.Equals(rawSource, "needs_user_decision", StringComparison.OrdinalIgnoreCase) ||
+                        (requiresDecisionFlag.HasValue && requiresDecisionFlag.Value);
+
+                    if (!needsUserDecision &&
+                        explicitPart == null &&
                         String.Equals(identitySource, "unresolved", StringComparison.OrdinalIgnoreCase))
                     {
                         continue;
@@ -1090,7 +1103,9 @@ namespace EplanEngineering.Runtime
                     string typeNumber = JsonString(row, "typeNumber", "typeNr", "typeNo", "model") ??
                         JsonString(portal, "typeNumber", "typeNr", "typeNo");
                     string description = JsonString(row, "description", "descr1", "name", "designation");
-                    string source = JsonString(row, "source", "tier", "resolutionSource", "identitySource");
+                    string source = needsUserDecision && String.IsNullOrWhiteSpace(rawSource)
+                        ? "needs_user_decision"
+                        : rawSource;
                     string macroPath = ResolvePathAgainstBase(
                         JsonString(row, "macroPath", "macro2dPath", "selectedMacro", "macro", "symbolMacro"),
                         baseDirectory);
@@ -1110,7 +1125,8 @@ namespace EplanEngineering.Runtime
                         HeightMm = height,
                         DepthMm = depth,
                         MacroPath = macroPath,
-                        GroupSymbolMacroPath = groupSymbolMacroPath
+                        GroupSymbolMacroPath = groupSymbolMacroPath,
+                        RequiresUserDecision = needsUserDecision
                     });
                 }
 
@@ -1140,7 +1156,8 @@ namespace EplanEngineering.Runtime
                         : Path.GetDirectoryName(fullPath),
                     OverwriteExistingDimensions = options != null && options.OverwriteExistingDimensions,
                     BindMacros = options == null || options.BindMacros,
-                    MacroDirectory = options != null ? options.MacroDirectory : null
+                    MacroDirectory = options != null ? options.MacroDirectory : null,
+                    ThrowOnNeedsUserDecision = options == null || options.ThrowOnNeedsUserDecision
                 };
 
                 string jsonText = File.ReadAllText(fullPath, Encoding.UTF8);
@@ -1361,6 +1378,32 @@ namespace EplanEngineering.Runtime
                 HydrateOptions opts = options ?? new HydrateOptions();
                 var recordList = records.ToList();
 
+                // Hard gate: scan for parts requiring user decision BEFORE mutating any project articles.
+                var needsUserDecisionParts = new List<string>();
+                var needsUserDecisionSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                int needsUserDecisionCount = 0;
+                for (int i = 0; i < recordList.Count; i++)
+                {
+                    ResolvedPartRecord rec = recordList[i];
+                    if (rec == null) continue;
+                    bool isPendingDecision = rec.RequiresUserDecision ||
+                        String.Equals(rec.Source, "needs_user_decision", StringComparison.OrdinalIgnoreCase);
+                    if (!isPendingDecision) continue;
+                    needsUserDecisionCount++;
+                    string label = !String.IsNullOrWhiteSpace(rec.PartNumber)
+                        ? rec.PartNumber.Trim()
+                        : (!String.IsNullOrWhiteSpace(rec.OrderNumber) ? rec.OrderNumber.Trim() : "<unnamed>");
+                    if (needsUserDecisionSet.Add(label))
+                        needsUserDecisionParts.Add(label);
+                }
+
+                if (opts.ThrowOnNeedsUserDecision && needsUserDecisionCount > 0)
+                {
+                    throw new InvalidOperationException(
+                        "MISSING_VENDOR_MACRO_USER_DECISION_REQUIRED: resolved-parts.json contains parts requiring user decision before drawing: " +
+                        String.Join(", ", needsUserDecisionParts.ToArray()) + ".");
+                }
+
                 var existingKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 Article[] existingArticles = EplanProjectCli.SafeProjectArticles(project);
                 if (existingArticles != null)
@@ -1396,6 +1439,12 @@ namespace EplanEngineering.Runtime
                     string sourceKey = String.IsNullOrWhiteSpace(rec.Source) ? "unknown" : rec.Source.Trim();
                     int srcCount;
                     bySource[sourceKey] = bySource.TryGetValue(sourceKey, out srcCount) ? srcCount + 1 : 1;
+
+                    if (rec.RequiresUserDecision ||
+                        String.Equals(rec.Source, "needs_user_decision", StringComparison.OrdinalIgnoreCase))
+                    {
+                        continue;
+                    }
 
                     bool existedBefore = existingKeys.Contains(key);
                     Article article = EplanProjectCli.GetOrCreateProjectArticle(project, partNr, variant);
@@ -1520,6 +1569,8 @@ namespace EplanEngineering.Runtime
                     CreatedCount = createdKeys.Count,
                     UpdatedCount = updatedKeys.Count,
                     MacrosBound = macroBoundKeys.Count,
+                    NeedsUserDecisionCount = needsUserDecisionCount,
+                    NeedsUserDecisionParts = needsUserDecisionParts,
                     SkippedMissingMacros = skippedMissingMacros.ToArray(),
                     PartNumbers = partNumbers.ToArray(),
                     BySource = bySource

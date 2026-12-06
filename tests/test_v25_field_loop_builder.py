@@ -589,6 +589,7 @@ namespace Eplan.EplApi.DataModel
     {
         public string Plant, Location, Counter, Title, Frame;
         public readonly List<Function> Functions = new List<Function>();
+        public readonly List<G.Rectangle> NoteRectangles = new List<G.Rectangle>();
     }
 
     public class SymbolVariant
@@ -671,16 +672,30 @@ namespace Eplan.EplApi.DataModel.Graphics
         }
     }
 
+    public static class TextBase
+    {
+        public enum JustificationType { TopLeft, TopCenter, TopRight, BottomLeft, BottomRight, BottomCenter, MiddleLeft, MiddleRight }
+    }
+
     public class GraphicalPlacement
     {
         public Pen Pen = new Pen(7, 0, 1.0, 0.18, 0);
     }
 
-    public class Text
+    public class Rectangle : GraphicalPlacement
+    {
+        public PointD BottomLeft, TopRight;
+        public void Create(Page page) { page.NoteRectangles.Add(this); }
+        public void SetArea(PointD bl, PointD tr) { BottomLeft = bl; TopRight = tr; }
+    }
+
+    public class Text : GraphicalPlacement
     {
         public string Value;
         public PointD Location;
+        public double Height;
         public double Rotation;
+        public TextBase.JustificationType Justification;
     }
 }
 
@@ -889,7 +904,7 @@ namespace EplanEngineering.Runtime
 
         public static G.Text AddZoneLabel(Page page, string text, PointD anchor, double height = 1.6)
         {
-            var label = new G.Text { Value = text, Location = anchor };
+            var label = new G.Text { Value = text, Location = anchor, Height = height };
             RecordedZoneLabels.Add(label);
             return label;
         }
@@ -1165,6 +1180,51 @@ public static class FieldLoopBuilderRecordingSmoke
                     "CABDL " + cable.Name + " must lie outside location box " + box.Name);
             }
         }
+        // Dense 8-column page must NOT draw a sparse right-side note box
+        Check(project.Pages[0].NoteRectangles.Count == 0, "dense 8-col page should not draw a right-side note box");
+
+        // Sparse 1-column page with NoteLines == null auto-generates an R05 0.25 mm bordered right-side note box
+        var sparseProj = new Project();
+        var sparseCfg = new Dsl.FieldLoopBatchConfig
+        {
+            Plant = "DEMO", Location = "C1", FieldLocation = "F1",
+            Frame = "STANDARD_IEC_A4_LANDSCAPE", StartPageCounter = 200,
+            PageTitlePrefix = "气缸电磁阀",
+            BottomLeft = new PointD(16, 24), TopRight = new PointD(360, 240),
+            GridMm = 4, MaxColumnsPerPage = 8, MinColumnPitchMm = 32,
+            Entries = new[]
+            {
+                new Dsl.FieldLoopEntry
+                {
+                    Kind = Dsl.FieldLoopKind.SingleSolenoidValve,
+                    Tag = "-200YV1", Description = "定位气缸电磁阀", PartNumber = "VALVE-32",
+                    StripTag = "-200XT1", TerminalNumbers = new[] { "1", "2" },
+                    ControlNet = "DO_01", CommonNet = "0V0203",
+                    CableTag = "-200W1", CableType = "RVVP 3x0.5", CableLengthMeters = 8, CableWireCount = 2,
+                    LocationGroup = "F1", LocationLabel = "现场阀岛"
+                }
+            }
+        };
+        var sparseRes = Dsl.BuildFieldLoopPages(sparseProj, sparseCfg);
+        Check(sparseProj.Pages[0].NoteRectangles.Count == 1, "sparse 1-col page must auto-draw R05 note box");
+        var autoRect = sparseProj.Pages[0].NoteRectangles[0];
+        Check(autoRect.Pen.ColorId == 0 && Math.Abs(autoRect.Pen.Width - 0.25) < 0.001, "note box border must be 0.25 mm black");
+        Check(autoRect.BottomLeft.X > sparseRes.LocationBoxes[0].TopRight.X, "note box must sit strictly right of field LocationBox");
+        Check(Dsl.RecordedZoneLabels.Any(l => l.Value.Contains("气缸电磁阀 配电说明") && l.Pen.ColorId == 5),
+            "auto note box must display blue title");
+
+        // Custom NoteLines on sparse page + explicit empty NoteLines opt-out
+        var customProj = new Project();
+        sparseCfg.NoteLines = new[] { "气动电磁阀配电说明", "支路 24V0203 / 0V0203", "预留通道扩展" };
+        Dsl.BuildFieldLoopPages(customProj, sparseCfg);
+        Check(customProj.Pages[0].NoteRectangles.Count == 1, "custom NoteLines draws R05 note box");
+        Check(Dsl.RecordedZoneLabels.Any(l => l.Value == "气动电磁阀配电说明" && l.Pen.ColorId == 5), "custom blue note title rendered");
+        Check(Dsl.RecordedZoneLabels.Any(l => l.Value == "· 支路 24V0203 / 0V0203" && l.Pen.ColorId == 5), "custom bullet rendered");
+
+        var optOutProj = new Project();
+        sparseCfg.NoteLines = new string[0];
+        Dsl.BuildFieldLoopPages(optOutProj, sparseCfg);
+        Check(optOutProj.Pages[0].NoteRectangles.Count == 0, "empty NoteLines array suppresses note box");
     }
 }
 """
@@ -1334,7 +1394,7 @@ class FieldLoopApiKitBuildTests(unittest.TestCase):
                         "    public static D.PlannedFieldLoopPage[] Plan(D.FieldLoopBatchConfig cfg)\n"
                         "    { return D.PlanFieldLoopPagination(cfg); }\n"
                         "    public static D.FieldLoopBatchResult Build(Project project, D.FieldLoopBatchConfig cfg)\n"
-                        "    { return D.BuildFieldLoopPages(project, cfg); }\n"
+                        "    { cfg.NoteLines = new[] { \"Notes\", \"Line 1\" }; return D.BuildFieldLoopPages(project, cfg); }\n"
                         "}\n",
                         encoding="utf-8",
                     )

@@ -117,6 +117,7 @@ namespace EplanEngineering.Runtime
             public double MarginMm = 8;
             public double LabelRotateThresholdMm = 28;
             public bool GroupByLocation;
+            public string[] NoteLines;
             public EplanApiToolkit.CableCoreMap CoreMap = new EplanApiToolkit.CableCoreMap();
             public FieldLoopEntry[] Entries;
         }
@@ -267,6 +268,10 @@ namespace EplanEngineering.Runtime
                     autoCableTags.Add(item.ResolvedCoilBCableTag);
             }
 
+            double areaWidth = config.TopRight.X - config.BottomLeft.X;
+            bool notesEnabled = config.NoteLines == null ||
+                config.NoteLines.Any(line => !String.IsNullOrWhiteSpace(line));
+
             for (int pageIdx = 0; pageIdx < pages.Count; pageIdx++)
             {
                 var pending = pages[pageIdx];
@@ -283,7 +288,18 @@ namespace EplanEngineering.Runtime
                     : titlePrefix + " (" + (pageIdx + 1).ToString(CultureInfo.InvariantCulture) + "/" +
                       pages.Count.ToString(CultureInfo.InvariantCulture) + ")";
 
-                double[] columnXs = AutoColumns(config.BottomLeft.X, config.TopRight.X, pending.UsedColumns,
+                double columnRight = config.TopRight.X;
+                if (notesEnabled && pending.UsedColumns <= 2 && areaWidth >= 240.0)
+                {
+                    double minLeftSpan = (pending.UsedColumns > 1 ? config.MinColumnPitchMm : 0.0) +
+                        2.0 * config.MarginMm + 8.0;
+                    double candidateRight = Math.Floor(LayoutGridTicks(
+                        config.BottomLeft.X + Math.Max(areaWidth * 0.48, minLeftSpan), config.GridMm)) * config.GridMm;
+                    if (config.TopRight.X - candidateRight >= 120.0)
+                        columnRight = candidateRight;
+                }
+
+                double[] columnXs = AutoColumns(config.BottomLeft.X, columnRight, pending.UsedColumns,
                     config.GridMm, config.MinColumnPitchMm, config.MaxColumnPitchMm, config.MarginMm);
                 double pitch = pending.UsedColumns > 1
                     ? columnXs[1] - columnXs[0]
@@ -1211,6 +1227,7 @@ namespace EplanEngineering.Runtime
 
                 BuildPageFieldLocationBoxes(page, config, plannedPage, plant, slotFieldFunctions,
                     pageCables, pageTerminals, result.LocationBoxes);
+                DrawSparseFieldLoopNoteBox(page, config, plannedPage);
             }
 
             return result;
@@ -1884,6 +1901,140 @@ namespace EplanEngineering.Runtime
                     boxTop = Math.Min(boxTop, Math.Max(bodyMaxY + 0.5, ty0 - 1.0));
                 else if (ty1 < bodyMinY)
                     boxBottom = Math.Max(boxBottom, Math.Min(bodyMinY - 0.5, ty1 + 1.0));
+            }
+        }
+
+        private static void SetFieldLoopTextColor(G.Text text, short colorId)
+        {
+            if (text == null) return;
+            var current = text.Pen;
+            text.Pen = new G.Pen(colorId, current.StyleId, 1.0, current.Width, current.LineEndType);
+        }
+
+        private static string ShortFieldLoopVisibleTag(string fullTag)
+        {
+            if (String.IsNullOrWhiteSpace(fullTag)) return "";
+            string trimmed = fullTag.Trim();
+            int plus = trimmed.IndexOf('+');
+            return plus >= 0 ? trimmed.Substring(plus) : trimmed;
+        }
+
+        private static string[] BuildAutoFieldLoopNoteLines(PlannedFieldLoopPage plannedPage, out string title)
+        {
+            title = plannedPage.PageTitle + " 配电说明";
+            var bullets = new List<string>();
+            var strips = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            for (int i = 0; i < plannedPage.Slots.Length; i++)
+            {
+                var slot = plannedPage.Slots[i];
+                var entry = slot.Entry;
+                string shortTag = ShortFieldLoopVisibleTag(slot.ResolvedDeviceTag);
+                if (!String.IsNullOrWhiteSpace(slot.ResolvedStripTag))
+                    strips.Add(ShortFieldLoopVisibleTag(slot.ResolvedStripTag));
+                if (!String.IsNullOrWhiteSpace(slot.ResolvedFeedbackStripTag))
+                    strips.Add(ShortFieldLoopVisibleTag(slot.ResolvedFeedbackStripTag));
+
+                string nets = "";
+                if (!String.IsNullOrWhiteSpace(entry.ControlNet))
+                    nets = entry.ControlNet.Trim();
+                if (!String.IsNullOrWhiteSpace(entry.CoilBDoNet))
+                    nets += " / " + entry.CoilBDoNet.Trim();
+                if (!String.IsNullOrWhiteSpace(entry.CommonNet))
+                    nets += (nets.Length > 0 ? "，公共端 " : "公共端 ") + entry.CommonNet.Trim();
+                else if (!String.IsNullOrWhiteSpace(entry.SupplyNet))
+                    nets += (nets.Length > 0 ? "，电源 " : "电源 ") + entry.SupplyNet.Trim();
+
+                bullets.Add(shortTag + " " + entry.Description.Trim() + (nets.Length > 0 ? " (" + nets + ")" : ""));
+
+                if (!String.IsNullOrWhiteSpace(slot.ResolvedCableTag))
+                {
+                    string cableType = ResolveCableType(entry,
+                        entry.Kind == FieldLoopKind.DualCoilCylinder ? DefaultDualValveCableType : DefaultValveCableType);
+                    double? len = entry.Cable != null ? entry.Cable.LengthMeters : entry.CableLengthMeters;
+                    string lenText = len.HasValue
+                        ? " (" + len.Value.ToString("0.#", CultureInfo.InvariantCulture) + " m)"
+                        : "";
+                    bullets.Add("现场电缆 " + ShortFieldLoopVisibleTag(slot.ResolvedCableTag) + ": " + cableType + lenText);
+                }
+            }
+            if (strips.Count > 0)
+                bullets.Add("端子排: " + String.Join(" / ", strips.ToArray()) + "，按图纸线号及芯序接线。");
+            return bullets.ToArray();
+        }
+
+        private static void DrawSparseFieldLoopNoteBox(Page page, FieldLoopBatchConfig config,
+            PlannedFieldLoopPage plannedPage)
+        {
+            if (plannedPage.TotalColumns > 2 || plannedPage.ColumnXs == null || plannedPage.ColumnXs.Length == 0)
+                return;
+            double areaWidth = config.TopRight.X - config.BottomLeft.X;
+            if (areaWidth < 240.0) return;
+
+            string title;
+            string[] bullets;
+            if (config.NoteLines != null)
+            {
+                var cleaned = config.NoteLines
+                    .Where(l => !String.IsNullOrWhiteSpace(l))
+                    .Select(l => l.Trim())
+                    .ToArray();
+                if (cleaned.Length == 0) return;
+                if (cleaned.Length >= 2 && !cleaned[0].StartsWith("·", StringComparison.Ordinal) &&
+                    !cleaned[0].StartsWith("-", StringComparison.Ordinal))
+                {
+                    title = cleaned[0];
+                    bullets = cleaned.Skip(1).ToArray();
+                }
+                else
+                {
+                    title = plannedPage.PageTitle + " 配电说明";
+                    bullets = cleaned;
+                }
+            }
+            else
+            {
+                bullets = BuildAutoFieldLoopNoteLines(plannedPage, out title);
+            }
+            if (bullets.Length == 0) return;
+
+            double contentRight = plannedPage.ColumnXs.Max() + 20.0;
+            if (plannedPage.LocationBoxes != null && plannedPage.LocationBoxes.Length > 0)
+                contentRight = Math.Max(contentRight, plannedPage.LocationBoxes.Max(b => b.RightX) + 6.0);
+            double noteLeft = Math.Max(contentRight + 12.0, (config.BottomLeft.X + config.TopRight.X) / 2.0 - 4.0);
+            double noteRight = config.TopRight.X - 6.0;
+            if (noteRight - noteLeft < 100.0) return;
+
+            double lineStep = 8.5;
+            double boxHeight = Math.Max(46.0, 15.0 + bullets.Length * lineStep);
+            double centerY = (config.BottomLeft.Y + config.TopRight.Y) / 2.0 + 12.0;
+            double noteBottom = Math.Max(config.BottomLeft.Y + 8.0, centerY - boxHeight / 2.0);
+            double noteTop = noteBottom + boxHeight;
+            if (noteTop > config.TopRight.Y - 8.0)
+            {
+                noteTop = config.TopRight.Y - 8.0;
+                noteBottom = Math.Max(config.BottomLeft.Y + 8.0, noteTop - boxHeight);
+            }
+            if (noteTop - noteBottom < 30.0) return;
+
+            var border = new G.Rectangle();
+            border.Create(page);
+            border.SetArea(new PointD(noteLeft, noteBottom), new PointD(noteRight, noteTop));
+            border.Pen = new G.Pen(0, 0, 1.0, 0.25, border.Pen.LineEndType);
+
+            var titleLabel = AddZoneLabel(page, title, new PointD(noteLeft + 5.0, noteTop - 4.0), 1.9);
+            titleLabel.Justification = G.TextBase.JustificationType.TopLeft;
+            SetFieldLoopTextColor(titleLabel, 5);
+
+            for (int i = 0; i < bullets.Length; i++)
+            {
+                double y = noteTop - 13.0 - i * lineStep;
+                if (y < noteBottom + 4.0) break;
+                string line = bullets[i];
+                if (!line.StartsWith("·", StringComparison.Ordinal) && !line.StartsWith("-", StringComparison.Ordinal))
+                    line = "· " + line;
+                var rowLabel = AddZoneLabel(page, line, new PointD(noteLeft + 5.0, y), 1.55);
+                rowLabel.Justification = G.TextBase.JustificationType.TopLeft;
+                SetFieldLoopTextColor(rowLabel, 5);
             }
         }
 

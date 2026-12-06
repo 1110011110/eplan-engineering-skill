@@ -57,7 +57,10 @@ namespace Eplan.EplApi.Base
     public class MultiLangString
     {
         private readonly Dictionary<ISOCode.Language, string> map = new Dictionary<ISOCode.Language, string>();
+        public MultiLangString() { }
+        public MultiLangString(string raw) { map[ISOCode.Language.L___] = raw; }
         public void AddString(ISOCode.Language lang, string text) { map[lang] = text; }
+        public string GetAsString() { return ToString(); }
         public string GetStringToDisplay(ISOCode.Language lang)
         {
             string val;
@@ -143,6 +146,7 @@ namespace Eplan.EplApi.DataModel
         public PropertyValue FUNC_CABLELENGTH = new PropertyValue();
         public PropertyValue CONNECTION_DESIGNATION = new PropertyValue();
         public PropertyValue CONNECTION_WIRENUMBER = new PropertyValue();
+        public PropertyValue CDP_CON_WIRENUMBER = new PropertyValue();
         public readonly IndexedPropertyBag FUNC_CONNECTIONDESIGNATION = new IndexedPropertyBag();
         public readonly IndexedPropertyBag FUNC_ARTICLE_PARTNR = new IndexedPropertyBag();
         public readonly IndexedPropertyBag FUNC_ARTICLE_VARIANT = new IndexedPropertyBag();
@@ -189,6 +193,10 @@ namespace Eplan.EplApi.DataModel
     {
         public Placement[] SubPlacements = new Placement[0];
         public void DeepUnGroup() { }
+    }
+
+    public class MacroBox : Placement
+    {
     }
 
     public class SymbolReference : Placement
@@ -248,9 +256,18 @@ namespace Eplan.EplApi.DataModel
         public virtual Placement GetGraphics() { return BorderGraphics; }
     }
 
+    public class ConnectionProperties
+    {
+        public PropertyValue CONNECTION_WIRENUMBER { get; set; }
+        public ConnectionProperties() { CONNECTION_WIRENUMBER = new PropertyValue(); }
+    }
+
     public class Connection
     {
         public bool IsValid = true;
+        public string KindOfWire = "IndividualConnection";
+        public Cable CableDefinitionLine;
+        public readonly ConnectionProperties Properties = new ConnectionProperties();
         public readonly List<ConnectionDefinitionPoint> DefPoints = new List<ConnectionDefinitionPoint>();
         public ConnectionDefinitionPoint[] ConnectionDefPoints { get { return DefPoints.ToArray(); } }
     }
@@ -378,15 +395,23 @@ namespace Eplan.EplApi.DataModel.MasterData
     {
         public static class Enums
         {
-            public enum RepresentationType { MultiLine = 1, ArticlePlacement = 6 }
+            public enum RepresentationType { MultiLine = 1, SingleLine = 2, Overview = 4, ArticlePlacement = 6 }
             public enum NumerationMode { None = 0 }
         }
         public static readonly Dictionary<string, Action<Page, PointD, int>> SimulatedMacros =
             new Dictionary<string, Action<Page, PointD, int>>(StringComparer.OrdinalIgnoreCase);
+        public static readonly Dictionary<string, Func<Enums.RepresentationType, int, Action<Page, PointD, int>>> SimulatedMacroMatrix =
+            new Dictionary<string, Func<Enums.RepresentationType, int, Action<Page, PointD, int>>>(StringComparer.OrdinalIgnoreCase);
 
         public Enums.RepresentationType RepresentationType { get; private set; }
         public void Open(string path, Project project, Enums.RepresentationType type, int variant, bool flag)
         {
+            Func<Enums.RepresentationType, int, Action<Page, PointD, int>> resolver;
+            if (SimulatedMacroMatrix.TryGetValue(path, out resolver) && resolver(type, variant) != null)
+            {
+                RepresentationType = type;
+                return;
+            }
             if (SimulatedMacros.ContainsKey(path) && type == Enums.RepresentationType.MultiLine && variant == 0)
             {
                 RepresentationType = type;
@@ -428,9 +453,39 @@ namespace Eplan.EplApi.DataModel.Graphics
         }
     }
 
+    public class Rectangle : GraphicalPlacement
+    {
+        public PointD BottomLeft, TopRight;
+        public void Create(Page page)
+        {
+            page.AddPlacement(this);
+        }
+        public void SetArea(PointD bottomLeft, PointD topRight)
+        {
+            BottomLeft = bottomLeft;
+            TopRight = topRight;
+            Bounds = new[] { bottomLeft, topRight };
+        }
+    }
+
+    public class Arc : GraphicalPlacement
+    {
+        public PointD Center;
+        public double Radius;
+        public void Create(Page page)
+        {
+            page.AddPlacement(this);
+        }
+        public void SetCircle(PointD center, double radius)
+        {
+            Center = center;
+            Radius = radius;
+        }
+    }
+
     public class TextBase : GraphicalPlacement
     {
-        public enum JustificationType { TopLeft, TopCenter, TopRight, MiddleLeft, MiddleRight, BottomLeft, BottomCenter, BottomRight }
+        public enum JustificationType { TopLeft, TopCenter, TopRight, MiddleLeft, MiddleCenter, MiddleRight, BottomLeft, BottomCenter, BottomRight }
         public MultiLangString Contents { get; set; }
         public double Height { get; set; }
         public JustificationType Justification { get; set; }
@@ -465,6 +520,16 @@ namespace Eplan.EplApi.HEServices
         public void WindowMacro(string path, WindowMacro.Enums.RepresentationType type, int variant,
             Page page, PointD origin, MoveKind move, WindowMacro.Enums.NumerationMode numeration)
         {
+            Func<WindowMacro.Enums.RepresentationType, int, Action<Page, PointD, int>> resolver;
+            if (Eplan.EplApi.DataModel.MasterData.WindowMacro.SimulatedMacroMatrix.TryGetValue(path, out resolver))
+            {
+                var matrixEmitter = resolver(type, variant);
+                if (matrixEmitter != null)
+                {
+                    matrixEmitter(page, origin, variant);
+                    return;
+                }
+            }
             Action<Page, PointD, int> emitter;
             if (Eplan.EplApi.DataModel.MasterData.WindowMacro.SimulatedMacros.TryGetValue(path, out emitter))
             {
@@ -628,6 +693,22 @@ namespace EplanEngineering.Runtime
             var corner = new SymbolReference { Location = origin, SymbolVariant = new SymbolVariant { SymbolName = "CO" } };
             page.AddPlacement(corner);
             return corner;
+        }
+
+        public static ConnectionDefinitionPoint AddWireNumber(Page page, string designation, PointD origin,
+            string color = null, bool visible = true, int variant = 0)
+        {
+            var point = new ConnectionDefinitionPoint
+            {
+                Location = origin,
+                SymbolVariant = new SymbolVariant { SymbolName = "CDPNG", VariantNr = variant }
+            };
+            point.Properties.CONNECTION_DESIGNATION = designation;
+            if (!String.IsNullOrWhiteSpace(color)) point.Properties.CONNECTION_WIRENUMBER = color;
+            if (visible)
+                EplanApiToolkit.AppendProperty(point, Property(31011), new PointD(-1, 0), 1.45, G.TextBase.JustificationType.MiddleRight);
+            page.AddPlacement(point);
+            return point;
         }
 
         public static InterruptionPoint AddInterruptionUp(Page page, string name, PointD origin, bool isStarSource = false)
@@ -892,12 +973,19 @@ public static class NetworkFinishSmoke
         Check(rightLinks.All(l => l.StationBox.Left > layout.PlannedBodyBounds.Right && l.PeerPortDirection == PinBase.Directions.Left),
             "right stations placed outward right of BodyBounds");
 
-        // Downward staggered power feeds
+        // Downward staggered power feeds + tight <=10mm outward 8mm fan-out (PE left, M center, L+ right)
         Check(layout.PowerFeeds.Count == 3, "3 power feeds");
         Check(layout.PowerFeeds.All(p => p.InterruptionDirection == PinBase.Directions.Down &&
               p.InterruptionPoint.Y < layout.PlannedBodyBounds.Bottom), "power exits downward below body");
         Check(layout.PowerFeeds.Select(p => Math.Round(p.InterruptionPoint.Y, 2)).Distinct().Count() == 3,
             "bottom power tiers must be strictly staggered");
+        var orderedPf = layout.PowerFeeds.OrderBy(p => p.PinPoint.X).ToArray();
+        Check(orderedPf[0].PinPoint.X - orderedPf[0].InterruptionPoint.X >= 7.999,
+            "tightly-spaced left power pin (PE) must fan outward left by >= 8 mm");
+        Check(Math.Abs(orderedPf[1].InterruptionPoint.X - orderedPf[1].PinPoint.X) < 0.001,
+            "center power pin (M) must drop straight down");
+        Check(orderedPf[2].InterruptionPoint.X - orderedPf[2].PinPoint.X >= 7.999,
+            "tightly-spaced right power pin (L+) must fan outward right by >= 8 mm");
 
         // Verify station positions scale dynamically from measured BodyBounds (no hardcoded coordinates)
         var widerGeom = new D.SwitchGeometrySnapshot
@@ -1127,6 +1215,28 @@ public static class NetworkFinishSmoke
             }
         };
 
+        // Strict no-silent-fallback gate: default AllowProceduralFallback is false and must refuse missing macro.
+        Check(!config.AllowProceduralFallback, "AllowProceduralFallback must default to false");
+        Check(config.UseR05CardStyle, "UseR05CardStyle must default to true");
+        bool threwMissingMacro = false;
+        try
+        {
+            D.AddEthernetSwitchTopology(netPage, config);
+        }
+        catch (InvalidOperationException ex)
+        {
+            threwMissingMacro = true;
+            Check(ex.Message.Contains("MISSING_VENDOR_MACRO_USER_DECISION_REQUIRED"),
+                "missing macro exception must include gate code: " + ex.Message);
+            Check(ex.Message.Contains(config.SwitchTag) && ex.Message.Contains(config.SwitchPartNumber) &&
+                  ex.Message.Contains("AllowProceduralFallback = true"),
+                "missing macro exception must identify switch, part, and opt-in flag: " + ex.Message);
+        }
+        Check(threwMissingMacro, "AddEthernetSwitchTopology without verified macro must throw by default");
+        Check(netPage.AllPlacements.Length == 0, "refused call must not leave partial graphics on page");
+
+        // Explicit opt-in to AI procedural chassis drawing + R05 thick-bordered station cards
+        config.AllowProceduralFallback = true;
         var result = D.AddEthernetSwitchTopology(netPage, config);
         Check(result.Cables.Count == 2, "2 Cat 6A cables created");
         Check(result.Interruptions.Count == 3, "3 upward power interruptions created");
@@ -1134,6 +1244,21 @@ public static class NetworkFinishSmoke
 
         var switchBox = netPage.Functions.OfType<BoxedDevice>().Single(b => b.Name == "=LINE01+c01-105SW1");
         Check(switchBox.IsMainFunction && switchBox.VisibleName == "+c01-105SW1", "switch main function and visible tag");
+
+        // Verify detailed procedural switch chassis (bezel + port recesses + LEDs/screws) and R05 0.30 mm peer cards
+        var rectangles = netPage.AllPlacements.OfType<G.Rectangle>().ToArray();
+        var circles = netPage.AllPlacements.OfType<G.Arc>().ToArray();
+        Check(rectangles.Count(r => r.Pen.ColorId == 0 && Math.Abs(r.Pen.Width - 0.30) < 0.01) >= 3,
+            "expected 0.30 mm black outer chassis bezel + 2 R05 station card frames");
+        Check(rectangles.Length >= 5, "expected chassis bezels, port recesses, and station card frames");
+        Check(circles.Length >= 6, "expected chassis LED indicators and power terminal screw circles");
+        Check(netPage.ZoneLabels.Any(t => t.Contents.ToString().Contains("[+c01] +c01-150PLC1") && t.Pen.ColorId == 5),
+            "R05 peer card line 1 must show blue [+loc] +loc-DT header");
+        Check(netPage.ZoneLabels.Any(t => t.Contents.ToString().Contains("IP: 192.0.2.10") && t.Pen.ColorId == 5),
+            "R05 peer card line 3 must show blue IP address");
+        var powerWireLabels = netPage.Functions.OfType<ConnectionDefinitionPoint>()
+            .Where(c => !String.IsNullOrEmpty((string)c.Properties.CONNECTION_DESIGNATION)).ToArray();
+        Check(powerWireLabels.Length == 3, "expected 3 power feed wire number CDPs");
 
         // Verify vector-box fallback switch ports print clear port designations (X1, X2) strictly inside the switch box
         var vectorSwitchPorts = netPage.Functions.OfType<BusTerminal>().Where(f =>
@@ -1159,6 +1284,18 @@ public static class NetworkFinishSmoke
             Check(!ov.IsMainFunction && circuitPeerPorts.Any(c => c.Name == ov.Name &&
                 (string)c.Properties.FUNC_CONNECTIONDESIGNATION[1] == pin),
                 "Overview port must exactly pair with Circuit port: " + ov.Name + ":" + pin);
+        }
+
+        // Verify cable spec text (FUNC_TEXT) and part number are shifted cleanly below red ETH diagonal slash (-5.0 / -7.8 mm)
+        foreach (var cable in result.Cables)
+        {
+            var specLbl = cable.PropertyPlacements.SingleOrDefault(p => p.IsVisible && p.DisplayedProperty.AsInt == 20011);
+            Check(specLbl != null && Math.Abs(specLbl.Location.Y - (-5.0)) < 0.01,
+                "cable FUNC_TEXT must sit at -5.0 mm below CABDL stroke to clear red ETH diagonal slash");
+            var partLbl = cable.PropertyPlacements.SingleOrDefault(p => p.IsVisible && p.DisplayedProperty.AsInt == 20100);
+            if (partLbl != null)
+                Check(Math.Abs(partLbl.Location.Y - (-7.8)) < 0.01,
+                    "cable FUNC_ARTICLE_PARTNR must sit at -7.8 mm below CABDL stroke");
         }
 
         // Verify Cat 6A cables are queued for ApplyPendingCableCrossings
@@ -1288,6 +1425,192 @@ public static class NetworkFinishSmoke
         {
             WindowMacro.SimulatedMacros.Remove(fakeMacro);
             if (File.Exists(fakeMacro)) File.Delete(fakeMacro);
+        }
+
+        // Pure 2D faceplate RT=1 vendor macro with (0,0) sentinel MacroBox + sparse V=0 vs rich V=5 graphic faceplate
+        // MUST SUCCEED in strict mode (AllowProceduralFallback = false), ignore (0,0) sentinels, and pick rich V=5!
+        string faceplateMacro = Path.Combine(Path.GetTempPath(), "sim_faceplate_rt1_" + Guid.NewGuid().ToString("N") + ".ema");
+        File.WriteAllText(faceplateMacro, "stub");
+        try
+        {
+            int selectedFaceplateVariant = -1;
+            WindowMacro.SimulatedMacroMatrix[faceplateMacro] = (repType, variant) =>
+            {
+                if (repType == WindowMacro.Enums.RepresentationType.MultiLine && variant == 0)
+                {
+                    return (p, origin, v) =>
+                    {
+                        selectedFaceplateVariant = v;
+                        // (0,0) sentinel MacroBox that previously dragged Bounds.Left/Bottom to (0,0)!
+                        p.AddPlacement(new MacroBox { Bounds = new[] { new PointD(0.0, 0.0), new PointD(0.0, 0.0) } });
+                        var host = new BoxedDevice
+                        {
+                            Name = "SW_FACEPLATE",
+                            IsMainFunction = true,
+                            Location = origin,
+                            Bounds = new[] { origin, new PointD(origin.X + 48.0, origin.Y + 116.0) },
+                            SymbolVariant = new SymbolVariant { SymbolName = "PLCC" }
+                        };
+                        p.AddPlacement(host);
+                        var x80 = new Function
+                        {
+                            Name = "SW_FACEPLATE",
+                            IsMainFunction = false,
+                            Location = new PointD(origin.X + 12.0, origin.Y),
+                            SymbolVariant = new SymbolVariant { SymbolName = "PLCCP" },
+                            Pins = new[]
+                            {
+                                new PinBase { Name = "1", Location = new PointD(0.0, 0.0), Direction = PinBase.Directions.Down },
+                                new PinBase { Name = "2", Location = new PointD(8.0, 0.0), Direction = PinBase.Directions.Down },
+                                new PinBase { Name = "3", Location = new PointD(16.0, 0.0), Direction = PinBase.Directions.Down }
+                            }
+                        };
+                        p.AddPlacement(x80);
+                    };
+                }
+                if (repType == WindowMacro.Enums.RepresentationType.MultiLine && variant == 5)
+                {
+                    return (p, origin, v) =>
+                    {
+                        selectedFaceplateVariant = v;
+                        // Both a MacroBox sentinel AND a degenerate (0,0) graphic + corrupted wide hostBox (> 180 mm)
+                        // must be ignored when graphic primitives yield a compact 48x116 mm faceplate!
+                        p.AddPlacement(new MacroBox { Bounds = new[] { new PointD(0.0, 0.0), new PointD(0.0, 0.0) } });
+                        p.AddPlacement(new G.Line { Bounds = new[] { new PointD(0.0, 0.0), new PointD(0.0, 0.0) } });
+                        var host = new BoxedDevice
+                        {
+                            Name = "SW_FACEPLATE",
+                            IsMainFunction = true,
+                            Location = origin,
+                            Bounds = new[] { new PointD(0.0, 0.0), new PointD(origin.X + 48.0, origin.Y + 116.0) },
+                            SymbolVariant = new SymbolVariant { SymbolName = "PLCC" }
+                        };
+                        p.AddPlacement(host);
+                        for (int g = 0; g < 12; g++)
+                        {
+                            p.AddPlacement(new G.Rectangle
+                            {
+                                Bounds = new[] { new PointD(origin.X, origin.Y), new PointD(origin.X + 48.0, origin.Y + 116.0) }
+                            });
+                        }
+                        // Decorative silkscreen texts simulating real vendor faceplate quirks:
+                        // 1) Colliding tiny power-terminal glyphs (L / + / M) in bottom power band -> removed cleanly
+                        // 2) Standalone non-colliding LED glyph (L) -> preserved
+                        // 3) Colliding stacked silkscreen pairs (BRAND/MODEL at top, 24V/130mA at bottom) -> separated vertically
+                        // 4) Printed jack labels P1 (left, y+104) and P5 (right, y+104) -> derived ports align to printed jack Y!
+                        p.AddPlacement(new G.Text { Contents = new MultiLangString("??_??@L;"), Height = 1.9, Location = new PointD(origin.X + 12.0, origin.Y + 6.0) });
+                        p.AddPlacement(new G.Text { Contents = new MultiLangString("??_??@+;"), Height = 1.9, Location = new PointD(origin.X + 12.4, origin.Y + 6.5) });
+                        p.AddPlacement(new G.Text { Contents = new MultiLangString("??_??@M;"), Height = 1.9, Location = new PointD(origin.X + 12.2, origin.Y + 7.8) });
+                        p.AddPlacement(new G.Text { Contents = new MultiLangString("??_??@L;"), Height = 1.6, Location = new PointD(origin.X + 42.0, origin.Y + 18.0) });
+                        p.AddPlacement(new G.Text { Contents = new MultiLangString("??_??@SWITCH_TOP;"), Height = 2.2, Location = new PointD(origin.X + 24.0, origin.Y + 110.5) });
+                        p.AddPlacement(new G.Text { Contents = new MultiLangString("??_??@MODEL_SUB;"), Height = 2.2, Location = new PointD(origin.X + 25.0, origin.Y + 108.0) });
+                        p.AddPlacement(new G.Text { Contents = new MultiLangString("??_??@24V;"), Height = 1.6, Location = new PointD(origin.X + 24.0, origin.Y + 14.2) });
+                        p.AddPlacement(new G.Text { Contents = new MultiLangString("??_??@130mA;"), Height = 1.6, Location = new PointD(origin.X + 23.0, origin.Y + 12.0) });
+                        p.AddPlacement(new G.Text { Contents = new MultiLangString("??_??@P1;"), Height = 1.6, Location = new PointD(origin.X + 4.0, origin.Y + 104.0) });
+                        p.AddPlacement(new G.Text { Contents = new MultiLangString("??_??@P5;"), Height = 1.6, Location = new PointD(origin.X + 44.0, origin.Y + 104.0) });
+                        // Multi-pin X80 power terminal block (3 pins on ONE Function!)
+                        var x80 = new Function
+                        {
+                            Name = "SW_FACEPLATE",
+                            IsMainFunction = false,
+                            Location = new PointD(origin.X + 12.0, origin.Y),
+                            SymbolVariant = new SymbolVariant { SymbolName = "TERM_X80" },
+                            Pins = new[]
+                            {
+                                new PinBase { Name = "X80:1", Location = new PointD(0.0, 0.0), Direction = PinBase.Directions.Down },
+                                new PinBase { Name = "X80:2", Location = new PointD(8.0, 0.0), Direction = PinBase.Directions.Down },
+                                new PinBase { Name = "X80:3", Location = new PointD(16.0, 0.0), Direction = PinBase.Directions.Down }
+                            }
+                        };
+                        p.AddPlacement(x80);
+                    };
+                }
+                return null;
+            };
+
+            var p3 = new Project();
+            var art3 = new Article { PartNr = "SW.16PORT-2D", VariantNr = "1" };
+            art3.Properties.ARTICLE_MACRO = faceplateMacro;
+            art3.Properties.ARTICLE_TYPENR = "ETH-SW16-SMART-MODEL";
+            p3.ArticlesList.Add(art3);
+            var net3 = new Page { Project = p3, Name = "=LINE03+c01/105" };
+            p3.PagesList.Add(net3);
+
+            var cfg3 = new D.SwitchTopologyConfig
+            {
+                SwitchTag = "=LINE03+c01-105SW1",
+                SwitchPartNumber = "SW.16PORT-2D",
+                AllowProceduralFallback = false,
+                PowerFeeds = new List<D.SwitchPowerFeedSpec>
+                {
+                    new D.SwitchPowerFeedSpec { PinName = "1", RoleLabel = "PE", NetName = "PE" },
+                    new D.SwitchPowerFeedSpec { PinName = "2", RoleLabel = "M", NetName = "0V0101" },
+                    new D.SwitchPowerFeedSpec { PinName = "3", RoleLabel = "L+", NetName = "24V0101" }
+                },
+                Links = Enumerable.Range(1, 8).Select(i => new D.SwitchStationLinkSpec
+                {
+                    SwitchPort = "P" + i,
+                    PeerTag = "=LINE03+c01-DEV" + i,
+                    PeerDescription = "Station " + i,
+                    PeerPort = "LAN",
+                    IpAddress = "192.0.2." + (20 + i),
+                    CableTag = "=LINE03+c01-105W" + i,
+                    CablePartNumber = "CBL.CAT6A-3M"
+                }).ToList()
+            };
+
+            var res3 = D.AddEthernetSwitchTopology(net3, cfg3);
+            Check(selectedFaceplateVariant == 5, "rich 2D faceplate variant 5 must strictly beat sparse variant 0 (got V=" + selectedFaceplateVariant + ")");
+            Check(res3.Cables.Count == 8, "strict mode faceplate-only RT=1 macro with MacroBox sentinel must succeed and route all 8 ports");
+            // Verify narrow faceplate (< 76 mm) stacks host tag and model caption vertically on two centered lines (no horizontal overlap!)
+            var host3 = net3.Functions.OfType<BoxedDevice>().Single(b => b.Name == cfg3.SwitchTag);
+            var host3TagLbl = host3.PropertyPlacements.Single(p => p.IsVisible && p.DisplayedProperty.AsInt == 20010);
+            var model3Lbl = net3.ZoneLabels.Single(t => t.Contents.ToString() == "ETH-SW16-SMART-MODEL");
+            Check(host3TagLbl.Justification == G.TextBase.JustificationType.BottomCenter &&
+                  model3Lbl.Justification == G.TextBase.JustificationType.BottomCenter,
+                "narrow faceplate header must stack host tag and model caption centered");
+            Check((host3.Location.Y + host3TagLbl.Location.Y) - model3Lbl.Location.Y >= 4.0,
+                "stacked narrow switch host tag must sit >= 4.0 mm above model caption");
+            // Verify vendor faceplate silkscreen de-overlap: colliding tiny L/+/M removed, standalone L kept, BRAND/MODEL & 24V/130mA separated!
+            var validSilk = net3.AllPlacements.Where(p => !(p is G.PropertyPlacement)).OfType<G.Text>().ToArray();
+            Check(!validSilk.Any(t => t.Contents.ToString().Contains("@+;")) && !validSilk.Any(t => t.Contents.ToString().Contains("@M;")),
+                "colliding tiny power-terminal glyphs (+ / M) must be removed");
+            Check(validSilk.Count(t => t.Contents.ToString().Contains("@L;")) == 1,
+                "standalone non-colliding LED glyph L must be preserved while colliding power-icon L is removed");
+            var topBrand = validSilk.Single(t => t.Contents.ToString().Contains("SWITCH_TOP"));
+            var topModel = validSilk.Single(t => t.Contents.ToString().Contains("MODEL_SUB"));
+            Check(topBrand.Location.Y - topModel.Location.Y >= 3.8,
+                "colliding silkscreen title pair must be vertically separated (got dy=" + (topBrand.Location.Y - topModel.Location.Y) + ")");
+            var voltLbl = validSilk.Single(t => t.Contents.ToString().Contains("@24V;"));
+            var currLbl = validSilk.Single(t => t.Contents.ToString().Contains("@130mA;"));
+            Check(voltLbl.Location.Y - currLbl.Location.Y >= 3.5,
+                "colliding 24V/130mA silkscreen pair must be vertically separated (got dy=" + (voltLbl.Location.Y - currLbl.Location.Y) + ")");
+            // Verify silkscreen-aligned ports P1 and P5 snap to printed jack Y (~host.Y + 104) rather than body centerY (~host.Y + 58)!
+            var swP1 = net3.Functions.OfType<BusTerminal>().Single(b => b.Name == cfg3.SwitchTag && (string)b.Properties.FUNC_CONNECTIONDESIGNATION[1] == "P1");
+            var swP5 = net3.Functions.OfType<BusTerminal>().Single(b => b.Name == cfg3.SwitchTag && (string)b.Properties.FUNC_CONNECTIONDESIGNATION[1] == "P5");
+            Check(Math.Abs(swP1.Location.Y - (host3.Location.Y + 104.0)) <= 4.1 &&
+                  Math.Abs(swP5.Location.Y - (host3.Location.Y + 104.0)) <= 4.1,
+                "derived ports P1 and P5 must align to printed silkscreen jack Y");
+            var swP1Lbl = swP1.PropertyPlacements.Single(p => p.IsVisible && p.DisplayedProperty.AsInt == 20022);
+            Check(swP1Lbl.Location.X <= -2.4, "faceplate port label must sit strictly outside body border (<= -2.5 mm)");
+            foreach (var c3 in res3.Cables)
+            {
+                var pLbl3 = c3.PropertyPlacements.SingleOrDefault(p => p.IsVisible && p.DisplayedProperty.AsInt == 20100);
+                Check(pLbl3 != null && Math.Abs(pLbl3.Location.Y - (-7.8)) < 0.01,
+                    "cable part number label must sit at -7.8 mm below CABDL stroke");
+            }
+            Check(res3.Interruptions.Count == 3 && res3.Interruptions.All(ip => ip.ArrowDirection == PinBase.Directions.Down),
+                "multi-pin X80 power function must yield all 3 downward interruptions");
+            var derivedSwPorts = net3.Functions.OfType<BusTerminal>().Where(b => b.Name == cfg3.SwitchTag).ToArray();
+            Check(derivedSwPorts.Length == 8, "8 native NWB1CPPO ports placed onto real vendor 2D faceplate");
+            Check(derivedSwPorts.Count(b => b.Pins[0].Direction == PinBase.Directions.Left) == 4 &&
+                  derivedSwPorts.Count(b => b.Pins[0].Direction == PinBase.Directions.Right) == 4,
+                "8-port faceplate derives balanced 4-left + 4-right bilateral ports");
+        }
+        finally
+        {
+            WindowMacro.SimulatedMacroMatrix.Remove(faceplateMacro);
+            if (File.Exists(faceplateMacro)) File.Delete(faceplateMacro);
         }
     }
 
@@ -1533,6 +1856,46 @@ public static class NetworkFinishSmoke
         Check(ethCdp.Name == "=LINE01+c01-105W1" && !ethCdp.IsMainFunction && (string)ethCdp.Properties.CONNECTION_WIRENUMBER == "ETH",
             "step 2 bound the generated CDP before normalization");
 
+        // Verify ProtectCableCoreConnections preserves composite cable core ("6:BK") and clears conflicting upstream net color ("BU")
+        // on shared non-cable CDPs so downstream Generate.Connections(project, true) never creates cableCoreOverrides!
+        var compProj = new Project();
+        var compPage20 = new Page { Project = compProj, Name = "=LINE01+c01/20" };
+        var compPage50 = new Page { Project = compProj, Name = "=LINE01+c01/50" };
+        compProj.PagesList.Add(compPage20);
+        compProj.PagesList.Add(compPage50);
+        var upstream0vCdp = new ConnectionDefinitionPoint { Page = compPage20, Location = new PointD(104, 107), Name = "=+" };
+        upstream0vCdp.Properties.CONNECTION_DESIGNATION = "0V0101";
+        upstream0vCdp.Properties.CONNECTION_WIRENUMBER = "BU";
+        upstream0vCdp.Properties.CDP_CON_WIRENUMBER = "BU";
+        compPage20.AddPlacement(upstream0vCdp);
+        var cable50W1Cdp = new ConnectionDefinitionPoint { Page = compPage50, Location = new PointD(44, 146), Name = "=LINE01+c01-50W1" };
+        cable50W1Cdp.Properties.CONNECTION_WIRENUMBER = "6:BK";
+        compPage50.AddPlacement(cable50W1Cdp);
+        var compositeConn = new Connection
+        {
+            KindOfWire = "Cable",
+            CableDefinitionLine = new Cable { Name = "=LINE01+c01-50W1" }
+        };
+        compositeConn.Properties.CONNECTION_WIRENUMBER = "BU";
+        compositeConn.DefPoints.Add(upstream0vCdp);
+        compositeConn.DefPoints.Add(cable50W1Cdp);
+        var indiv0vConn = new Connection { KindOfWire = "IndividualConnection" };
+        indiv0vConn.Properties.CONNECTION_WIRENUMBER = "BU";
+        indiv0vConn.DefPoints.Add(upstream0vCdp);
+        compProj.ConnectionsList.Add(compositeConn);
+        compProj.ConnectionsList.Add(indiv0vConn);
+
+        D.FinishProject(compProj);
+        Check((string)compositeConn.Properties.CONNECTION_WIRENUMBER == "6:BK",
+            "FinishProject must preserve cable core '6:BK' on composite cable connection (got '" + compositeConn.Properties.CONNECTION_WIRENUMBER + "')");
+        Check((string)upstream0vCdp.Properties.CONNECTION_WIRENUMBER == "" &&
+              (string)upstream0vCdp.Properties.CDP_CON_WIRENUMBER == "",
+            "FinishProject must clear conflicting 'BU' stamp on shared upstream CDP so Generate.Connections never overrides cable core");
+        Check((string)upstream0vCdp.Properties.CONNECTION_DESIGNATION == "0V0101",
+            "upstream CDP wire designation '0V0101' must remain intact");
+        Check((string)indiv0vConn.Properties.CONNECTION_WIRENUMBER == "BU",
+            "individual non-cable 0V0101 connection must keep its 'BU' wire color");
+
         // Verify FinishProject clears keyed pending cable crossings in finally even when an exception is thrown!
         string sharedPath = Path.Combine(Path.GetTempPath(), "sim_finish_finally_" + Guid.NewGuid().ToString("N") + ".elk");
         var failingProj = new Project { ProjectLinkFilePath = sharedPath };
@@ -1708,6 +2071,8 @@ class ApiKitNetworkFinishBuildTests(unittest.TestCase):
                         "        return D.PlanSwitchTopologyLayout(g, l, p, 16, 40, 404, 280);\n"
                         "    }\n"
                         "    public static D.CircuitBlockResult Switch(Page page, D.SwitchTopologyConfig cfg) {\n"
+                        "        cfg.AllowProceduralFallback = false;\n"
+                        "        cfg.UseR05CardStyle = true;\n"
                         "        return D.AddEthernetSwitchTopology(page, cfg);\n"
                         "    }\n"
                         "    public static Cable Cable(Page page, D.CableCrossingSpec spec) {\n"

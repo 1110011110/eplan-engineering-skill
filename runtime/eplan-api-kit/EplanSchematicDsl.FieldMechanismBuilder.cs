@@ -200,6 +200,7 @@ namespace EplanEngineering.Runtime
             public PointD TopRight = new PointD(402, 268);
             public double GridMm = 4;
             public int MaxColumnsPerPage = 4;
+            public string[] NoteLines;
             public EplanApiToolkit.CableCoreMap CoreMap = new EplanApiToolkit.CableCoreMap();
             public FieldMechanismEntry[] Entries;
         }
@@ -997,12 +998,23 @@ namespace EplanEngineering.Runtime
                     : config.PageTitlePrefix.Trim();
 
                 var plans = new FieldMechanismPagePlan[pages.Count];
+                double areaWidth = config.TopRight.X - config.BottomLeft.X;
+                bool notesEnabled = config.NoteLines == null ||
+                    config.NoteLines.Any(line => !String.IsNullOrWhiteSpace(line));
                 for (int p = 0; p < pages.Count; p++)
                 {
                     var group = pages[p];
                     int pageNumber = config.StartPageNumber + p * config.PageStep;
                     int totalCols = group.Sum(s => s.Slots);
-                    double[] slotXs = AutoColumns(config.BottomLeft.X, config.TopRight.X, totalCols,
+                    double columnRight = config.TopRight.X;
+                    if (notesEnabled && totalCols <= 2 && areaWidth >= 240.0)
+                    {
+                        double minLeftSpan = (totalCols > 1 ? MinSlotPitchMm : 0.0) + 2.0 * FrameMarginMm + 8.0;
+                        double candidateRight = SnapDown(config.BottomLeft.X + Math.Max(areaWidth * 0.50, minLeftSpan), config.GridMm);
+                        if (config.TopRight.X - candidateRight >= 120.0)
+                            columnRight = candidateRight;
+                    }
+                    double[] slotXs = AutoColumns(config.BottomLeft.X, columnRight, totalCols,
                         config.GridMm, MinSlotPitchMm, MaxSlotPitchMm, FrameMarginMm);
 
                     string defaultStrip = ResolvePageStripTag(config, pageNumber, p);
@@ -1242,10 +1254,25 @@ namespace EplanEngineering.Runtime
                 return cable;
             }
 
-            private static void PlaceFieldBox(Page page, FieldMechanismBatchConfig config,
-                double leftX, double bottomY, double rightX, double topY, string caption)
+            private static double EstimateCaptionWidthMm(string text, double textHeight)
             {
-                double clampedLeft = Math.Max(config.BottomLeft.X + config.GridMm, leftX);
+                if (String.IsNullOrWhiteSpace(text)) return 0.0;
+                double width = 0.0;
+                for (int i = 0; i < text.Length; i++)
+                {
+                    char c = text[i];
+                    width += c > 0x7F ? textHeight * 1.45 : textHeight * 0.78;
+                }
+                return width;
+            }
+
+            private static void PlaceFieldBox(Page page, FieldMechanismBatchConfig config,
+                double minFieldX, double bottomY, double maxFieldX, double topY, string caption)
+            {
+                // Expand left edge -43 mm left of leftmost device (clamped to areaLeft + 2 mm) so long Chinese device tags and descriptions stay completely inside the cyan border.
+                double leftX = minFieldX - 43.0;
+                double rightX = maxFieldX + 8.0;
+                double clampedLeft = Math.Max(config.BottomLeft.X + 2.0, leftX);
                 double clampedRight = Math.Min(config.TopRight.X - config.GridMm, rightX);
                 if (clampedRight <= clampedLeft + config.GridMm)
                 {
@@ -1255,12 +1282,38 @@ namespace EplanEngineering.Runtime
                 var bl = new PointD(clampedLeft, bottomY);
                 var tr = new PointD(clampedRight, topY);
                 if (!String.IsNullOrWhiteSpace(config.Plant) && !String.IsNullOrWhiteSpace(config.FieldLocation))
-                    AddFieldLocationBox(page, config.Plant.Trim(), config.FieldLocation.Trim(), bl, tr, caption);
+                {
+                    // Pass null caption to AddFieldLocationBox so we place the caption strictly clear of vertical wires.
+                    AddFieldLocationBox(page, config.Plant.Trim(), config.FieldLocation.Trim(), bl, tr, null);
+                }
                 else
                 {
                     EplanApiToolkit.DashedRectC(page, bl, tr, 4, 0.18, 2.5, 1.5);
-                    if (!String.IsNullOrWhiteSpace(caption))
-                        AddZoneLabel(page, caption, new PointD(bl.X + 2.0, tr.Y - 2.0), 1.6);
+                }
+
+                if (!String.IsNullOrWhiteSpace(caption))
+                {
+                    string cleanCap = caption.Trim();
+                    double estWidth = EstimateCaptionWidthMm(cleanCap, 1.55);
+                    double leftClearSpan = minFieldX - (clampedLeft + 4.0) - 1.5;
+                    double rightClearSpan = (clampedRight - 4.0) - maxFieldX - 1.5;
+                    G.Text lbl;
+                    if (estWidth <= leftClearSpan)
+                    {
+                        lbl = AddZoneLabel(page, cleanCap, new PointD(clampedLeft + 4.0, tr.Y - 5.5), 1.55);
+                        lbl.Justification = G.TextBase.JustificationType.TopLeft;
+                    }
+                    else if (estWidth <= rightClearSpan)
+                    {
+                        lbl = AddZoneLabel(page, cleanCap, new PointD(clampedRight - 4.0, tr.Y - 2.0), 1.55);
+                        lbl.Justification = G.TextBase.JustificationType.TopRight;
+                    }
+                    else
+                    {
+                        // Bottom wire-free margin inside cyan box strictly below FieldTurnY.
+                        lbl = AddZoneLabel(page, cleanCap, new PointD(clampedLeft + 4.0, bl.Y + 2.0), 1.55);
+                        lbl.Justification = G.TextBase.JustificationType.BottomLeft;
+                    }
                 }
             }
 
@@ -1541,7 +1594,7 @@ namespace EplanEngineering.Runtime
                 }
 
                 string boxCaption = String.IsNullOrWhiteSpace(c.StationName) ? baseDesc : c.StationName.Trim();
-                PlaceFieldBox(page, config, minFieldX - 12.0, bands.FieldBoxBottom, maxFieldX + 8.0,
+                PlaceFieldBox(page, config, minFieldX, bands.FieldBoxBottom, maxFieldX,
                     bands.FieldBoxTop, boxCaption);
                 return result;
             }
@@ -1717,7 +1770,7 @@ namespace EplanEngineering.Runtime
                 }
 
                 string boxCaption = String.IsNullOrWhiteSpace(c.StationName) ? valveDesc : c.StationName.Trim();
-                PlaceFieldBox(page, config, minFieldX - 12.0, bands.FieldBoxBottom, maxFieldX + 8.0,
+                PlaceFieldBox(page, config, minFieldX, bands.FieldBoxBottom, maxFieldX,
                     bands.FieldBoxTop, boxCaption);
                 return result;
             }
@@ -1785,7 +1838,7 @@ namespace EplanEngineering.Runtime
                 }
 
                 string caption = String.IsNullOrWhiteSpace(c.ClusterName) ? "现场检测传感器簇" : c.ClusterName.Trim();
-                PlaceFieldBox(page, config, minFieldX - 12.0, bands.FieldBoxBottom, maxFieldX + 8.0,
+                PlaceFieldBox(page, config, minFieldX, bands.FieldBoxBottom, maxFieldX,
                     bands.FieldBoxTop, caption);
                 return result;
             }
@@ -2075,9 +2128,238 @@ namespace EplanEngineering.Runtime
                     maxFieldX = Math.Max(maxFieldX, sigXs[sigCount - 1] + 4.0);
                 }
 
-                PlaceFieldBox(page, config, minFieldX - 12.0, bands.FieldBoxBottom, maxFieldX + 8.0,
+                PlaceFieldBox(page, config, minFieldX, bands.FieldBoxBottom, maxFieldX,
                     bands.FieldBoxTop, zoneLabel);
                 return result;
+            }
+
+            private static void SetTextColor(G.Text text, short colorId)
+            {
+                if (text == null) return;
+                var p = text.Pen;
+                text.Pen = new G.Pen(colorId, p.StyleId, 1.0, p.Width, p.LineEndType);
+            }
+
+            private static string[] BuildAutoSparseNoteLines(FieldMechanismBatchConfig config,
+                FieldMechanismPagePlan plan, string defaultStripTag, out string title)
+            {
+                title = plan.Title + " 配电说明";
+                var bullets = new List<string>();
+                for (int k = 0; k < plan.EntryIndices.Length; k++)
+                {
+                    var entry = config.Entries[plan.EntryIndices[k]];
+                    switch (entry.Kind)
+                    {
+                        case FieldMechanismKind.DoubleCoilCylinder:
+                            {
+                                var c = entry.DoubleCoilCylinder;
+                                string name = String.IsNullOrWhiteSpace(c.StationName) ? VisibleTag(c.ValveTag) : c.StationName.Trim();
+                                bullets.Add(name + " (" + VisibleTag(c.ValveTag) + "): " +
+                                    c.ExtendDoNet.Trim() + " / " + c.RetractDoNet.Trim() + "，公共端 " + c.CommonNet.Trim());
+                                string len = String.IsNullOrWhiteSpace(c.CableLength) ? "" : " (" + c.CableLength.Trim() + ")";
+                                bullets.Add("阀电缆 " + VisibleTag(c.CableTag) + ": " + c.CableType.Trim() + len);
+                            }
+                            break;
+                        case FieldMechanismKind.SingleCoilValve:
+                            {
+                                var c = entry.SingleCoilValve;
+                                var v = c.Valve;
+                                string name = String.IsNullOrWhiteSpace(c.StationName) ? VisibleTag(v.DeviceTag) : c.StationName.Trim();
+                                string relayPart = v.Relay != null ? "，中继 " + VisibleTag(v.Relay.Tag) : "";
+                                bullets.Add(name + " (" + VisibleTag(v.DeviceTag) + "): " +
+                                    v.DoNet.Trim() + " / " + v.CommonNet.Trim() + relayPart);
+                                if (v.Cable != null)
+                                {
+                                    string len = v.Cable.LengthMeters.HasValue
+                                        ? " (" + v.Cable.LengthMeters.Value.ToString("0.#", CultureInfo.InvariantCulture) + " m)"
+                                        : "";
+                                    bullets.Add("阀电缆 " + VisibleTag(v.Cable.Tag) + ": " + v.Cable.Type.Trim() + len);
+                                }
+                            }
+                            break;
+                        case FieldMechanismKind.SensorCluster:
+                            {
+                                var c = entry.SensorCluster;
+                                string name = String.IsNullOrWhiteSpace(c.ClusterName) ? "现场传感器簇" : c.ClusterName.Trim();
+                                bullets.Add(name + " (" + plan.SubCount[k].ToString(CultureInfo.InvariantCulture) +
+                                    " 路检测): 供电 " + c.PositiveNet.Trim() + " / " + c.ZeroNet.Trim());
+                                if (!String.IsNullOrWhiteSpace(c.CableTag))
+                                {
+                                    string len = String.IsNullOrWhiteSpace(c.CableLength) ? "" : " (" + c.CableLength.Trim() + ")";
+                                    bullets.Add("传感电缆 " + VisibleTag(c.CableTag) + ": " + c.CableType.Trim() + len);
+                                }
+                            }
+                            break;
+                        case FieldMechanismKind.HeaterZone:
+                            {
+                                var c = entry.HeaterZone;
+                                string name = String.IsNullOrWhiteSpace(c.ZoneName) ? VisibleTag(c.HeaterTag) : c.ZoneName.Trim();
+                                bullets.Add(name + " (" + VisibleTag(c.HeaterTag) + "): " +
+                                    String.Join("/", c.AcFeedNets.Select(n => n.Trim()).ToArray()) + " + " +
+                                    c.EarthNet.Trim() + " 直通保护接地，SSR " + VisibleTag(c.SsrTag));
+                                string len = String.IsNullOrWhiteSpace(c.CableLength) ? "" : " (" + c.CableLength.Trim() + ")";
+                                bullets.Add("加热电缆 " + VisibleTag(c.CableTag) + ": " + c.CableType.Trim() + len);
+                            }
+                            break;
+                    }
+                }
+                if (!String.IsNullOrWhiteSpace(defaultStripTag))
+                    bullets.Add("本页端子排: " + VisibleTag(defaultStripTag) + "，按图纸线号与端子序号就近接线。");
+                return bullets.ToArray();
+            }
+
+            private static bool HasExplicitNoteLines(FieldMechanismBatchConfig config)
+            {
+                return config != null && config.NoteLines != null &&
+                    config.NoteLines.Any(l => !String.IsNullOrWhiteSpace(l));
+            }
+
+            private static void DrawDensePageHorizontalNoteBand(Page page, FieldMechanismBatchConfig config,
+                FieldMechanismPagePlan plan, VerticalBands bands)
+            {
+                if (!HasExplicitNoteLines(config)) return;
+                var cleaned = config.NoteLines
+                    .Where(l => !String.IsNullOrWhiteSpace(l))
+                    .Select(l => l.Trim())
+                    .ToArray();
+                if (cleaned.Length == 0) return;
+
+                double bandBottom = config.BottomLeft.Y + 2.0;
+                double bandTop = bands.FieldBoxBottom - 2.0;
+                if (bandTop - bandBottom < 9.0) return;
+
+                double bandLeft = config.BottomLeft.X + bands.Grid;
+                double bandRight = config.TopRight.X - bands.Grid;
+                if (bandRight - bandLeft < 80.0) return;
+
+                var border = new G.Rectangle();
+                border.Create(page);
+                border.SetArea(new PointD(bandLeft, bandBottom), new PointD(bandRight, bandTop));
+                border.Pen = new G.Pen(0, 0, 1.0, 0.25, border.Pen.LineEndType);
+
+                var formattedBullets = cleaned.Select(b =>
+                    (b.StartsWith("·", StringComparison.Ordinal) || b.StartsWith("-", StringComparison.Ordinal))
+                        ? b : "· " + b).ToArray();
+
+                double bandH = bandTop - bandBottom;
+                if (bandH >= 13.0)
+                {
+                    if (formattedBullets.Length == 1)
+                    {
+                        var row = AddZoneLabel(page, formattedBullets[0],
+                            new PointD(bandLeft + 4.0, (bandBottom + bandTop) / 2.0), 1.45);
+                        row.Justification = G.TextBase.JustificationType.MiddleLeft;
+                        SetTextColor(row, 5);
+                    }
+                    else if (formattedBullets.Length == 2)
+                    {
+                        var row1 = AddZoneLabel(page, formattedBullets[0],
+                            new PointD(bandLeft + 4.0, bandTop - 3.0), 1.45);
+                        row1.Justification = G.TextBase.JustificationType.TopLeft;
+                        SetTextColor(row1, 5);
+                        var row2 = AddZoneLabel(page, formattedBullets[1],
+                            new PointD(bandLeft + 4.0, bandTop - 9.0), 1.45);
+                        row2.Justification = G.TextBase.JustificationType.TopLeft;
+                        SetTextColor(row2, 5);
+                    }
+                    else
+                    {
+                        int split = (formattedBullets.Length + 1) / 2;
+                        var row1 = AddZoneLabel(page, String.Join("    ", formattedBullets.Take(split).ToArray()),
+                            new PointD(bandLeft + 4.0, bandTop - 3.0), 1.4);
+                        row1.Justification = G.TextBase.JustificationType.TopLeft;
+                        SetTextColor(row1, 5);
+                        var row2 = AddZoneLabel(page, String.Join("    ", formattedBullets.Skip(split).ToArray()),
+                            new PointD(bandLeft + 4.0, bandTop - 9.0), 1.4);
+                        row2.Justification = G.TextBase.JustificationType.TopLeft;
+                        SetTextColor(row2, 5);
+                    }
+                }
+                else
+                {
+                    string single = String.Join("    ", formattedBullets);
+                    var row = AddZoneLabel(page, single, new PointD(bandLeft + 4.0, (bandBottom + bandTop) / 2.0), 1.4);
+                    row.Justification = G.TextBase.JustificationType.MiddleLeft;
+                    SetTextColor(row, 5);
+                }
+            }
+
+            private static void DrawSparsePageNoteBox(Page page, FieldMechanismBatchConfig config,
+                FieldMechanismPagePlan plan, VerticalBands bands, string defaultStripTag)
+            {
+                if (plan.SlotXs == null || plan.SlotXs.Length == 0) return;
+                if (plan.TotalColumns > 2)
+                {
+                    DrawDensePageHorizontalNoteBand(page, config, plan, bands);
+                    return;
+                }
+                double areaWidth = config.TopRight.X - config.BottomLeft.X;
+                if (areaWidth < 240.0) return;
+
+                string title;
+                string[] bullets;
+                if (config.NoteLines != null)
+                {
+                    var cleaned = config.NoteLines
+                        .Where(l => !String.IsNullOrWhiteSpace(l))
+                        .Select(l => l.Trim())
+                        .ToArray();
+                    if (cleaned.Length == 0) return;
+                    if (cleaned.Length >= 2 && !cleaned[0].StartsWith("·", StringComparison.Ordinal) &&
+                        !cleaned[0].StartsWith("-", StringComparison.Ordinal))
+                    {
+                        title = cleaned[0];
+                        bullets = cleaned.Skip(1).ToArray();
+                    }
+                    else
+                    {
+                        title = plan.Title + " 配电说明";
+                        bullets = cleaned;
+                    }
+                }
+                else
+                {
+                    bullets = BuildAutoSparseNoteLines(config, plan, defaultStripTag, out title);
+                }
+                if (bullets.Length == 0) return;
+
+                double contentRight = plan.SlotXs.Max() + 26.0;
+                double noteLeft = Math.Max(contentRight + 14.0, (config.BottomLeft.X + config.TopRight.X) / 2.0 - 4.0);
+                double noteRight = config.TopRight.X - 6.0;
+                if (noteRight - noteLeft < 100.0) return;
+
+                double lineStep = 8.5;
+                double boxHeight = Math.Max(48.0, 15.0 + bullets.Length * lineStep);
+                double centerY = (bands.TermY + bands.FieldBoxTop) / 2.0 + 16.0;
+                double noteBottom = Math.Max(config.BottomLeft.Y + 8.0, centerY - boxHeight / 2.0);
+                double noteTop = noteBottom + boxHeight;
+                if (noteTop > config.TopRight.Y - 8.0)
+                {
+                    noteTop = config.TopRight.Y - 8.0;
+                    noteBottom = Math.Max(config.BottomLeft.Y + 8.0, noteTop - boxHeight);
+                }
+                if (noteTop - noteBottom < 30.0) return;
+
+                var border = new G.Rectangle();
+                border.Create(page);
+                border.SetArea(new PointD(noteLeft, noteBottom), new PointD(noteRight, noteTop));
+                border.Pen = new G.Pen(0, 0, 1.0, 0.25, border.Pen.LineEndType);
+
+                var titleLabel = AddZoneLabel(page, title, new PointD(noteLeft + 5.0, noteTop - 4.0), 1.9);
+                titleLabel.Justification = G.TextBase.JustificationType.TopLeft;
+                SetTextColor(titleLabel, 5);
+
+                for (int i = 0; i < bullets.Length; i++)
+                {
+                    double y = noteTop - 13.0 - i * lineStep;
+                    if (y < noteBottom + 4.0) break;
+                    string line = bullets[i];
+                    if (!line.StartsWith("·", StringComparison.Ordinal) && !line.StartsWith("-", StringComparison.Ordinal))
+                        line = "· " + line;
+                    var rowLabel = AddZoneLabel(page, line, new PointD(noteLeft + 5.0, y), 1.55);
+                    rowLabel.Justification = G.TextBase.JustificationType.TopLeft;
+                    SetTextColor(rowLabel, 5);
+                }
             }
 
             // =========================================================================
@@ -2101,6 +2383,29 @@ namespace EplanEngineering.Runtime
                 for (int p = 0; p < plans.Length; p++)
                 {
                     var plan = plans[p];
+                    var pageBands = bands;
+                    if (plan.TotalColumns > 2 && HasExplicitNoteLines(config) &&
+                        bands.FieldTurnY - config.BottomLeft.Y >= 24.0)
+                    {
+                        double reservedFieldBottom = SnapUp(config.BottomLeft.Y + 18.0, bands.Grid);
+                        if (reservedFieldBottom <= bands.FieldTurnY - 6.0)
+                        {
+                            pageBands = new VerticalBands
+                            {
+                                Grid = bands.Grid,
+                                RefTopY = bands.RefTopY,
+                                CabTopY = bands.CabTopY,
+                                CabMidY = bands.CabMidY,
+                                TermY = bands.TermY,
+                                ShieldY = bands.ShieldY,
+                                CableY = bands.CableY,
+                                FieldBoxTop = bands.FieldBoxTop,
+                                FieldDevY = bands.FieldDevY,
+                                FieldTurnY = bands.FieldTurnY,
+                                FieldBoxBottom = reservedFieldBottom
+                            };
+                        }
+                    }
                     string counter = plan.PageNumber.ToString(CultureInfo.InvariantCulture);
                     var page = CreatePage(project, config.Plant, config.Location, counter, plan.Title, frame: config.Frame);
                     pages.Add(page);
@@ -2123,20 +2428,20 @@ namespace EplanEngineering.Runtime
                         {
                             case FieldMechanismKind.DoubleCoilCylinder:
                                 block = DrawDoubleCoilCylinder(page, config, entry.DoubleCoilCylinder,
-                                    sliceXs, bands, defaultStripTag, pageStrips, crossNets, crossNetSet);
+                                    sliceXs, pageBands, defaultStripTag, pageStrips, crossNets, crossNetSet);
                                 break;
                             case FieldMechanismKind.SingleCoilValve:
                                 block = DrawSingleCoilValve(page, config, entry.SingleCoilValve,
-                                    sliceXs, bands, defaultStripTag, pageStrips, crossNets, crossNetSet);
+                                    sliceXs, pageBands, defaultStripTag, pageStrips, crossNets, crossNetSet);
                                 break;
                             case FieldMechanismKind.SensorCluster:
                                 block = DrawSensorClusterSlice(page, config, entry.SensorCluster,
                                     plan.SubStart[k], plan.SubCount[k], plan.IsClusterContinuation[k],
-                                    sliceXs, bands, defaultStripTag, pageStrips, crossNets, crossNetSet);
+                                    sliceXs, pageBands, defaultStripTag, pageStrips, crossNets, crossNetSet);
                                 break;
                             case FieldMechanismKind.HeaterZone:
                                 block = DrawHeaterZone(page, config, entry.HeaterZone,
-                                    sliceXs, bands, defaultStripTag, pageStrips, crossNets, crossNetSet);
+                                    sliceXs, pageBands, defaultStripTag, pageStrips, crossNets, crossNetSet);
                                 break;
                             default:
                                 throw new ArgumentOutOfRangeException("Kind");
@@ -2152,6 +2457,8 @@ namespace EplanEngineering.Runtime
                             plan.Title + "端子排");
                         if (strip != null) strips.Add(strip);
                     }
+
+                    DrawSparsePageNoteBox(page, config, plan, pageBands, defaultStripTag);
                 }
 
                 return new FieldMechanismBatchResult
