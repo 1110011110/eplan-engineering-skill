@@ -4,9 +4,13 @@
 
 把工业自动化电气图从资料收集推进到原生 EPLAN 工程验收。内置默认 A4 制图标准、R01 Excel 模板、三级部件解析与 Data Portal 精确查号、原生 API 构造器与 PDF 视觉门禁。[Full English guide](README_EN.md)
 
-## 工作流与 v2.6.0 默认标杆
+## 工作流与 v2.6.0 更新摘要
 
-旧图重绘先用 `extract_legacy_pdf.py` 建源图清单；全新设计从 R01 起步。`v2.6.0` 全链路通用构造器默认直接对齐[九张参考标杆图](examples/r05-reference/README.md)（`/2` 防重叠走线+汇总框、`/10` 下进线+高压警示框、`/20` 左 AC 空开+PSU+双序梳斜杠线规+右说明、`/50` 分区伺服+双束线+现场盒+线束核对、`/105` 原厂 `RT=1`+粗框卡、`/150` 双区 I/O+右电源针、`/200` 现场回路+右说明、`/600` 左中安全继电器+顶 24V+右竖 STO+说明、`/800` 原厂 `RT=6`+40×60 斜叉线槽+导轨+交错项号、`/805` 柜门 DXF+装配说明）。通用或纯文本模型首选免 C# 蓝图总编排（`compile_r01_to_blueprint.py` + `build-project-dsl`），也可用规格批量生成（`generate-pages`）或 C# 5 定制（`run-builder`），共用同一发布门禁。
+- **默认输出对齐 R05 工业标杆**：全链路通用构造器默认按[九张参考标杆图](examples/r05-reference/README.md)排版（`/2` 防重叠走线+汇总框、`/10` 下进线+高压警示框、`/20` 左 AC 空开+原厂 `RT=1` PSU+双序梳斜杠线规+右说明、`/50` 分区伺服+双束线+现场盒+线束核对+复合电缆芯号保护、`/105` 原厂 `RT=1` 丝印去重叠+粗框卡、`/150` 双区 I/O+右电源针、`/200` 现场回路+右说明、`/600` 紧凑安全继电器+顶 24V+右竖 STO、`/800` 原厂 PXF 1.23 / 嵌套 Group `RT=6`+40×60 斜叉线槽+导轨+交错项号、`/805` 柜门 DXF+装配说明）。
+- **缺件严禁静默降级手绘**：`resolve_parts.py`（退出码 `3`、`0` 宏落盘）与 `build-project-dsl`（建页前预检 + 原子回滚 `0` 页残留）默认禁用程序化降级，缺件必须暂停询问用户决策；仅获明确授权传入 `--user-approved-procedural` / `--allow-procedural-fallback` 才允许按手册纯矢量绘制。
+- **SKILL 大幅精简与实机验收**：[SKILL.md](SKILL.md) 精简至 **66 行 / 8.45 KB（-55%）**；预编译 `v2.6.0` 运行时通过 EPLAN 2027/2025 5 路零警告确定性编译、460 项单测与 7/7 独立实机 QA 门禁（完整记录见 [CHANGELOG.md](CHANGELOG.md) 与 [BUILD_PROVENANCE.md](runtime/prebuilt/eplan2027/BUILD_PROVENANCE.md)）。
+
+旧图重绘先用 `extract_legacy_pdf.py` 建源图清单；全新设计从 R01 起步。通用或纯文本模型首选免 C# 蓝图总编排（`compile_r01_to_blueprint.py` + `build-project-dsl`），也可用规格批量生成（`generate-pages`）或 C# 5 定制（`run-builder`），共用同一发布门禁。
 
 ~~~mermaid
 flowchart LR
