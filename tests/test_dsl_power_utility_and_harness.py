@@ -62,6 +62,7 @@ namespace Eplan.EplApi.DataModel.Graphics
         public AnyPropertyId DisplayedProperty;
         public PointD Location;
         public double Height;
+        public double Rotation;
         public TextBase.JustificationType Justification;
         public bool IsVisible = true;
         public bool IsDocked;
@@ -74,6 +75,7 @@ namespace Eplan.EplApi.DataModel.Graphics
         public PointD Location;
         public double Rotation;
         public double Height;
+        public TextBase.JustificationType Justification;
     }
 }
 
@@ -136,6 +138,7 @@ namespace Eplan.EplApi.DataModel
     {
         private static int nextId;
         public readonly int ObjectIdentifier = ++nextId;
+        public bool IsValid = true;
         public string Name;
         public string Symbol;
         public string Library;
@@ -147,6 +150,7 @@ namespace Eplan.EplApi.DataModel
         public bool UseLocalPropertyPlacements;
         public readonly List<G.PropertyPlacement> PropertyPlacements = new List<G.PropertyPlacement>();
         public void SwitchLocalPropertyPlacements(bool local) { UseLocalPropertyPlacements = local; }
+        public void Remove() { IsValid = false; }
     }
 
     public class Function : SymbolReference
@@ -276,6 +280,10 @@ namespace EplanEngineering.Runtime
             public PointD BottomLeft, TopRight;
             public double GridMm = 4;
             public int Group = 1;
+            public string NetPrefix;
+            public bool AllowZeroSpareBranches;
+            public string InputBlockLabel = "TB1";
+            public string OutputBlockLabel = "TB2";
             public PowerCombLayoutStyle LayoutStyle = PowerCombLayoutStyle.R05Industrial;
             public string AcBreakerTag, SupplyTag, DcBreakerTag, StripTag;
             public string AcBreakerPart, SupplyPart, DcBreakerPart;
@@ -291,6 +299,38 @@ namespace EplanEngineering.Runtime
             public string[] NoteLines;
             public string ReturnGroupCaption, PositiveGroupCaption;
             public PowerCombBranch[] Branches;
+        }
+
+        public static bool StubBadIecPinGeometry;
+
+        private static bool IsWideCjkChar(char ch)
+        {
+            return (ch >= '\u4E00' && ch <= '\u9FFF') || (ch >= '\u3400' && ch <= '\u4DBF') ||
+                   (ch >= '\u3000' && ch <= '\u303F') || (ch >= '\uFF00' && ch <= '\uFFEF');
+        }
+
+        internal static double EstimateTextWidthMm(string text, double heightMm)
+        {
+            if (String.IsNullOrEmpty(text) || !(heightMm > 0)) return 0.0;
+            double maxW = 0.0;
+            foreach (string rawLine in text.Replace("\r\n", "\n").Replace('\r', '\n').Split('\n'))
+            {
+                double lineW = 0.0;
+                for (int i = 0; i < rawLine.Length; i++)
+                    lineW += (IsWideCjkChar(rawLine[i]) ? 1.45 : 0.78) * heightMm;
+                if (lineW > maxW) maxW = lineW;
+            }
+            return maxW;
+        }
+
+        internal static double FitTextHeightMm(string text, double maxWidthMm, double preferredHeightMm, double minHeightMm = 1.2)
+        {
+            if (!(preferredHeightMm > 0)) return minHeightMm > 0 ? minHeightMm : 1.2;
+            double floor = minHeightMm > 0 ? Math.Min(minHeightMm, preferredHeightMm) : 1.0;
+            if (String.IsNullOrWhiteSpace(text) || !(maxWidthMm > 0)) return preferredHeightMm;
+            double w = EstimateTextWidthMm(text, preferredHeightMm);
+            if (w <= maxWidthMm || w <= 0) return preferredHeightMm;
+            return Math.Max(floor, Math.Min(preferredHeightMm, preferredHeightMm * (maxWidthMm / w)));
         }
 
         public static Page CreatePage(Project project, string plant, string location, string counter, string title,
@@ -319,31 +359,47 @@ namespace EplanEngineering.Runtime
             }
             else if (symbol == "T")
             {
-                createdPins = new[]
-                {
-                    new PinBase(0, 8, PinBase.Directions.Up), new PinBase(16, 8, PinBase.Directions.Up),
-                    new PinBase(0, -8, PinBase.Directions.Down), new PinBase(16, -8, PinBase.Directions.Down)
-                };
+                createdPins = StubBadIecPinGeometry
+                    ? new[] { new PinBase(0, 8, PinBase.Directions.Left), new PinBase(16, 8, PinBase.Directions.Right), new PinBase(0, -8, PinBase.Directions.Left), new PinBase(16, -8, PinBase.Directions.Right) }
+                    : new[]
+                    {
+                        new PinBase(0, 8, PinBase.Directions.Up), new PinBase(16, 8, PinBase.Directions.Up),
+                        new PinBase(0, -8, PinBase.Directions.Down), new PinBase(16, -8, PinBase.Directions.Down)
+                    };
             }
             else if (symbol == "XU")
             {
-                createdPins = new[]
-                {
-                    new PinBase(0, 4, PinBase.Directions.Up),
-                    new PinBase(8, 4, PinBase.Directions.Up),
-                    new PinBase(16, 4, PinBase.Directions.Up)
-                };
+                createdPins = StubBadIecPinGeometry
+                    ? new[] { new PinBase(0, 4, PinBase.Directions.Left), new PinBase(8, 4, PinBase.Directions.Right), new PinBase(16, 4, PinBase.Directions.Down) }
+                    : new[]
+                    {
+                        new PinBase(0, 4, PinBase.Directions.Up),
+                        new PinBase(8, 4, PinBase.Directions.Up),
+                        new PinBase(16, 4, PinBase.Directions.Up)
+                    };
             }
             else if (symbol == "M1_1")
             {
-                createdPins = new[]
-                {
-                    new PinBase(0, 4, PinBase.Directions.Up),
-                    new PinBase(0, -4, PinBase.Directions.Down),
-                    new PinBase(8, 0, PinBase.Directions.Up)
-                };
+                createdPins = StubBadIecPinGeometry
+                    ? new[] { new PinBase(0, 4, PinBase.Directions.Left), new PinBase(0, -4, PinBase.Directions.Right), new PinBase(8, 0, PinBase.Directions.Right) }
+                    : new[]
+                    {
+                        new PinBase(0, 4, PinBase.Directions.Up),
+                        new PinBase(0, -4, PinBase.Directions.Down),
+                        new PinBase(8, 0, PinBase.Directions.Up)
+                    };
             }
-            else if (symbol == "M1" || symbol == "H" || symbol == "R" || symbol == "S" || symbol == "O")
+            else if (symbol == "M1" || symbol == "H" || symbol == "R")
+            {
+                createdPins = StubBadIecPinGeometry
+                    ? new[] { new PinBase(0, 4, PinBase.Directions.Left), new PinBase(0, -4, PinBase.Directions.Right) }
+                    : new[]
+                    {
+                        new PinBase(0, 4, PinBase.Directions.Up),
+                        new PinBase(0, -4, PinBase.Directions.Down)
+                    };
+            }
+            else if (symbol == "S" || symbol == "O")
             {
                 createdPins = new[]
                 {
@@ -908,6 +964,22 @@ public static class PowerUtilityHarnessDriver
             Check(res.Pages[1].Location == "b01" && res.Pages[1].Counter == "20" && res.Pages[1].PowerCombCallCount == 0, "SubDist dedicated page");
             Check(res.Pages[2].Location == "c01" && res.Pages[2].Counter == "21" && res.Pages[2].PowerCombCallCount == 1, "PSU2 page");
             Check(res.Pages[3].Location == "c02" && res.Pages[3].Counter == "20" && res.Pages[3].PowerCombCallCount == 1, "PSU3 page in c02");
+            // Multi-cabinet Group=1 auto-qualification: c01 stays unqualified, c02 auto-qualifies "=P1+c02-" preventing global net shorts!
+            Check(String.IsNullOrEmpty(res.Pages[0].LastCombConfig.NetPrefix), "First cabinet c01 Group=1 stays unqualified");
+            Check(res.Pages[3].LastCombConfig.NetPrefix == "=P1+c02-", "Second cabinet c02 sharing Group=1 auto-qualifies NetPrefix");
+            Check(res.AllocatedDesignations.Contains("=P1+c02-24V01") && res.AllocatedDesignations.Contains("=P1+c02-24V0101"),
+                "c02 allocated 24V nets qualified with =P1+c02- to prevent cross-cabinet shorts");
+
+            // Negative validation: explicit duplicate (NetPrefix, Group) across two cabinets must be rejected.
+            Reject(() => D.ValidatePower24VTreeConfig(new D.Power24VTreeConfig
+            {
+                Plant = "P1", BottomLeft = new PointD(20, 40), TopRight = new PointD(380, 260),
+                Supplies = new[]
+                {
+                    new D.Power24VSupplyUnitConfig { Location = "c01", Title = "PSU1", Group = 1, NetPrefix = "SHARED_", Comb = MakeComb("c01", 1, 20, "1") },
+                    new D.Power24VSupplyUnitConfig { Location = "c02", Title = "PSU2", Group = 1, NetPrefix = "SHARED_", Comb = MakeComb("c02", 1, 20, "1") }
+                }
+            }), "explicit duplicate global (NetPrefix, Group) across cabinets");
 
             // Check 3rd-level sub-distribution page interruptions and star flags.
             var subPage = res.Pages[1];
@@ -1113,6 +1185,30 @@ public static class PowerUtilityHarnessDriver
             Check(batchRes.Pages.Length == 1 && batchRes.Pages[0].FinalizedStrips.Count == 0, "No strip finalized when StripTag omitted");
             Check(batchRes.TerminalStrips.Length == 0, "Zero TerminalStrips when StripTag omitted");
 
+            // Verify orphaned IEC symbols are removed (IsValid == false) before fallback boxes in Transformer/Socket/Load!
+            D.StubBadIecPinGeometry = true;
+            try
+            {
+                var fbCfg = MakeFullUtility();
+                fbCfg.FanBreakerPoles = 2;
+                fbCfg.HeaterBreakerPoles = 2;
+                fbCfg.HeaterPins = new[] { "1", "2", "PE" };
+                var fbPage = D.CreatePage(proj, "P1", "c01", "16", "Fallback Orphan Guard");
+                var fbRes = D.AddCabinetUtilityPage(fbPage, fbCfg);
+                Check(fbRes.Functions.OfType<BoxedDevice>().Count() >= 4, "Fallback boxes placed for transformer, light, socket, fan, heater");
+                // Zero orphaned valid T, XU, H, M1_1, M1, R symbols left on page underneath fallback boxes!
+                var orphaned = fbPage.AllPlacements.Where(p => p.IsValid &&
+                    (p.Symbol == "T" || p.Symbol == "XU" || p.Symbol == "H" || p.Symbol == "M1_1" || p.Symbol == "M1" || p.Symbol == "R")).ToArray();
+                Check(orphaned.Length == 0, "Orphaned IEC symbols must be removed before placing fallback boxes, found: " + orphaned.Length);
+                // 3-pin Fan & 3-pin Heater with 2P breaker must have clean horizontal separation (no overlap).
+                Check(fbRes.Ports["heater.L"].X > fbRes.Ports["fan.PE"].X + 16.0,
+                    "3-pin 2P fan slot width must keep heater column strictly clear of fan PE lane");
+            }
+            finally
+            {
+                D.StubBadIecPinGeometry = false;
+            }
+
             // Negative validations.
             Reject(() => { var bad = MakeFullUtility(); bad.IncomingPhaseNet = "PE"; D.ValidateCabinetUtilityConfig(bad); }, "PE on phase net");
             Reject(() => { var bad = MakeFullUtility(); bad.EarthNet = "N2"; D.ValidateCabinetUtilityConfig(bad); }, "Non-PE on EarthNet");
@@ -1184,11 +1280,38 @@ public static class PowerUtilityHarnessDriver
                 }
             }
 
-            // Shield drain to PE verified.
+            // Shield drain to PE verified (outermost shield strand snapped to grid).
             Check(res.Ports.ContainsKey("shield.drain") && res.Ports.ContainsKey("shield.pe"), "Shield drain ports recorded");
+            Check(Math.Abs(res.Ports["shield.drain"].Y % 4.0) < 0.001 && Math.Abs(res.Ports["shield.pe"].Y % 4.0) < 0.001,
+                "Outermost shield drain Y must be snapped to 4 mm grid");
             Check(res.Interruptions.Any(ip => ip.Name == "PE"), "Shield PE interruption placed");
             Check(page.AllPlacements.OfType<ConnectionDefinitionPoint>().Any(w => w.Name == "PE" && w.Color == "GNYE"),
                 "Shield drain wire colored GNYE");
+            // Connector captions must use MiddleRight justification.
+            var srcConnLbl = page.Labels.Single(l => l.Content == cfg.SourceConnectorTag);
+            var tgtConnLbl = page.Labels.Single(l => l.Content == cfg.TargetConnectorTag);
+            Check(srcConnLbl.Justification == Eplan.EplApi.DataModel.Graphics.TextBase.JustificationType.MiddleRight &&
+                  tgtConnLbl.Justification == Eplan.EplApi.DataModel.Graphics.TextBase.JustificationType.MiddleRight,
+                "SourceConnectorTag and TargetConnectorTag labels must use MiddleRight justification");
+
+            // Interior shield strand (index 2 of 6) + narrow pitch (12 strands on narrow frame):
+            // (a) STRANDCONNECTOR_DESIGNATION rotated 90 degrees when pitch < 16 mm
+            // (b) Interior shield drain routes via top outer lane strictly ABOVE srcBoxTop on 4 mm grid (never cutting across strands!)
+            var interiorCfg = MakeSixPinAviationHarness(true, false);
+            interiorCfg.CableTag = "=P1+c01-222W1";
+            interiorCfg.BottomLeft = new PointD(20, 40);
+            interiorCfg.TopRight = new PointD(180, 260); // usable width 88 mm -> strandPitch = 12 mm < 16 mm
+            interiorCfg.Strands[2].IsShield = true;
+            interiorCfg.Strands[2].SignalName = "SH_INT";
+            var pInterior = D.CreatePage(proj, "P1", "c01", "222", "Interior Shield & Narrow Pitch");
+            var rInterior = D.AddMultiPinHarness(pInterior, interiorCfg);
+            var intSrcBox = rInterior.Functions.OfType<BoxedDevice>().First();
+            Check(rInterior.Ports["shield.drain"].Y > intSrcBox.TopRight.Y && Math.Abs(rInterior.Ports["shield.drain"].Y % 4.0) < 0.001,
+                "Interior shield drain must route on grid-snapped top outer lane ABOVE srcBoxTop, never cutting across strands");
+            Check(rInterior.Ports.ContainsKey("shield.pin"), "Interior shield places upward SH_PE DCP pin on top of source box");
+            var intStrands = pInterior.AllPlacements.OfType<StrandConnector>().ToArray();
+            Check(intStrands.All(sc => sc.PropertyPlacements.Any(p => p.IsVisible && p.DisplayedProperty.AsInt == 19070 && Math.Abs(p.Rotation - Math.PI / 2.0) < 0.001)),
+                "Narrow-pitch harness must rotate STRANDCONNECTOR_DESIGNATION by 90 degrees");
 
             // External shield drain (IncludeShield=true without an IsShield strand) + UseCoreIdInDesignation=true.
             var cfgExt = MakeSixPinAviationHarness(true, false);

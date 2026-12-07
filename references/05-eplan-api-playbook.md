@@ -91,9 +91,11 @@ EplanApiLauncher.exe run-builder examples/r05-builder-example.cs working.elk bui
 
 ### 细节宏回退
 
+> **前置条件**：**仅在 `resolve_parts.py` 返回 `needs_user_decision` 且获用户明确授权后执行**；严禁跳过查库与用户确认静默降级手绘。
+
 详细宏的 `label` 用于宏说明，2D 本体保留核实的工业细节、端口标识和外形。自动安装板以原生 `20450` 项号对应四列清单。
 
-缺精确原厂 RT=6 宏时，从实际图纸、已验证尺寸和特征生成详细原生宏。先查看当前 CLI 帮助确认 `--style` 可用，再在已授权的独立种子内运行。
+缺精确原厂 RT=6 宏且已获用户明确授权时，从实际图纸、已验证尺寸和特征生成详细原生宏。先查看当前 CLI 帮助确认 `--style` 可用，再在已授权的独立种子内运行。
 
 ~~~powershell
 EplanApiLauncher.exe create-2d-macro seed.elk macro-spec.json device.ema macro-report.json --style detailed --category switch
@@ -104,7 +106,9 @@ python scripts/normalize_2d_macro.py --check device.ema
 
 ### 交换机原理图面板宏
 
-缺少 Data Portal 交换机原理图宏时，用隔离的种子和已核实的毫米尺寸、端口及编号在本机生成 `RT=1` 工业 2D 交换机面板宏。
+> **前置条件**：**仅在 `resolve_parts.py` 返回 `needs_user_decision` 且获用户明确授权后执行**；优先使用本机库或官方 Data Portal 原厂 `RT=1` 宏。
+
+缺少 Data Portal 交换机原理图宏且已获用户明确授权时，用隔离的种子和已核实的毫米尺寸、端口及编号在本机生成 `RT=1` 工业 2D 交换机面板宏。
 
 ~~~powershell
 EplanApiLauncher.exe create-2d-macro seed.elk switch-spec.json switch-schematic.ema switch-report.json --representation schematic --category switch
@@ -196,7 +200,7 @@ EplanApiLauncher.exe create-2d-macro seed.elk switch-spec.json switch-schematic.
 2. **在 `EnsurePart()` 与本机部件库持久化更新中写入真实目录毫米尺寸与 `RT=6` 2D 宏**：
    - 写入经原厂手册核实的 `ARTICLE_WIDTH`、`ARTICLE_HEIGHT`、`ARTICLE_DEPTH`（严禁凭估算写错尺寸，如施耐德 `C11B3TM100BZ` 属 ComPacT NSXm 为 `81×137×80 mm` 而非旧 NSX100 `105×161`，`EA9XN5210` 宽 `35.5×82×65.5 mm` 而非 `45×81`，汇川 `ES600-4T032-U1` 宽 `217×305(335)×190 mm`），并对已核验含 **`MacroFuncType="6"`（`WindowMacro.Enums.RepresentationType.ArticlePlacement`）** 变体的 `.ema` 写入 `ARTICLE_MACRO` 与 `ARTICLE_GROUPSYMBOLMACRO`；
    - **关键区分**：西门子、施耐德（RXG/XB2/OSMC/NSC100/OSMPC/XVGK）、德力西、威图、皮尔兹、菲尼克斯的 `RT=6` 2D 图形通常位于主 `.ema`（或同名 `_2D.ema`）内；明纬（`NDR-120/480_3D.ema`）与汇川（`SV660F*_3D.ema`）的 `RT=6` 2D 前视图嵌在 `*_3D.ema` 内；纯 `RT=10`（如 `SE_ACTI9_IC60_3POLE_3D.ema`）仅为 3D 宏，不可赋作 2D 宏。通过 Data Portal 中国区 API `filter[data_types]=2d_graphical_data` 可缩小 2D 候选范围，再读宏内容确认真正含 `RT=6`；
-   - **原部件号不变 + 2D 宏持久化写回原库**：针对中国特供或门户缺 2D 宏的型号，按“① 门户精确原型号 → ② 同品牌同外形国际版/同系列真 `2D=True` 宏 → ③ 用户书面确认的等价 2D 宏（如德力西五孔插座 `DLX.CDB6XI510`、威图标准柜体辅件 `RIT.3238100 / 2500100 / 4127010`）→ ④ 按原厂手册精确毫米尺寸自绘带接口/指示灯细节的原生 `RT=6` `.ema` 宏”全量补齐。**严禁修改原有部件号/订货号/厂商**；将 `.ema` 固化存入系统宏目录并持久化更新回在用部件库的原部件精确变体（取得授权并先做 `.zw6` 备份和隔离试还原），实现一次补齐、后续项目永久复用。按真实手册尺寸排布后同步核查柜宽/柜深空间干涉（严禁为排版强行压窄器件尺寸）。
+   - **原部件号不变 + 2D 宏持久化写回原库**：针对中国特供或门户缺 2D 宏的型号，先经 `resolve_parts.py` 走“① 门户精确原型号 → ② 同品牌同外形国际版/同系列真 `2D=True` 宏 → ③ 用户书面确认的等价 2D 宏（如德力西五孔插座 `DLX.CDB6XI510`、威图标准柜体辅件 `RIT.3238100 / 2500100 / 4127010`）”；若仍缺宏，**仅在 `resolve_parts.py` 返回 `needs_user_decision` 且获用户明确授权后执行**步骤 ④：按原厂手册精确毫米尺寸自绘带接口/指示灯细节的原生 `RT=6` `.ema` 宏。**严禁修改原有部件号/订货号/厂商**；将 `.ema` 固化存入系统宏目录并持久化更新回在用部件库的原部件精确变体（取得授权并先做 `.zw6` 备份和隔离试还原），实现一次补齐、后续项目永久复用。按真实手册尺寸排布后同步核查柜宽/柜深空间干涉（严禁为排版强行压窄器件尺寸）。
 
 ### 4.2 真比例 `PAGE_SCALE`、1:1mm 建图与 5 大 API 避坑点
 1. **页面比例与坐标体系。** 对 `/800` 与 `/805` 设置标准工程比例 `page.Properties.PAGE_SCALE = sc`（如 `1:5`、`1:6`、`1:7`、`1:8`、`1:10`、`1:14`），原生 `PAN`、DXF 原始图元及 `CreateArticlePlacement` 均直接以 **1:1 真实毫米**输入；手写纸面辅助文字（标题/工艺要点）坐标与字高须乘 `sc`（`sx * sc`、`sh * sc`），画笔线宽（`Pen.Width`）保持物理打印毫米不乘 `sc`。

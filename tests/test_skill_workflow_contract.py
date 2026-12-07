@@ -103,3 +103,81 @@ class SkillWorkflowContractTests(unittest.TestCase):
                                            "坐标", "原厂", "归零|清零|为0")
                 self.assert_in_one_section(document, "三相|多相", "叠字|重叠", "触点映像",
                                            "端子排", "20450", "行号|清单行", "空框")
+
+    def test_anti_early_stop_and_final_receipt_png_signoff(self):
+        for document in (SKILL, WORKFLOW):
+            with self.subTest(document=document):
+                self.assert_in_one_section(
+                    document,
+                    "反早停闭环",
+                    "决策门",
+                    r"release_gate\.py",
+                    "退出码.*?0",
+                    "PNG",
+                    "严禁.*?中途收尾",
+                )
+                self.assert_in_one_section(
+                    document,
+                    r"release_gate\.py",
+                    "高清PNG.*?页数",
+                    "签核",
+                    "--redline-dir",
+                    "JSON",
+                )
+
+    def test_resolver_fuzzy_retry_and_cli_flag_clarity(self):
+        for document in (SKILL, PARTS):
+            with self.subTest(document=document):
+                self.assert_in_one_section(
+                    document,
+                    "多级模糊",
+                    "localFuzzyCandidates",
+                    "warnings",
+                    "--parts-db",
+                    "裸型号|系列码",
+                    r"resolve_parts\.py.*?--user-approved-procedural",
+                    r"build-project-dsl.*?--allow-procedural-fallback",
+                )
+        for document in (SKILL, WORKFLOW, "references/07-dsl-circuit-blocks.md"):
+            with self.subTest(document=document):
+                text = read(document)
+                self.assertIn("check_blueprint.py", text)
+                self.assertIn("project-blueprint.json", text)
+                self.assertIn("project-spec.json", text)
+                self.assertIn("--resolved-parts", text)
+                self.assertIn("--macro-dir", text)
+        dsl_guide = read("references/07-dsl-circuit-blocks.md")
+        for field in (
+            "resolvedPartsPath",
+            "macroDirectory",
+            "fallbackMacroPath",
+            "fallbackAnchorsJsonPath",
+            "supplyMacroPath",
+            "driveMacroPath",
+        ):
+            self.assertIn(field, dsl_guide, field)
+
+    def test_docs_config_filename_and_macro_fallback_preconditions(self):
+        for doc in ("README.md", "README_EN.md", "references/06-config-and-sync.md"):
+            text = read(doc)
+            self.assertNotIn("engineering-config.local.json", text, doc)
+            self.assertIn(".eplan-skill.local.json", text, doc)
+        for doc in ("README.md", "README_EN.md"):
+            text = read(doc)
+            self.assertIn("-ExecutionPolicy Bypass", text, doc)
+            self.assertIn("--eplan-check eplan-check.json", text, doc)
+        self.assertIn("AddBreaker", read("references/01-drawing-standards.md"))
+        self.assertIn("eplan-check.json", read(WORKFLOW))
+        self.assertIn("countsBySeverity.Error", read(WORKFLOW))
+        for doc in (
+            "references/05-eplan-api-playbook.md",
+            "references/06-config-and-sync.md",
+            "references/08-symbol-cheatsheet-and-starter-bom.md",
+        ):
+            text = read(doc)
+            self.assertIn("needs_user_decision", text, doc)
+            self.assertIn("明确授权", text, doc)
+        overrides_text = read("templates/project-standard-overrides.example.json")
+        self.assertIn("420", overrides_text)
+        self.assertIn("297", overrides_text)
+        self.assertIn("coordinateSpaceNote", overrides_text)

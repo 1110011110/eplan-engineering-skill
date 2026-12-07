@@ -76,6 +76,26 @@ class TopologyCases {
               "unrelated devices cannot supply each other's missing channel");
         Check(TopologyRules.HasIndependentChannels(new[] { Pin("OSSD1", "PLC:1"), Pin("OSSD2", "PLC:2") }),
               "two independent outputs of the same device");
+        Check(TopologyRules.HasIndependentChannels(new[] {
+            Pin("T11", "c1:1"), Pin("T12", "c1:2"), Pin("T21", "c2:1"), Pin("T22", "c2:2") }),
+              "Rockwell T11/T12/T21/T22 dual contact channels");
+        Check(TopologyRules.HasIndependentChannels(new[] {
+            Pin("S13", "c1:1"), Pin("S14", "c1:2"), Pin("S23", "c2:1"), Pin("S24", "c2:2") }),
+              "S13/S14/S23/S24 dual contact channels");
+        Check(TopologyRules.HasIndependentChannels(new[] { Pin("F-DI0", "s1:1"), Pin("F-DI1", "s2:1") }),
+              "Siemens F-DI0/F-DI1 fail-safe inputs");
+        Check(TopologyRules.HasIndependentChannels(new[] { Pin("H1", "sto1:1"), Pin("H2", "sto2:1") }),
+              "Mitsubishi/Yaskawa H1/H2 STO inputs");
+        Check(TopologyRules.HasIndependentChannels(new[] { Pin("SF1", "sto1:1"), Pin("SF2", "sto2:1") }),
+              "SF1/SF2 dual STO inputs");
+        Check(TopologyRules.HasIndependentChannels(new[] { Pin("IN1", "s1:1"), Pin("IN2", "s2:1") }),
+              "IN1/IN2 dual safety inputs");
+        Check(TopologyRules.HasIndependentChannels(new[] { Pin("Y1", "f1:1"), Pin("Y2", "f2:1") }),
+              "Y1/Y2 dual feedback channels");
+        Check(!TopologyRules.HasIndependentChannels(new[] { Pin("F-DI0", "s1:1"), Pin("F-DI1", "s1:1") }),
+              "shorted F-DI0/F-DI1 must fail");
+        Check(!TopologyRules.HasIndependentChannels(new[] { Pin("H1", "sto1:1") }),
+              "single H1 channel without H2 must fail");
         var vendor = new[] { Pin("IN_A", "B1|Q_A"), Pin("IN_B", "B1|Q_B") };
         var routes = new[] {
             new SafetyRoute { Channel="A", From="KSR1|IN_A", To="B1|Q_A" },

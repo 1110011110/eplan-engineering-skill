@@ -355,6 +355,13 @@ $panel = $r05.GetMethod('MeasurePanelDeviceCoverage', $flags)
 $fake = $r05.GetMethod('FakePanelReasons', $flags)
 $truncated = $r05.GetMethod('IsTruncatedPanelText', $flags)
 $blackbox = $r05.GetMethod('BlackboxFailure', $flags)
+$panelLabel = $r05.GetMethod('IsPanelDeviceLabel', $flags)
+$iecFn = $r05.GetMethod('IsElectricalIecFunction', $flags)
+$cabMain = $r05.GetMethod('IsCabinetPowerMain', $flags)
+$fieldLoc = $r05.GetMethod('IsFieldLocation', $flags)
+$netPin = $r05.GetMethod('IsNetworkProtocolPin', $flags)
+$doorPage = $r05.GetMethod('IsDoorPanelPage', $flags)
+$knownMod = $r05.GetMethod('HasKnownModuleInterface', $flags)
 $numbers = @(11, 25, 86, 105, 210, 215, 220)
 $devices = @(1..11 | ForEach-Object {"-D$_"})
 $placed = @("-D1", "-D2", "-d2", "-Other")
@@ -377,10 +384,34 @@ $placed = @("-D1", "-D2", "-d2", "-Other")
         ForEach-Object { $truncated.Invoke($null, @( [string]$_ )) })
     discrete = @(@('QF1','M1','YV1','KM1','SB1','HL1','SQ1') |
         ForEach-Object { $blackbox.Invoke($null, @("=DEMO+C1-150$_", 0)) })
-    legal = @(@('PS1','SD1','UF1','VFD1','PLC1','IM1','SW1','GW1','HMI1','KAS1','RB1','XP1') |
+    legal = @(@('PS1','SD1','UF1','VFD1','PLC1','PLC_1','IM1','SW1','GW1','HMI1','KAS1','RB1','XP1',
+                'QA1','QB1','KF1','KH1','PF1','PG1','TA1','TC1','FA1','FB1','ENC1','YB1',
+                'DI1','DO1','AI1','AO1','FDI1','FDO1','SSR1','FR1','HA1','FJ1','JR1','WK1',
+                'EL1','PA1','PV1','PM1','CPU1','PSU1','UPS1','DRV1','SRV1','SV_X1','VI1','VM1','LC1','CAM1','BCR1','U1') |
         Where-Object { $null -ne $blackbox.Invoke($null, @("=DEMO+C1-150$_", 0)) })
+    ksrKnownModule = $knownMod.Invoke($null, @("=DEMO+C1-600KSR1", 4))
     mixedPage = $blackbox.Invoke($null, @("=DEMO+C1-150M1", 5))
     unknownOnlyPage = $blackbox.Invoke($null, @("=DEMO+C1-150DEVICE1", 0))
+    specLabelsIgnored = @(@('24V','380V','40x60','40×60','IP54','M6','CAT6','CAT6A','C16','D6','230V','50Hz') |
+        Where-Object { $panelLabel.Invoke($null, @( [string]$_ )) })
+    realDeviceLabelsCaught = @(@('QF1','QS1 / QF1','QF1 C16 230V','A5 · 待核') |
+        Where-Object { -not $panelLabel.Invoke($null, @( [string]$_ )) })
+    iecLibrariesAccepted = @(@('IEC_symbol','GB_symbol','NFPA_symbol','GOST_symbol','IEC_single_symbol','ESS_fluid','CUSTOM_CORP_LIB') |
+        Where-Object { -not $iecFn.Invoke($null, @([string]$_, 'CircuitBreaker', 'QF1', $true)) })
+    iecSpecialRejected = $iecFn.Invoke($null, @('SPECIAL', 'CircuitBreaker', 'QF1', $true))
+    cabinetsRecognized = @(@('MCC1','A1','CAB1','JB01','PCC1','PLC1','E01') |
+        Where-Object { -not $cabMain.Invoke($null, @("=P+$_-QF1", [string]$_, "C01")) -or $fieldLoc.Invoke($null, @([string]$_)) })
+    fieldsRecognized = @(@('f01','FLD01','FIELD','MACH1','ST01','LINE1') |
+        Where-Object { $cabMain.Invoke($null, @("=P+$_-QF1", [string]$_, [string]$_)) -or -not $fieldLoc.Invoke($null, @([string]$_)) })
+    netPinsAccepted = @(@('MODBUS','CC-LINK','SERCOS','IO-LINK','X1P1','X2 P1','CN3') |
+        Where-Object { -not $netPin.Invoke($null, @([string]$_)) })
+    doorPages = @(
+        $doorPage.Invoke($null, @(805, '=P+c01/805', '')),
+        $doorPage.Invoke($null, @(810, '=P+c01/810', '柜门正面布置与开孔图')),
+        $doorPage.Invoke($null, @(812, '=P+c01/812', 'Cabinet Door Layout')),
+        $doorPage.Invoke($null, @(802, '=P+c01_DOOR/802', 'Layout')),
+        $doorPage.Invoke($null, @(800, '=P+c01/800', '主控制柜安装板布局'))
+    )
 } | ConvertTo-Json -Depth 4 -Compress
 """
         result = run([powershell, "-NoProfile", "-NonInteractive", "-Command", script],
@@ -409,5 +440,14 @@ $placed = @("-D1", "-D2", "-d2", "-Other")
         self.assertEqual(report["truncated"], [True, True, True, True, False])
         self.assertEqual(report["discrete"], ["standardDeviceOnBlackboxOnlyPage"] * 7)
         self.assertEqual(report["legal"], [])
+        self.assertTrue(report["ksrKnownModule"])
         self.assertEqual(report["mixedPage"], "standardDeviceInBlackbox")
         self.assertEqual(report["unknownOnlyPage"], "unclassifiedBlackboxOnlyPage")
+        self.assertEqual(report["specLabelsIgnored"], [])
+        self.assertEqual(report["realDeviceLabelsCaught"], [])
+        self.assertEqual(report["iecLibrariesAccepted"], [])
+        self.assertFalse(report["iecSpecialRejected"])
+        self.assertEqual(report["cabinetsRecognized"], [])
+        self.assertEqual(report["fieldsRecognized"], [])
+        self.assertEqual(report["netPinsAccepted"], [])
+        self.assertEqual(report["doorPages"], [True, True, True, True, False])

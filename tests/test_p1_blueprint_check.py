@@ -3,6 +3,7 @@ from collections import Counter
 from copy import deepcopy
 import json
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -316,6 +317,272 @@ class BlueprintPreflightTests(unittest.TestCase):
         earth = next(r for r in spec["panelPages"][0]["placements"] if r["deviceId"] == "earth-bar")
         earth["widthMm"] += 250
         self.assert_fails_with(spec, "panelRailWidthExceeded")
+
+    def test_declarative_blueprint_validates_example_and_extended_sections(self):
+        bp = load_json(TEMPLATES / "project-blueprint.example.json")
+        report = self.cli(bp)
+        self.assertTrue(report["passed"], report)
+        self.assertGreaterEqual(report["summary"]["pages"], 10)
+        # Extended v2.5/v2.7 declarative sections are accepted and validated
+        bp["fieldMechanisms"]["entries"].append({
+            "kind": "HeaterZone",
+            "label": "Zone 1 Heater",
+            "heaterZone": {"ssrTag": "=LINE01+c01-200SSR1", "ssrPart": "GEN.SSR-40A"},
+        })
+        bp["interCabinetFeeders"] = {"location": "c01", "pageNumber": 15, "feeds": [
+            {"kind": "Power", "sourceBreakerTag": "=LINE01+c01-15QF1", "sourceBreakerPart": "SE.A9F74316"}
+        ]}
+        bp["plcIpOverview"] = {"location": "c01", "pageNumber": 104, "entries": [
+            {"deviceTag": "=LINE01+c01-150PLC1", "address": "192.0.2.10"}
+        ]}
+        bp["fieldLoops"] = {"location": "c01", "startPageCounter": 210, "entries": [
+            {"kind": "Sensor3Wire", "deviceTag": "=LINE01+f01-210B1", "partNumber": "IFM.PT5404"}
+        ]}
+        bp["routingOverview"] = {"location": "c01", "pageNumber": 3}
+        bp["reports"] = {"enabled": True}
+        report2 = self.cli(bp)
+        self.assertTrue(report2["passed"], report2)
+
+        # Page collision between acInlets and acFeeders is caught
+        bp["acInlets"].append({**deepcopy(bp["acInlets"][0]), "pageNumber": 11,
+                               "breakerTag": "=LINE01+c01-11QF1"})
+        bp["acFeeders"] = {"location": "c01", "startPageCounter": 11, "branches": [
+            {"breakerTag": "=LINE01+c01-11QF2", "breakerPart": "SE.A9F74206", "poles": 2}
+        ]}
+        self.assert_fails_with(bp, "duplicatePageName")
+
+    def test_duplicate_tag_conflicting_part_and_duplicate_device_id(self):
+        # Declarative blueprint: same tag +c01-25QF1 with two different part numbers
+        bp = load_json(TEMPLATES / "project-blueprint.example.json")
+        bp["acFeeders"] = [
+            {"location": "c01", "startPageCounter": 11, "branches": [
+                {"breakerTag": "+c01-25QF1", "breakerPart": "SE.A9F74110", "poles": 1},
+            ]},
+            {"location": "c01", "startPageCounter": 12, "branches": [
+                {"breakerTag": "=LINE01+c01-25QF1", "breakerPart": "SE.A9F74206", "poles": 2},
+            ]},
+        ]
+        self.assert_fails_with(bp, "duplicateTagConflictingPart")
+
+        # Same tag with SAME part across pages is allowed (distributed representation)
+        bp["acFeeders"][1]["branches"][0]["breakerPart"] = "SE.A9F74110"
+        self.assertTrue(self.cli(bp)["passed"])
+
+        # *Pages spec: duplicate device.id is caught instead of silently overwritten
+        spec = complete_spec()
+        spec["devices"].append({"id": "plc", "tag": "100A9", "partNumber": "PLC-02"})
+        self.assert_fails_with(spec, "duplicateDeviceId")
+
+        # *Pages spec: duplicate canonical device tag with conflicting part numbers
+        spec = complete_spec()
+        spec["devices"].append({"id": "breaker-a", "tag": "+c09-25QF1", "partNumber": "SE.A9F74110"})
+        spec["fieldPages"][0]["placements"].append(
+            {"id": "p-b", "tag": "=DEMO+c09-25QF1", "partNumber": "SE.A9F74206"}
+        )
+        self.assert_fails_with(spec, "duplicateTagConflictingPart")
+
+    def test_plc_di_do_role_mismatch_in_both_schemas(self):
+        # Declarative: DigitalOutput on DI-only module 6ES7131
+        bp = load_json(TEMPLATES / "project-blueprint.example.json")
+        bp["plcStations"].append({
+            "plant": "LINE01", "location": "c01", "startPageNumber": 160,
+            "pageTitlePrefix": "DI 16x24VDC",
+            "plcTag": "=LINE01+c01-160DI1",
+            "plcPartNumber": "SIE.6ES7131-6BH01-0BA0",
+            "channels": [
+                {"role": "DigitalOutput", "plug": "X1", "pin": "1", "address": "Q4.0", "description": "Bad DO on DI"}
+            ],
+        })
+        self.assert_fails_with(bp, "plcIoRoleMismatch")
+
+        # Declarative: DigitalOutput mapped to %I input address
+        bp2 = load_json(TEMPLATES / "project-blueprint.example.json")
+        bp2["plcStations"][0]["channels"].append(
+            {"role": "DigitalOutput", "plug": "X12", "pin": "9", "address": "%I9.0", "description": "Output on %I"}
+        )
+        self.assert_fails_with(bp2, "plcIoRoleMismatch")
+
+        # Declarative: DigitalInput mapped to %Q output address / DO-only module 6ES7222
+        bp3 = load_json(TEMPLATES / "project-blueprint.example.json")
+        bp3["plcStations"].append({
+            "plant": "LINE01", "location": "c01", "startPageNumber": 160,
+            "pageTitlePrefix": "DQ 16x24VDC",
+            "plcTag": "=LINE01+c01-160DO1",
+            "plcPartNumber": "SIE.6ES7222-1BH32-0XB0",
+            "channels": [
+                {"role": "DigitalInput", "plug": "X1", "pin": "1", "address": "%Q8.0", "description": "Bad DI on DO"}
+            ],
+        })
+        self.assert_fails_with(bp3, "plcIoRoleMismatch")
+
+        # Explicit escape hatch suppresses mismatch
+        bp3["plcStations"][-1]["channels"][0]["allowRoleMismatch"] = True
+        self.assertTrue(self.cli(bp3)["passed"])
+
+        # *Pages spec: DI mapped to %Q and DO on 6ES7221 DI module
+        spec = complete_spec()
+        spec["plcModulePages"][0]["points"][0]["address"] = "%Q4.0"
+        self.assert_fails_with(spec, "plcIoRoleMismatch")
+        spec2 = complete_spec()
+        spec2["devices"].append({"id": "di-only", "tag": "151A1", "partNumber": "6ES7221-1BH32-0XB0"})
+        spec2["plcModulePages"].append(page(151, "DI 16x", stationId="remote", moduleId="di-only", points=[
+            {"id": "bad-do", "pin": "1", "direction": "DO", "address": "Q10.0", "functionText": "Wrong DO"}
+        ]))
+        self.assert_fails_with(spec2, "plcIoRoleMismatch")
+
+    def test_unresolved_needs_user_decision_gating(self):
+        # Non-empty unresolvedItems fails when allowProceduralFallback is false
+        bp = load_json(TEMPLATES / "project-blueprint.example.json")
+        bp["unresolvedItems"] = [{"code": "unconfirmed_part_model", "subject": "200YV1", "detail": "Pending"}]
+        self.assert_fails_with(bp, "unresolvedUserDecisionParts")
+
+        # Referenced resolvedPartsPath with needsUserDecision > 0 fails when allowProceduralFallback is false
+        bp2 = load_json(TEMPLATES / "project-blueprint.example.json")
+        resolved_file = self.work / "resolved-parts.json"
+        resolved_file.write_text(json.dumps({
+            "summary": {"needsUserDecision": 1},
+            "items": [{"partNumber": "GEN.CUSTOM", "source": "needs_user_decision", "requiresUserDecision": True}],
+        }), encoding="utf-8")
+        bp2["project"]["resolvedPartsPath"] = "resolved-parts.json"
+        self.assert_fails_with(bp2, "unresolvedUserDecisionParts")
+
+        # Authorized procedural fallback allows proceeding
+        bp2["project"]["allowProceduralFallback"] = True
+        self.assertTrue(self.cli(bp2)["passed"])
+
+    def test_hardcoded_assumptions_fixed(self):
+        # 1. Non-24V DC power pages (12V, 48V, 110V) and FA/FB/FC/QA/CB protectors
+        for volts in (12, 48, 110):
+            with self.subTest(dc_volts=volts):
+                spec = complete_spec()
+                spec["devices"][0]["outputVoltageV"] = volts
+                self.assertTrue(self.cli(spec)["passed"])
+        spec_bad_v = complete_spec()
+        spec_bad_v["devices"][0]["outputVoltageV"] = 400
+        self.assert_fails_with(spec_bad_v, "invalidPowerSupplyVoltage")
+
+        for prefix in ("FA1", "FB1", "FC1", "QA1", "CB1"):
+            with self.subTest(protector=prefix):
+                spec = complete_spec()
+                prot_row = next(p for p in spec["powerPages"][0]["placements"] if p["id"] == "protector")
+                prot_row["symbol"] = "GENERIC"
+                prot_dev = next(d for d in spec["devices"] if d["id"] == prot_row["deviceId"])
+                prot_dev.pop("type", None)
+                prot_dev.pop("category", None)
+                prot_dev["tag"] = f"=DEMO+c09-20{prefix}"
+                prot_dev["name"] = f"Device {prefix}"
+                self.assertTrue(self.cli(spec)["passed"])
+
+        # 2. Integer PROFIBUS/Modbus address on network nodes/placements is NOT treated as IP
+        spec = complete_spec()
+        spec["networkPages"][0]["nodes"] = [{"id": "mb-slave", "address": 5}]
+        spec["networkPages"][0]["placements"] = [{"id": "pb-node", "address": 12}]
+        self.assertTrue(self.cli(spec)["passed"])
+
+        # 3. Expanded _PANEL_SCALES (1, 3, 12, 15, 20) & custom frame logicalSizeMm
+        spec = complete_spec()
+        spec["drawingFrame"] = {
+            "name": "CUSTOM_CORP_A4",
+            "logicalSizeMm": {"width": 420, "height": 297},
+            "innerBoxMm": {"x": 6, "y": 6, "width": 285, "height": 185},
+        }
+        spec["panelPages"][0]["scale"] = 3
+        spec["panelPages"][0]["widthMm"] = 300
+        spec["panelPages"][0]["heightMm"] = 250
+        spec["panelPages"][0]["legendWidthMm"] = 60
+        report = self.cli(spec)
+        self.assertTrue(report["passed"], report)
+        self.assertNotIn("panelScaleReview", {f["code"] for f in report["findings"]})
+
+        # 4. doorPages included in check_panel_space
+        spec = complete_spec()
+        spec["doorPages"] = [page(805, "Door layout", layoutMode="explicit", widthMm=500, heightMm=500,
+                                  scale=4, x=40, y=40, placements=[
+                                      {"deviceId": "plc", "x": 450, "y": 250, "widthMm": 100, "heightMm": 80}
+                                  ])]
+        self.assert_fails_with(spec, "panelPlacementOutOfBounds")
+
+    def test_declarative_schema_rejects_unknown_top_level_keys_and_invalid_enums(self):
+        # 1) Unknown top-level key "standardReports" fails with helpful 'reports' hint
+        bp = load_json(TEMPLATES / "project-blueprint.example.json")
+        bp["standardReports"] = {"enabled": True}
+        match = self.assert_fails_with(bp, "unknownTopLevelKey")
+        self.assertIn("standardReports", match["message"])
+        self.assertIn("reports", match["message"])
+
+        # 2) Unknown top-level key "heatingZones" is rejected (heaters belong in fieldMechanisms)
+        bp_hz = load_json(TEMPLATES / "project-blueprint.example.json")
+        bp_hz["heatingZones"] = {"location": "c01", "zones": []}
+        hz_match = self.assert_fails_with(bp_hz, "unknownTopLevelKey")
+        self.assertIn("fieldMechanisms", hz_match["message"])
+
+        # 3) Invalid drives.entries[0].kind = "ServoDrive" fails with Servo hint
+        bp_drv = load_json(TEMPLATES / "project-blueprint.example.json")
+        bp_drv["drives"]["entries"][0]["kind"] = "ServoDrive"
+        drv_match = self.assert_fails_with(bp_drv, "invalidEnumValue")
+        self.assertIn("DriveKind", drv_match["message"])
+        self.assertIn("Servo", drv_match["message"])
+
+        # 4) Invalid operatorDoors[0].devices[0].kind = "HmiTouchPanel" fails with HmiPanel hint
+        bp_hmi = load_json(TEMPLATES / "project-blueprint.example.json")
+        bp_hmi["operatorDoors"][0]["devices"][0]["kind"] = "HmiTouchPanel"
+        hmi_match = self.assert_fails_with(bp_hmi, "invalidEnumValue")
+        self.assertIn("OperatorDeviceKind", hmi_match["message"])
+        self.assertIn("HmiPanel", hmi_match["message"])
+
+        # 5) Invalid FieldLoopKind, FieldMechanismKind, SafetyControllerKind, AnalogSignalKind,
+        #    AcInletLayoutStyle, PowerCombLayoutStyle are all caught
+        enum_mutations = [
+            ("FieldLoopKind", lambda b: b.__setitem__("fieldLoops", {
+                "location": "c01", "startPageCounter": 210, "entries": [{"kind": "PneumaticValve"}],
+            })),
+            ("FieldMechanismKind", lambda b: b["fieldMechanisms"]["entries"][0].__setitem__("kind", "PneumaticCylinder")),
+            ("SafetyControllerKind", lambda b: b["safety"].__setitem__("controllerKind", "SafetyModule")),
+            ("AnalogSignalKind", lambda b: b["plcStations"][0].__setitem__("analogChannels", [
+                {"signalKind": "Current4To20mA"},
+            ])),
+            ("AcInletLayoutStyle", lambda b: b["acInlets"][0].__setitem__("layoutStyle", "BottomToTop")),
+            ("PowerCombLayoutStyle", lambda b: b["dcPowerTree"]["supplies"][0]["comb"].__setitem__("layoutStyle", "SideBySide")),
+        ]
+        for enum_name, mutate in enum_mutations:
+            with self.subTest(enum_name=enum_name):
+                candidate = load_json(TEMPLATES / "project-blueprint.example.json")
+                mutate(candidate)
+                err = self.assert_fails_with(candidate, "invalidEnumValue")
+                self.assertIn(enum_name, err["message"])
+
+        # 6) Case-insensitive and separator-tolerant valid enums pass (matching C# TryParseEnum)
+        bp_ci = load_json(TEMPLATES / "project-blueprint.example.json")
+        bp_ci["drives"]["entries"][0]["kind"] = "direct_on_line"
+        bp_ci["operatorDoors"][0]["devices"][0]["kind"] = "hmi-panel"
+        bp_ci["safety"]["controllerKind"] = "safety_relay"
+        bp_ci["acInlets"][0]["layoutStyle"] = "r05-bottom-up"
+        bp_ci["dcPowerTree"]["supplies"][0]["comb"]["layoutStyle"] = "r05_industrial"
+        self.assertTrue(self.cli(bp_ci)["passed"])
+
+    def test_declarative_schema_constants_stay_in_sync_with_csharp_sources(self):
+        from scripts import check_blueprint
+
+        api_kit = ROOT / "runtime" / "eplan-api-kit"
+        orch_text = (api_kit / "EplanSchematicDsl.ProjectOrchestrator.cs").read_text(encoding="utf-8-sig")
+        keys_match = re.search(r"AllowedTopLevelKeys\s*=.*?\{([^}]*)\}", orch_text, re.S)
+        self.assertIsNotNone(keys_match)
+        cs_top_keys = set(re.findall(r'"([^"]+)"', keys_match.group(1)))
+        self.assertEqual(set(check_blueprint.ALLOWED_TOP_LEVEL_KEYS), cs_top_keys)
+
+        cs_enums = {}
+        for cs_path in sorted(api_kit.glob("EplanSchematicDsl*.cs")):
+            text = cs_path.read_text(encoding="utf-8-sig")
+            for m in re.finditer(r"public\s+enum\s+(\w+)\s*\{([^}]*)\}", text, re.S):
+                body = re.sub(r"//.*", "", m.group(2))
+                body = re.sub(r"/\*.*?\*/", "", body, flags=re.S)
+                members = tuple(tok.strip().split("=")[0].strip() for tok in body.split(",") if tok.strip())
+                cs_enums[m.group(1)] = members
+
+        for enum_name, py_members in check_blueprint.DECLARATIVE_ENUMS.items():
+            with self.subTest(enum_name=enum_name):
+                self.assertIn(enum_name, cs_enums, f"Enum {enum_name} missing from C# sources")
+                self.assertEqual(py_members, cs_enums[enum_name])
 
 
 if __name__ == "__main__":

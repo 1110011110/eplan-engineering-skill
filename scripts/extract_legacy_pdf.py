@@ -54,31 +54,37 @@ CANDIDATE_CATEGORIES = (
 STRUCT_PREFIX = r"(?:=[A-Za-z0-9_.]+)?(?:\+[A-Za-z0-9_.]+)?"
 DEVICE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("breaker", re.compile(
-        rf"(?<![A-Za-z0-9_/])(?P<tag>{STRUCT_PREFIX}(?:-(?:\d{{1,3}})?|\d{{1,3}})?(?:QF|QM|QS|FU)\d{{1,3}}[A-Za-z]?)(?![A-Za-z0-9_])"
+        rf"(?<![A-Za-z0-9_/])(?P<tag>{STRUCT_PREFIX}(?:-(?:\d{{1,3}})?|\d{{1,3}})?(?:QF|QM|QS|QA|FU)\d{{1,3}}[A-Za-z]?)(?![A-Za-z0-9_])"
     )),
     ("breaker", re.compile(
         rf"(?<![A-Za-z0-9_/])(?P<tag>{STRUCT_PREFIX}(?:-(?:\d{{1,3}})?|\d{{1,3}})?(?:Q|F)\d{{1,2}})(?![A-Za-z0-9_.]|\s*[kKmMgG]?[Hh][Zz])"
     )),
     ("contactor_relay", re.compile(
-        rf"(?<![A-Za-z0-9_/])(?P<tag>{STRUCT_PREFIX}(?:-(?:\d{{1,3}})?|\d{{1,3}})?(?:KAS|KM|KA|KT)\d{{1,3}}[A-Za-z]?)(?![A-Za-z0-9_])"
+        rf"(?<![A-Za-z0-9_/])(?P<tag>{STRUCT_PREFIX}(?:-(?:\d{{1,3}})?|\d{{1,3}})?(?:KAS|KM|KA|KT|KF|SSR)\d{{1,3}}[A-Za-z]?)(?![A-Za-z0-9_])"
     )),
     ("contactor_relay", re.compile(
         rf"(?<![A-Za-z0-9_/])(?P<tag>{STRUCT_PREFIX}(?:-(?:\d{{1,3}})?|\d{{1,3}})?K\d{{1,2}})(?![A-Za-z0-9_.])"
     )),
     ("motor_drive", re.compile(
-        rf"(?<![A-Za-z0-9_/])(?P<tag>{STRUCT_PREFIX}(?:-(?:\d{{1,3}})?|\d{{1,3}})?(?:VFD|UF|SD|YB)\d{{1,3}}[A-Za-z]?)(?![A-Za-z0-9_])"
+        rf"(?<![A-Za-z0-9_/])(?P<tag>{STRUCT_PREFIX}(?:-(?:\d{{1,3}})?|\d{{1,3}})?(?:VFD|UF|SD|YB|ENC)\d{{1,3}}[A-Za-z]?)(?![A-Za-z0-9_])"
     )),
     ("motor_drive", re.compile(
         rf"(?<![A-Za-z0-9_/])(?P<tag>{STRUCT_PREFIX}(?:-(?:\d{{1,3}})?|\d{{1,3}})?(?:M|U)\d{{1,2}})(?![A-Za-z0-9_.])"
     )),
     ("plc_io", re.compile(
-        rf"(?<![A-Za-z0-9_/])(?P<tag>{STRUCT_PREFIX}(?:-(?:\d{{1,3}})?|\d{{1,3}})?(?:PLC|CPU|IM|IO|FDI|FDO|DI|DO|AI|AO)\d{{1,3}}[A-Za-z]?)(?![A-Za-z0-9_])"
+        rf"(?<![A-Za-z0-9_/])(?P<tag>{STRUCT_PREFIX}(?:-(?:\d{{1,3}})?|\d{{1,3}})?(?:PLC|CPU|IM|IO|FDI|FDO|DI|DO|DQ|AI|AO|AQ|HMI|GW)\d{{1,3}}[A-Za-z]?)(?![A-Za-z0-9_])"
     )),
     ("plc_io", re.compile(
-        r"(?<![A-Za-z0-9_/])(?P<tag>%?(?:[IQEA][XBWD]?|DI|DO)\d{1,3}\.\d{1,2}|%?[IQEA][BWD]\d{1,4})(?![A-Za-z0-9_.])"
+        r"(?<![A-Za-z0-9_/])(?P<tag>"
+        r"%?(?:[IQEA][XBWD]?|DI|DO|DQ)\d{1,3}\.\d{1,2}"
+        r"|%?[IQEA][BWD]\d{1,4}"
+        r"|[XY]0[0-9A-Fa-f]{1,3}|[XY]\d{3,4}"
+        r"|CIO\s*\d{1,4}(?:\.\d{1,2})?"
+        r"|Local:\d+:[IOC](?:\.[A-Za-z0-9_]+)*"
+        r")(?![A-Za-z0-9_.])"
     )),
     ("valve_sensor", re.compile(
-        rf"(?<![A-Za-z0-9_/])(?P<tag>{STRUCT_PREFIX}(?:-(?:\d{{1,3}})?|\d{{1,3}})?(?:YV|SQ|SB|SA|HL|HA)\d{{1,3}}[A-Za-z]?)(?![A-Za-z0-9_])"
+        rf"(?<![A-Za-z0-9_/])(?P<tag>{STRUCT_PREFIX}(?:-(?:\d{{1,3}})?|\d{{1,3}})?(?:YV|SQ|SB|SA|HL|HA|BG|PF)\d{{1,3}}[A-Za-z]?)(?![A-Za-z0-9_])"
     )),
     ("valve_sensor", re.compile(
         rf"(?<![A-Za-z0-9_/])(?P<tag>{STRUCT_PREFIX}(?:-(?:\d{{1,3}})?|\d{{1,3}})?(?:Y|H)\d{{1,2}})(?![A-Za-z0-9_.])"
@@ -106,9 +112,10 @@ WIRE_POTENTIAL_RE = re.compile(r"(?<![A-Za-z0-9_])(?:24V\d{2,6}|0V\d{2,6}|[1-9]\
 WIRE_CONTROL_RE = re.compile(r"(?<![A-Za-z0-9_.-])(\d{1,3}-\d{2,3})(?![A-Za-z0-9_.-])")
 CABLE_SPEC_RE = re.compile(
     r"(?<![A-Za-z0-9_])("
-    r"(?:(?:ZR|ZA|ZB|ZC)[-－]?)?(?:TRVVP?|RVVP?|RVS|YJV|KVVP?|BVR|LIYCY|OLFLEX)\s*"
-    r"\d+(?:\s*[×x*]\s*\d+(?:\.\d+)?(?:\s*\+\s*\d+\s*[×x*]\s*\d+(?:\.\d+)?)?)?(?:\s*mm[²2]?)?"
+    r"(?:(?:ZR|ZA|ZB|ZC)[-－]?)?(?:TRVVP?|RVVP?|RVS|YJV|KVVP?|BVR|LIYCY|OLFLEX|NYM(?:-[JO])?|VCTF?)\s*"
+    r"\d+(?:\s*[×x*G]\s*\d+(?:\.\d+)?(?:\s*\+\s*\d+\s*[×x*]\s*\d+(?:\.\d+)?)?)?(?:\s*mm[²2]?)?"
     r"|(?:CAT[\s-]?5E|CAT[\s-]?6A?|PROFINET(?:\s+TYPE\s+[ABC])?)"
+    r"|(?:\d+\s*[×x*C/]\s*)?\d+\s*AWG|AWG\s*\d+"
     r"|\d+\s*[×x*]\s*\d+(?:\.\d+)?\s*mm[²2]"
     r")(?![A-Za-z0-9_])",
     re.IGNORECASE,
@@ -456,6 +463,45 @@ def infer_page_title(page_number: int, bookmarks: list[str], text_blocks: list[d
     return f"Page {page_number}: {category_label}"
 
 
+def _page_raster_coverage(page) -> tuple[int, float, float]:
+    """Return (image_count, max_image_ratio, total_image_ratio) clipped to the page rectangle."""
+    rect = page.rect
+    page_area = max(1.0, float(rect.width) * float(rect.height))
+    bboxes: list[tuple[float, float, float, float]] = []
+    if hasattr(page, "get_image_info"):
+        try:
+            for info in page.get_image_info():
+                bbox = info.get("bbox")
+                if bbox and len(bbox) == 4:
+                    bboxes.append((float(bbox[0]), float(bbox[1]), float(bbox[2]), float(bbox[3])))
+        except Exception:
+            bboxes = []
+    if not bboxes and hasattr(page, "get_images"):
+        try:
+            for img in page.get_images(full=True):
+                xref = img[0]
+                if hasattr(page, "get_image_rects"):
+                    for r in page.get_image_rects(xref):
+                        bboxes.append((float(r.x0), float(r.y0), float(r.x1), float(r.y1)))
+        except Exception:
+            bboxes = []
+
+    max_ratio = 0.0
+    total_area = 0.0
+    for x0, y0, x1, y1 in bboxes:
+        cx0 = max(float(rect.x0), min(float(rect.x1), x0))
+        cx1 = max(float(rect.x0), min(float(rect.x1), x1))
+        cy0 = max(float(rect.y0), min(float(rect.y1), y0))
+        cy1 = max(float(rect.y0), min(float(rect.y1), y1))
+        area = max(0.0, cx1 - cx0) * max(0.0, cy1 - cy0)
+        ratio = area / page_area
+        if ratio > max_ratio:
+            max_ratio = ratio
+        total_area += area
+    total_ratio = min(1.0, total_area / page_area)
+    return len(bboxes), max_ratio, total_ratio
+
+
 def extract_legacy_pdf(
     pdf_path: Path,
     output_dir: Path,
@@ -495,6 +541,7 @@ def extract_legacy_pdf(
     all_by_category: dict[str, list[str]] = {key: [] for key in CANDIDATE_CATEGORIES}
     all_cable_specs: list[str] = []
     rendered_count = 0
+    scanned_raster_pages: list[int] = []
 
     with pymupdf.open(source) as doc:
         page_count = len(doc)
@@ -559,6 +606,14 @@ def extract_legacy_pdf(
                 rendered_count += 1
 
             inferred_title = infer_page_title(page_no, page_bookmarks, text_blocks, classification["label"])
+            image_count, max_img_ratio, total_img_ratio = _page_raster_coverage(page)
+            is_scanned_raster_only = (len(text_blocks) == 0) and (
+                max_img_ratio >= 0.40 or total_img_ratio >= 0.50
+            )
+            page_warnings: list[str] = []
+            if is_scanned_raster_only:
+                scanned_raster_pages.append(page_no)
+                page_warnings.append("scannedPdfNeedsOcr")
 
             pages_data.append({
                 "pageNumber": page_no,
@@ -584,6 +639,10 @@ def extract_legacy_pdf(
                 "cableSpecs": extracted["cableSpecs"],
                 "cableTags": extracted["cableTags"],
                 "textBlockCount": len(text_blocks),
+                "imageCount": image_count,
+                "rasterCoverageRatio": round(total_img_ratio, 3),
+                "isScannedRasterOnly": is_scanned_raster_only,
+                "warnings": page_warnings,
                 "textBlocks": text_blocks,
                 "rawTextPreview": page_text[:400],
             })
@@ -595,6 +654,21 @@ def extract_legacy_pdf(
     unique_by_category = {key: _dedupe(values) for key, values in all_by_category.items()}
     device_categories = [k for k in CANDIDATE_CATEGORIES if k != "ip"]
     total_unique_devices = len(_dedupe([tag for k in device_categories for tag in unique_by_category[k]]))
+
+    warnings: list[dict] = []
+    if scanned_raster_pages:
+        warnings.append({
+            "code": "scannedPdfNeedsOcr",
+            "severity": "warning",
+            "pages": scanned_raster_pages,
+            "scannedPageCount": len(scanned_raster_pages),
+            "totalPages": page_count,
+            "message": (
+                f"{len(scanned_raster_pages)} of {page_count} page(s) have 0 extractable text blocks with large raster image coverage "
+                f"(pages: {', '.join(str(p) for p in scanned_raster_pages)}). "
+                "This PDF appears to be scanned/raster-only and needs OCR or visual review of the rendered PNGs."
+            ),
+        })
 
     inventory = {
         "schemaVersion": 1,
@@ -609,6 +683,7 @@ def extract_legacy_pdf(
             "pdfMetadata": pdf_meta,
         },
         "bookmarks": bookmarks_raw,
+        "warnings": warnings,
         "summary": {
             "pageCount": page_count,
             "renderedPages": rendered_count,
@@ -618,6 +693,8 @@ def extract_legacy_pdf(
             "totalUniqueCandidateDevices": total_unique_devices,
             "uniqueCandidatesByCategory": unique_by_category,
             "uniqueCableSpecs": _dedupe(all_cable_specs),
+            "scannedRasterOnlyPages": scanned_raster_pages,
+            "warnings": warnings,
         },
         "pages": pages_data,
     }
@@ -646,7 +723,11 @@ def extract_legacy_pdf(
             "candidateIps": p["candidates"]["ip"],
             "candidateCableSpecs": p["cableSpecs"],
             "pendingProperties": [
-                "草稿骨架：请工程师逐页核准功能分块、填入实际原生目标页码 targetPages 及关键器件完整位号 requiredDeviceTags 后转正。"
+                "草稿骨架：请工程师逐页核准功能分块、填入实际原生目标页码 targetPages 及关键器件完整位号 requiredDeviceTags 后转正。",
+                *(
+                    ["scannedPdfNeedsOcr: 该页为无文字层的纯栅格扫描图，需先做 OCR 或对照审图 PNG 人工录入器件与接线。"]
+                    if p.get("isScannedRasterOnly") else []
+                ),
             ],
         }
         if p["manifestKind"]:
@@ -713,6 +794,7 @@ def main(argv=None) -> int:
             "renderedPages": result["inventory"]["summary"]["renderedPages"],
             "categoryCounts": result["inventory"]["summary"]["categoryCounts"],
             "totalUniqueCandidateDevices": result["inventory"]["summary"]["totalUniqueCandidateDevices"],
+            "warnings": result["inventory"]["warnings"],
             "inventoryPath": result["inventoryPath"],
             "manifestDraftPath": result["manifestDraftPath"],
         }

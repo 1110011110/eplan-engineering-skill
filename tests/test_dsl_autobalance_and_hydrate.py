@@ -898,6 +898,64 @@ public static class AutoBalanceHydrateSmoke
         Check(gateProject.ArticlesList.Count == 1 && gateProject.ArticlesList[0].PartNr == "BRAND.OK-PART",
             "Pending user-decision parts must not create bogus project articles");
 
+        // Task 1A: Independent RT=1 ARTICLE_MACRO + RT=6 ARTICLE_GROUPSYMBOLMACRO binding:
+        // 1) ParseResolvedPartsJson reads schematicMacroPath separately from groupSymbolMacroPath/panelMacroPath/macroPath.
+        // 2) Even when groupSymbolMacroPath/panelMacroPath is set, MacroDirectory is still probed for an RT=1 schematic .ema,
+        //    and ARTICLE_MACRO + ARTICLE_GROUPSYMBOLMACRO are bound independently!
+        string rt1MacroDir = Path.Combine(workDir, "switch_rt1_macros");
+        Directory.CreateDirectory(rt1MacroDir);
+        string rt1SwitchXml = "<EplanPxfRoot Type=\"WindowMacro\"><MacroVariant MacroFuncType=\"1\" VariantId=\"0\"><O4><O89 A1651=\"0/0\" A1652=\"40/60\"/><O31 A531=\"2/5\" A532=\"38/5\"/></O4></MacroVariant></EplanPxfRoot>";
+        string rt6SwitchXml = "<EplanPxfRoot Type=\"WindowMacro\"><MacroVariant MacroFuncType=\"6\" VariantId=\"0\"><O4><O89 A1651=\"0/0\" A1652=\"45/100\"/><O31 A531=\"2/5\" A532=\"43/5\"/></O4></MacroVariant></EplanPxfRoot>";
+        string swRt1Path = Path.Combine(rt1MacroDir, "SW-105.ema");
+        string swRt6Path = Path.Combine(macrosDir, "sw-105-panel.ema");
+        File.WriteAllText(swRt1Path, rt1SwitchXml);
+        File.WriteAllText(swRt6Path, rt6SwitchXml);
+
+        string dualMacroJson = @"{
+            ""schemaVersion"": 1,
+            ""items"": [
+                {
+                    ""partNumber"": ""VND.SW-105"",
+                    ""orderNumber"": ""SW-105"",
+                    ""source"": ""local_db"",
+                    ""panelMacroPath"": ""macros_2d/sw-105-panel.ema""
+                },
+                {
+                    ""partNumber"": ""VND.SW-106"",
+                    ""orderNumber"": ""SW-106"",
+                    ""source"": ""local_db"",
+                    ""schematicMacroPath"": ""switch_rt1_macros/SW-105.ema"",
+                    ""macroPath"": ""macros_2d/sw-105-panel.ema""
+                }
+            ]
+        }";
+        var dualRecs = D.ParseResolvedPartsJson(dualMacroJson, workDir);
+        Check(dualRecs.Length == 2, "Expected 2 dual-macro records");
+        Check(dualRecs[0].MacroPath == null &&
+              String.Equals(dualRecs[0].GroupSymbolMacroPath, Path.GetFullPath(swRt6Path), StringComparison.OrdinalIgnoreCase),
+            "Record 0 has only panelMacroPath before MacroDirectory probe");
+        Check(String.Equals(dualRecs[1].MacroPath, Path.GetFullPath(swRt1Path), StringComparison.OrdinalIgnoreCase) &&
+              String.Equals(dualRecs[1].GroupSymbolMacroPath, Path.GetFullPath(swRt6Path), StringComparison.OrdinalIgnoreCase),
+            "Record 1 parses schematicMacroPath -> MacroPath and macroPath -> GroupSymbolMacroPath");
+
+        var dualProj = new Project();
+        var dualRep = D.HydrateFromRecords(dualProj, dualRecs, new D.HydrateOptions
+        {
+            BaseDirectory = workDir,
+            MacroDirectory = rt1MacroDir
+        });
+        var artSw105 = dualProj.ArticlesList.Single(a => a.PartNr == "VND.SW-105");
+        Check(String.Equals((string)artSw105.Properties.ARTICLE_MACRO, Path.GetFullPath(swRt1Path), StringComparison.OrdinalIgnoreCase),
+            "SW-105 must probe MacroDirectory for RT=1 ARTICLE_MACRO even when panelMacroPath is set");
+        Check(String.Equals((string)artSw105.Properties.ARTICLE_GROUPSYMBOLMACRO, Path.GetFullPath(swRt6Path), StringComparison.OrdinalIgnoreCase),
+            "SW-105 must bind RT=6 ARTICLE_GROUPSYMBOLMACRO independently");
+
+        var artSw106 = dualProj.ArticlesList.Single(a => a.PartNr == "VND.SW-106");
+        Check(String.Equals((string)artSw106.Properties.ARTICLE_MACRO, Path.GetFullPath(swRt1Path), StringComparison.OrdinalIgnoreCase),
+            "SW-106 binds explicit schematicMacroPath to ARTICLE_MACRO");
+        Check(String.Equals((string)artSw106.Properties.ARTICLE_GROUPSYMBOLMACRO, Path.GetFullPath(swRt6Path), StringComparison.OrdinalIgnoreCase),
+            "SW-106 binds RT=6 macroPath to ARTICLE_GROUPSYMBOLMACRO");
+
         Console.WriteLine("OK:hydrate_end_to_end");
     }
 

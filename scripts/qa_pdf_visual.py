@@ -66,7 +66,7 @@ def settings(defaults: Path, overrides: Path | None) -> dict:
     return data
 
 
-def frame_box(pdf, paper, drawings, spec):
+def _frame_box_details(pdf, paper, drawings, spec):
     if all(spec.get(key) is not None for key in ("width", "height")):
         w, h = (float(spec[key]) * POINTS_PER_MM for key in ("width", "height"))
         x = (paper.width - w) / 2 if spec.get("x") is None else float(spec["x"]) * POINTS_PER_MM
@@ -74,13 +74,17 @@ def frame_box(pdf, paper, drawings, spec):
         frame = pdf.Rect(x, y, x + w, y + h)
         if frame.is_empty or not paper.contains(frame):
             raise ValueError("drawingFrame.innerBoxMm must describe a rectangle within the PDF page")
-        return frame, "configuration"
+        return frame, "configuration", None
     candidates = []
-    horizontal, vertical = [], []
+    horizontal, vertical, rect_verticals = [], [], []
     for path in drawings:
         for item in path["items"]:
             if item[0] == "re":
-                candidates.append(item[1])
+                box = item[1]
+                candidates.append(box)
+                if box.height > paper.height * .72 and box.width < paper.width * .45:
+                    rect_verticals.append((box.x0, box.y0, box.y1))
+                    rect_verticals.append((box.x1, box.y0, box.y1))
             if item[0] != "l":
                 continue
             a, b = item[1:3]
@@ -104,8 +108,9 @@ def frame_box(pdf, paper, drawings, spec):
     candidates = [r for r in candidates if r.width > .72 * paper.width and r.height > .72 * paper.height
                   and paper.contains(r)]
     if not candidates:
-        return paper, "paper"
-    frame = min(candidates, key=lambda r: r.get_area())
+        return paper, "paper", None
+    outer = min(candidates, key=lambda r: r.get_area())
+    frame = outer
     rules = [frame.y0]
     for y, left, right in sorted(horizontal):
         # A rule that spans both measured rails can bound a template header or title block.
@@ -116,7 +121,28 @@ def frame_box(pdf, paper, drawings, spec):
     if len(bands) == 1:
         top, bottom = bands[0]
         frame = pdf.Rect(frame.x0, top, frame.x1, bottom)
-    return frame, "vector"
+    right_title = None
+    v_rules = [frame.x0]
+    for x, top, bottom in sorted(vertical + rect_verticals):
+        spans_height = (
+            (abs(top - frame.y0) < 4 and abs(bottom - frame.y1) < 4)
+            or (abs(top - outer.y0) < 4 and abs(bottom - outer.y1) < 4)
+        )
+        if spans_height and v_rules[-1] + 1 < x < frame.x1 - 1:
+            v_rules.append(x)
+    v_rules.append(frame.x1)
+    vbands = [(left, right) for left, right in zip(v_rules, v_rules[1:]) if right - left > .55 * frame.width]
+    if len(vbands) == 1:
+        left, right = vbands[0]
+        if abs(left - frame.x0) < 4 and right < frame.x1 - 1:
+            right_title = (right, outer.y0, frame.x1, outer.y1)
+            frame = pdf.Rect(frame.x0, frame.y0, right, frame.y1)
+    return frame, "vector", right_title
+
+
+def frame_box(pdf, paper, drawings, spec):
+    frame, source, _ = _frame_box_details(pdf, paper, drawings, spec)
+    return frame, source
 
 
 def spans(pdf, page):
@@ -196,13 +222,47 @@ def crosses_text(horizontal, position, start, end, box):
     return lower + pad < position < upper - pad and penetration >= min(.75 * (last-first), .65 * box.height)
 
 
-def title_and_label_collisions(text, paper, work_bottom, drawings, panel, *, title_only=False, title_regions=None):
+CJK_CHAR = re.compile(r"[\u3400-\u9fff\uf900-\ufaff]")
+SCHEMATIC_SHORT_TOKEN = re.compile(
+    r"^(?:"
+    r"(?:=[^\s/+]+)?(?:\+[^\s/]+)?/?\d+(?:\.\d+)?(?::[A-Z0-9]+)?"
+    r"|\d+-\d+"
+    r"|(?:\d*L\d+|(?:24|12|5|0)V[A-Z0-9_]*|PE\d*|PEN)"
+    r"|[A-Z0-9]{1,3}:[+-]?[A-Z0-9+/_-]{1,4}"
+    r"|\d+(?:\.\d+)?\s*mm[²2]?"
+    r"|(?:STO|ST|ES|DI|DO|AI|AO|CH|CN|PN)\d{1,3}[A-Z]?"
+    r")$",
+    re.IGNORECASE,
+)
+
+
+def is_schematic_body_label(label):
+    """Identify multi-character schematic body labels while excluding short pins, cross-refs and wire numbers."""
+    text = label.strip()
+    if CJK_CHAR.search(text):
+        return len(text) >= 3
+    if len(text) < 5:
+        return False
+    return not SCHEMATIC_SHORT_TOKEN.fullmatch(text)
+
+
+def crosses_schematic_vertical(position, start, end, box):
+    pad = max(1.5, 0.15 * box.width)
+    if not (box.x0 + pad < position < box.x1 - pad):
+        return False
+    penetration = min(end, box.y1) - max(start, box.y0)
+    return penetration >= 0.65 * box.height
+
+
+def title_and_label_collisions(text, paper, work_bottom, drawings, panel, *, title_only=False, title_regions=None,
+                               extra_title_regions=None):
     """Audit the reserved footer separately, and physical outlines against body labels."""
     paths = [axis_edges(path) for path in drawings]
     # Some custom sheets put the title grid inside the drawing frame, with a
     # partial-width top border. Locate it by printed captions and adjacent dividers.
     caption = re.compile(r"(?:A[0-4]\s*(?:横向|纵向|landscape|portrait)|页次|页号|校对|"
-                         r"Sheet|Page|Checked(?: by)?|Drawn by)[.:：]?", re.IGNORECASE)
+                         r"Sheet|Page|Checked(?: by)?|Drawn by|"
+                         r"Blatt|Geprüft|Erstellt|Datum|図番|頁|検図|作成)[.:：]?", re.IGNORECASE)
     captions = [(label, box) for label, box in text if caption.fullmatch(label)
                 and paper.y1-.25*paper.height < box.y0 < work_bottom]
     embedded = []
@@ -223,13 +283,15 @@ def title_and_label_collisions(text, paper, work_bottom, drawings, panel, *, tit
                 x0 = min((start for start, _ in border), default=left[0])
                 x1 = max((end for _, end in border), default=right[0])
                 embedded.append((x0, top, x1, max(left[2], right[2])))
+    extra_regions = list(extra_title_regions or ())
+    all_regions = embedded + extra_regions
     if title_regions is not None:
-        title_regions.extend(sorted(set(embedded)))
+        title_regions.extend(sorted(set(all_regions)))
     footer, body = [], []
     for label, box in text:
         y = (box.y0 + box.y1) / 2
         if y >= work_bottom or any(top <= y <= bottom and box.x0 < x1 and box.x1 > x0
-                                   for x0, top, x1, bottom in embedded):
+                                   for x0, top, x1, bottom in all_regions):
             footer.append((label, box))
         elif not title_only:
             body.append((label, box))
@@ -264,15 +326,32 @@ def title_and_label_collisions(text, paper, work_bottom, drawings, panel, *, tit
             continue
         for horizontal, position, start, end in edges:
             for is_footer, labels in ((True, footer), (False, body)):
+                schematic_vertical = False
                 if is_footer:
-                    if (position if horizontal else end) < work_bottom:
+                    in_extra = any(
+                        (end > rx0 - FRAME_TOLERANCE_PT and ry0 - FRAME_TOLERANCE_PT <= position <= ry1 + FRAME_TOLERANCE_PT)
+                        if horizontal else
+                        (rx0 - FRAME_TOLERANCE_PT <= position <= rx1 + FRAME_TOLERANCE_PT and end > ry0)
+                        for rx0, ry0, rx1, ry1 in extra_regions
+                    )
+                    if (position if horizontal else end) < work_bottom and not in_extra:
                         continue
                 # In circuit diagrams native pin designations and cross-references
-                # are conventionally centered on vertical symbol boundaries.
-                elif not (panel or horizontal and i in rectangles) or end-start < 5 * POINTS_PER_MM:
+                # are conventionally centered on vertical symbol boundaries; still
+                # check long vertical wires and card borders against multi-char labels.
+                elif panel or (horizontal and i in rectangles):
+                    if end - start < 5 * POINTS_PER_MM:
+                        continue
+                elif not horizontal and end - start >= 12 * POINTS_PER_MM:
+                    schematic_vertical = True
+                else:
                     continue
                 for label, box in labels:
-                    if not crosses_text(horizontal, position, start, end, box):
+                    if schematic_vertical:
+                        if not (is_schematic_body_label(label)
+                                and crosses_schematic_vertical(position, start, end, box)):
+                            continue
+                    elif not crosses_text(horizontal, position, start, end, box):
                         continue
                     key = (is_footer, label, tuple(box), horizontal, round(position, 1))
                     if key in seen:
@@ -498,7 +577,155 @@ REPORT_TITLE = re.compile(
     r"目录|总目录|封面|机械布置|走线总览|设备总览|端子排总览|端子连接图|电缆总览|部件汇总表)\s*$|"
     r"[^\n]{0,30}(?:机械布置总图|走线总览|设备分布与[^\n]{0,16}总览)\s*$)")
 FULL_PAGE = re.compile(r"(?m)^\s*[=+][^\n]{1,100}?/\s*(\d{1,4})(?:\.\d+)?\s*$")
-PAGE_COUNTER = re.compile(r"(?im)^\s*(?:页号|Page (?:no\.?|number))\s*[:：]?\s*(\d{1,4})(?:\.\d+)?\s*$")
+PAGE_COUNTER = re.compile(r"(?im)^\s*(?:页号|Page (?:no\.?|number)|Blatt(?:\s*Nr\.?)?|頁)\s*[:：]?\s*(\d{1,4})(?:\.\d+)?\s*$")
+BOM_REPORT_TITLE = re.compile(
+    r"(?:PartsSumList|Summarized\s+Parts\s+List|Parts\s+(?:List|Summary)|"
+    r"部件汇总表|部件明细表|物料清单|元件汇总表|Artikel(?:summen)?stückliste|Stückliste|部品表)",
+    re.IGNORECASE,
+)
+EXTRA_REPORT_TITLE = re.compile(
+    r"(?:部件明细表|端子接线图|端子排图|电缆连接图|电缆接线图|PLC\s*图表|PLC\s*卡总览|设备清单|连接列表|"
+    r"Terminal\s+(?:Lineup|Connection)|Interconnect\s+Diagram|PLC\s+(?:Diagram|Card\s+Overview)|"
+    r"Connection\s+List|Device\s+List|Inhaltsverzeichnis|Klemmenplan|Kabelübersicht|目次)",
+    re.IGNORECASE,
+)
+BOM_QTY_HEADER = re.compile(
+    r"^(?:总?数量|总数|件数|数量\s*/\s*长度|数量\s*[\(（][^\)）]{1,12}[\)）]|"
+    r"qty\.?|quantity|total\s+qty\.?|total\s+quantity|amount|menge|gesamtmenge|anzahl|stückzahl)$",
+    re.IGNORECASE,
+)
+BOM_PRICE_HEADER = re.compile(r"(?:单价|总价|价格|金额|price|cost|subtotal|preis|betrag)", re.IGNORECASE)
+PANEL_LEGEND_TITLE = re.compile(
+    r"^(?:箱柜设备清单|设备清单|元器件清单|部件清单|门板设备清单|"
+    r"Enclosure\s+legend|Cabinet\s+legend|Panel\s+legend|Equipment\s+legend|Device\s+list|"
+    r"Schaltschranklegende|Legende|機器一覧)$",
+    re.IGNORECASE,
+)
+PANEL_LEGEND_COL_HEADER = re.compile(
+    r"^(?:项号|序号|项目编号|编号|设备标识符|设备代号|位号|部件说明|说明|描述|名称|类型号|型号|规格|部件编号|数量|"
+    r"Item(?:\s*(?:no\.?|number))?|Pos\.?|DT|Device\s*tag|Part\s*(?:description|number)|"
+    r"Description|Type(?:\s*number)?|Designation|Qty\.?|Quantity|"
+    r"BMK|Artikel(?:beschreibung|nummer)?|Typ(?:nummer)?|Bezeichnung|Menge)$",
+    re.IGNORECASE,
+)
+BOM_UNIT_SUFFIX = r"(?:pcs?|ea|st|stk|mm²|m²|mm2|m2|cm|mm|m|个|件|米|套|根|台|支|卷|盒|组|块)"
+ZERO_QTY_VALUE = re.compile(rf"^0(?:[.,]0+)?(?:\s*{BOM_UNIT_SUFFIX})?$", re.IGNORECASE)
+STANDALONE_ZERO_QTY = re.compile(rf"^0(?:\s*{BOM_UNIT_SUFFIX})?$", re.IGNORECASE)
+ZERO_DECIMAL_VALUE = re.compile(r"^0[.,]0+$")
+POSITIVE_QTY_VALUE = re.compile(rf"^(?:[1-9]\d*(?:[.,]\d+)?|0[.,]0*[1-9]\d*)(?:\s*{BOM_UNIT_SUFFIX})?$", re.IGNORECASE)
+
+
+def _group_report_rows(spans_list):
+    ordered = sorted(spans_list, key=lambda item: ((item[1].y0 + item[1].y1) / 2, item[1].x0))
+    rows = []
+    for label, box in ordered:
+        cy = (box.y0 + box.y1) / 2
+        if rows:
+            anchor_cy, anchor_h, items = rows[-1]
+            if abs(cy - anchor_cy) <= max(3.5, 0.65 * max(anchor_h, box.height)):
+                items.append((label, box))
+                continue
+        rows.append((cy, box.height, [(label, box)]))
+    return [sorted(items, key=lambda item: item[1].x0) for _, _, items in rows]
+
+
+def _bom_zero_quantity_findings(body, frame):
+    rows = _group_report_rows(body)
+    if not rows:
+        return []
+    header_index = None
+    header_cols = []
+    for idx, row in enumerate(rows):
+        row_cy = sum((box.y0 + box.y1) / 2 for _, box in row) / len(row)
+        if row_cy > frame.y0 + 0.45 * frame.height:
+            break
+        if any(BOM_QTY_HEADER.fullmatch(label.strip()) and not BOM_PRICE_HEADER.search(label) for label, _ in row):
+            header_index = idx
+            header_cols = [
+                (label.strip(), box, bool(BOM_QTY_HEADER.fullmatch(label.strip()) and not BOM_PRICE_HEADER.search(label)))
+                for label, box in row
+            ]
+            break
+    findings = []
+    if header_index is not None:
+        for row in rows[header_index + 1:]:
+            row_texts = [label for label, _ in row]
+            for label, box in row:
+                if not ZERO_QTY_VALUE.fullmatch(label.strip()):
+                    continue
+                cx = (box.x0 + box.x1) / 2
+                def col_key(col):
+                    _, hbox, _ = col
+                    if box.x0 <= hbox.x1 and box.x1 >= hbox.x0:
+                        dist = 0.0
+                    else:
+                        dist = min(abs(box.x0 - hbox.x1), abs(hbox.x0 - box.x1))
+                    return (dist, abs(cx - (hbox.x0 + hbox.x1) / 2))
+                best_col = min(header_cols, key=col_key)
+                dist, _ = col_key(best_col)
+                if best_col[2] and dist <= max(45.0, 2.5 * best_col[1].width):
+                    findings.append({
+                        "code": "reportZeroQuantityBomRow", "severity": "error", "text": label,
+                        "bboxMm": bounds_mm(box), "rowTexts": row_texts,
+                        "action": "Remove the ghost part reference or correct its native quantity so no BOM row has zero quantity, then regenerate the report.",
+                    })
+        return findings
+
+    # Headerless BOM fallback: flag standalone "0" quantity cells aligned with numeric quantities,
+    # paired with "0.00" totals, or on short ghost rows with blank part numbers.
+    data_rows = [row for row in rows if not any(BOM_REPORT_TITLE.search(label) for label, _ in row)]
+    positive_xs = [
+        (box.x0 + box.x1) / 2
+        for row in data_rows
+        for idx, (label, box) in enumerate(row)
+        if not (idx == 0 and len(row) >= 2) and POSITIVE_QTY_VALUE.fullmatch(label.strip())
+    ]
+    for row in data_rows:
+        row_texts = [label for label, _ in row]
+        has_zero_decimal = any(ZERO_DECIMAL_VALUE.fullmatch(t.strip()) for t in row_texts)
+        for idx, (label, box) in enumerate(row):
+            if idx == 0 and len(row) >= 2:
+                continue
+            if not STANDALONE_ZERO_QTY.fullmatch(label.strip()):
+                continue
+            cx = (box.x0 + box.x1) / 2
+            aligned = any(abs(cx - px) <= 18.0 for px in positive_xs)
+            if has_zero_decimal or len(row) <= 3 or aligned:
+                findings.append({
+                    "code": "reportZeroQuantityBomRow", "severity": "error", "text": label,
+                    "bboxMm": bounds_mm(box), "rowTexts": row_texts,
+                    "action": "Remove the ghost part reference or correct its native quantity so no BOM row has zero quantity, then regenerate the report.",
+                })
+    return findings
+
+
+def audit_report_body(text, lines, frame, title_regions=(), *, check_overlaps=True):
+    """Audit report-page body text for column-crashing overlaps and zero-quantity BOM rows."""
+    joined = "\n".join(lines)
+    is_bom = bool(BOM_REPORT_TITLE.search(joined))
+    number_match = PAGE_COUNTER.search(joined) or FULL_PAGE.search(joined)
+    is_report_number = bool(number_match and int(number_match[1]) >= 900)
+    is_report = is_bom or is_report_number or bool(REPORT_TITLE.search(joined)) or bool(EXTRA_REPORT_TITLE.search(joined))
+    if not is_report:
+        return []
+    body = []
+    for label, box in text:
+        y = (box.y0 + box.y1) / 2
+        if not (frame.y0 <= y < frame.y1 and box.x1 > frame.x0 and box.x0 < frame.x1):
+            continue
+        if any(top <= y <= bottom and box.x0 < x1 and box.x1 > x0 for x0, top, x1, bottom in title_regions):
+            continue
+        body.append((label, box))
+    findings = []
+    if check_overlaps:
+        for pair in overlaps(body, .15):
+            findings.append({
+                "code": "reportTextOverlap", "severity": "error", **pair,
+                "action": "Widen the report form column or shorten the overlapping property value, then regenerate the report.",
+            })
+    if is_bom:
+        findings.extend(_bom_zero_quantity_findings(body, frame))
+    return findings
 
 
 def classify_page(text):
@@ -754,13 +981,20 @@ def occupied_content_ratio(content, area):
     """Measure occupied frame cells so separated strokes cannot fill intervening whitespace."""
     columns, rows = 16, 12
     width, height = area.width / columns, area.height / rows
+    large_threshold = 0.15 * area.get_area()
     occupied = set()
     for box in content:
-        left = max(0, math.floor((box.x0 - area.x0) / width))
-        right = min(columns - 1, math.floor((box.x1 - area.x0) / width))
-        top = max(0, math.floor((box.y0 - area.y0) / height))
-        bottom = min(rows - 1, math.floor((box.y1 - area.y0) / height))
-        occupied.update((x, y) for x in range(left, right + 1) for y in range(top, bottom + 1))
+        left = max(0, min(columns - 1, math.floor((box.x0 - area.x0) / width)))
+        right = max(0, min(columns - 1, math.floor((box.x1 - area.x0) / width)))
+        top = max(0, min(rows - 1, math.floor((box.y0 - area.y0) / height)))
+        bottom = max(0, min(rows - 1, math.floor((box.y1 - area.y0) / height)))
+        if box.width * box.height > large_threshold:
+            occupied.update((x, top) for x in range(left, right + 1))
+            occupied.update((x, bottom) for x in range(left, right + 1))
+            occupied.update((left, y) for y in range(top, bottom + 1))
+            occupied.update((right, y) for y in range(top, bottom + 1))
+        else:
+            occupied.update((x, y) for x in range(left, right + 1) for y in range(top, bottom + 1))
     return len(occupied) / (columns * rows)
 
 
@@ -796,8 +1030,11 @@ def redline_findings(hints, layout_warnings, located, focus_mm):
                "offCenter": "off-center"}
     for hint in hints:
         code = hint["code"]
-        if code in {"textOverlap", "titleBlockTextOverlap"}:
-            add("overlap" if code == "textOverlap" else "title-overlap", hint["textBoundsMm"], code=code)
+        if code in {"textOverlap", "titleBlockTextOverlap", "reportTextOverlap"}:
+            kind = ("overlap" if code == "textOverlap"
+                    else "title-overlap" if code == "titleBlockTextOverlap"
+                    else "report-overlap")
+            add(kind, hint["textBoundsMm"], code=code)
         elif code in {"outlineThroughLabel", "titleBlockCellOverflow"}:
             box = hint["bboxMm"]
             boxes = [box]
@@ -807,6 +1044,8 @@ def redline_findings(hints, layout_warnings, located, focus_mm):
                 boxes.append([max(line[0], box[0] - 2), max(line[1], box[1] - 2),
                               min(line[2], box[2] + 2), min(line[3], box[3] + 2)])
             add("rail-text" if code == "outlineThroughLabel" else "title-clip", boxes, code=code)
+        elif code == "reportZeroQuantityBomRow":
+            add("zero-qty-bom", [hint["bboxMm"]], code=code)
         elif code == "outOfFrame":
             add("frame-clip", [hint["bboxMm"]], code=code, sides=list(hint["overflowMm"]))
         elif code in generic:
@@ -819,12 +1058,108 @@ def redline_findings(hints, layout_warnings, located, focus_mm):
     return records
 
 
+def _panel_legend_regions(pdf, inspected, drawings, area):
+    """Locate embedded panel legend table regions so micro CAD silkscreen outside them can be exempted."""
+    mm = POINTS_PER_MM
+    line_groups = []
+    for path in drawings:
+        for horizontal, pos, start, end in axis_edges(path):
+            if not horizontal or end - start < 30 * mm:
+                continue
+            if not (area.y0 - FRAME_TOLERANCE_PT <= pos <= area.y1 + FRAME_TOLERANCE_PT):
+                continue
+            if end <= area.x0 + FRAME_TOLERANCE_PT or start >= area.x1 - FRAME_TOLERANCE_PT:
+                continue
+            for group in line_groups:
+                if abs(start - group[0]) <= 2.5 and abs(end - group[1]) <= 2.5:
+                    group[0] = min(group[0], start)
+                    group[1] = max(group[1], end)
+                    group[2].append(pos)
+                    break
+            else:
+                line_groups.append([start, end, [pos]])
+
+    cleaned_groups = []
+    for gx0, gx1, ys in line_groups:
+        unique_ys = []
+        for y in sorted(ys):
+            if not unique_ys or y - unique_ys[-1] > 0.5:
+                unique_ys.append(y)
+        if len(unique_ys) >= 2:
+            cleaned_groups.append((gx0, gx1, unique_ys))
+
+    regions = []
+    # Strategy 1: Anchor to recognized legend title or multi-column header row.
+    header_spans = [
+        (label, box) for label, box in inspected
+        if PANEL_LEGEND_COL_HEADER.fullmatch(label.strip())
+    ]
+    header_rows = []
+    for label, box in sorted(header_spans, key=lambda item: ((item[1].y0 + item[1].y1) / 2, item[1].x0)):
+        cy = (box.y0 + box.y1) / 2
+        if header_rows and abs(cy - header_rows[-1][0]) <= 3 * mm:
+            header_rows[-1][1].append((label, box))
+        else:
+            header_rows.append([cy, [(label, box)]])
+
+    anchors = []
+    for _, row in header_rows:
+        if len({label.strip().casefold() for label, _ in row}) >= 2:
+            anchors.append((
+                min(b.x0 for _, b in row), min(b.y0 for _, b in row),
+                max(b.x1 for _, b in row), max(b.y1 for _, b in row),
+            ))
+    for label, box in inspected:
+        if PANEL_LEGEND_TITLE.fullmatch(label.strip()):
+            anchors.append((box.x0, box.y0, box.x1, box.y1))
+
+    for hx0, hy0, hx1, hy1 in anchors:
+        matched = [
+            (gx0, gx1, ys) for gx0, gx1, ys in cleaned_groups
+            if gx0 <= hx1 + 2 * mm and gx1 >= hx0 - 2 * mm
+            and any(hy0 - 4 * mm <= y <= hy1 + 10 * mm for y in ys)
+        ]
+        if matched:
+            rx0 = min(hx0, *(g[0] for g in matched)) - 2 * mm
+            rx1 = max(hx1, *(g[1] for g in matched)) + 2 * mm
+            ry0 = min(hy0, *(g[2][0] for g in matched)) - 4 * mm
+            ry1 = max(hy1, *(g[2][-1] for g in matched)) + 4 * mm
+            # Extend downward if contiguous legend rows sit below the last ruled divider.
+            tail_ys = sorted(
+                box.y1 for _, box in inspected
+                if rx0 <= (box.x0 + box.x1) / 2 <= rx1 and box.y0 >= ry1 - 4 * mm
+            )
+            for ty in tail_ys:
+                if ty - ry1 <= 6 * mm:
+                    ry1 = max(ry1, ty + 2 * mm)
+                else:
+                    break
+            regions.append(pdf.Rect(rx0, ry0, rx1, ry1) & area)
+        else:
+            rx0 = max(area.x0, hx0 - 4 * mm)
+            rx1 = area.x1 if hx0 > area.x0 + 0.45 * area.width else min(area.x1, hx1 + 50 * mm)
+            ry0 = max(area.y0, hy0 - 2 * mm)
+            regions.append(pdf.Rect(rx0, ry0, rx1, area.y1) & area)
+
+    # Strategy 2: Uniformly-pitched multi-row table grids (ignores irregular DIN rails / wire ducts).
+    for gx0, gx1, ys in cleaned_groups:
+        if len(ys) < 5:
+            continue
+        dys = [b - a for a, b in zip(ys, ys[1:])]
+        data_dys = dys[1:] if len(dys) >= 4 else dys
+        if (all(1.0 * mm <= dy <= 6.5 * mm for dy in data_dys)
+                and max(data_dys) / min(data_dys) <= 1.6):
+            regions.append(pdf.Rect(gx0 - 2 * mm, ys[0] - 4 * mm, gx1 + 2 * mm, ys[-1] + 4 * mm) & area)
+
+    return [region for region in regions if not region.is_empty]
+
+
 def page_metrics(pdf, page, thresholds, frame_spec, page_xrefs, names, *, dense, page_kind, allow_empty,
                  native_schematic=False, redline_dir=None, redline_scale=3.0):
     panel = page_kind == "panel"
     drawings = page.get_drawings()
     paper = page.rect * page.derotation_matrix
-    frame, frame_source = frame_box(pdf, paper, drawings, frame_spec)
+    frame, frame_source, right_title = _frame_box_details(pdf, paper, drawings, frame_spec)
     # An explicit work area can exclude title block and reserved bands of a custom frame.
     insets = frame_spec.get("contentInsetsMm", {})
     area = pdf.Rect(frame.x0 + POINTS_PER_MM * insets.get("left", 0),
@@ -835,19 +1170,32 @@ def page_metrics(pdf, page, thresholds, frame_spec, page_xrefs, names, *, dense,
         raise ValueError("contentInsetsMm must keep a nonempty area inside the frame")
     tolerance = FRAME_TOLERANCE_PT
     text, text_lines = spans(pdf, page)
-    plot_frame, plot_source = (frame, frame_source)
+    plot_frame, plot_source, plot_right_title = (frame, frame_source, right_title)
     if frame_source == "configuration":
-        plot_frame, plot_source = frame_box(pdf, paper, drawings, {})
+        plot_frame, plot_source, plot_right_title = _frame_box_details(pdf, paper, drawings, {})
+        right_title = right_title or plot_right_title
     grid_paths, grid_labels = side_grid(drawings, text, plot_frame, tolerance) if plot_source == "vector" else (set(), set())
     inspected = []
     clipped = []
     work_bottom = min(area.y1, plot_frame.y1)
     title_regions = []
-    hints = title_and_label_collisions(text, paper, work_bottom, drawings, panel, title_regions=title_regions)
+    extra_title = [right_title] if right_title else None
+    hints = title_and_label_collisions(text, paper, work_bottom, drawings, panel,
+                                       title_regions=title_regions, extra_title_regions=extra_title)
+    if page_kind == "reference":
+        hints.extend(audit_report_body(text, text_lines, area, title_regions, check_overlaps=False))
     collision_codes = sorted({hint["code"] for hint in hints})
     located = []
+
+    def in_right_title(box):
+        if right_title is None:
+            return False
+        rx0, ry0, rx1, ry1 = right_title
+        return (box.x0 >= rx0 - tolerance and box.x1 <= rx1 + tolerance
+                and box.y0 >= ry0 - tolerance and box.y1 <= ry1 + tolerance)
+
     for index, (label, rect) in enumerate(text):
-        if index in grid_labels:
+        if index in grid_labels or in_right_title(rect):
             continue
         if hint := frame_repair(rect, frame, area, tolerance, text=label):
             hints.append(hint)
@@ -865,7 +1213,7 @@ def page_metrics(pdf, page, thresholds, frame_spec, page_xrefs, names, *, dense,
     strokes = standard_strokes = vector_paths = connection_lines = 0
     for drawing_index, path in enumerate(drawings, 1):
         bbox = path["rect"]
-        if drawing_index in grid_paths or frame_outline(path, frame, tolerance):
+        if drawing_index in grid_paths or frame_outline(path, frame, tolerance) or in_right_title(bbox):
             continue
         if hint := frame_repair(bbox, frame, area, tolerance, drawing_index=drawing_index):
             hints.append(hint)
@@ -904,9 +1252,15 @@ def page_metrics(pdf, page, thresholds, frame_spec, page_xrefs, names, *, dense,
             "x": round((bounds[0] + bounds[2] - area.x0 - area.x1) / (2 * POINTS_PER_MM), 3),
             "y": round((bounds[1] + bounds[3] - area.y0 - area.y1) / (2 * POINTS_PER_MM), 3),
         }
+    legend_regions = _panel_legend_regions(pdf, inspected, drawings, area) if panel else []
+
+    def in_panel_legend(box):
+        cx, cy = (box.x0 + box.x1) / 2, (box.y0 + box.y1) / 2
+        return any(region.x0 <= cx <= region.x1 and region.y0 <= cy <= region.y1 for region in legend_regions)
+
     overlap_candidates = [
         (label, box) for label, box in inspected
-        if not (panel and box.height < .75 * POINTS_PER_MM)
+        if not (panel and box.height < (.45 if in_panel_legend(box) else .75) * POINTS_PER_MM)
     ]
     collision = overlaps(overlap_candidates, thresholds.get("textOverlapFraction", .05))
     overlap_severity = "error" if len(collision) > thresholds["maximumTextOverlapCount"] else "review"
@@ -1108,7 +1462,11 @@ def evaluate(pdf, document, policy, pages=None, dense=None, panels=None, *, jump
     covered = sum(jump_present.values())
     rate = covered / len(eligible) if eligible else 0.0
     failures = Counter(issue for row in rows for issue in row["issues"])
-    coverage_passed = not jump_check or bool(eligible) and rate >= config["minimumJumpCoverage"]
+    single_circuit_exempt = (
+        len(eligible) == 1 and len(schematics) <= 1
+        and (count == 1 or len(selected) == count or native_schematics is not None)
+    )
+    coverage_passed = not jump_check or single_circuit_exempt or (bool(eligible) and rate >= config["minimumJumpCoverage"])
     repair_hints = []
     for row in rows:
         repair_hints.extend({"page": row["page"], **hint} for hint in row.pop("_repairHints"))
@@ -1117,7 +1475,7 @@ def evaluate(pdf, document, policy, pages=None, dense=None, panels=None, *, jump
             repair_hints.append({"page": row["page"], "code": "invalidClickableJump", "severity": "error",
                                  "count": row["invalidGoTo"],
                                  "action": "Repair self-targeting or out-of-range GoTo actions and export the PDF again."})
-        if jump_check and jump_present.get(row["page"]) is False:
+        if jump_check and jump_present.get(row["page"]) is False and not single_circuit_exempt:
             repair_hints.append({
                 "page": row["page"], "code": "missingClickableJump",
                 "severity": "review" if coverage_passed else "error", "mode": scheme,
@@ -1131,9 +1489,14 @@ def evaluate(pdf, document, policy, pages=None, dense=None, panels=None, *, jump
         paper = page.rect * page.derotation_matrix
         drawings = page.get_drawings()
         # A native report may use a different plot frame and paper size from the designs.
-        frame, _ = frame_box(pdf, paper, drawings, {})
-        text, _ = spans(pdf, page)
-        findings = title_and_label_collisions(text, paper, frame.y1, drawings, False, title_only=True)
+        frame, _, right_title = _frame_box_details(pdf, paper, drawings, {})
+        text, text_lines = spans(pdf, page)
+        title_regions = []
+        findings = title_and_label_collisions(
+            text, paper, frame.y1, drawings, False, title_only=True,
+            title_regions=title_regions, extra_title_regions=[right_title] if right_title else None,
+        )
+        findings.extend(audit_report_body(text, text_lines, frame, title_regions))
         failures.update({hint["code"] for hint in findings})
         repair_hints.extend({"page": number, **hint} for hint in findings)
         if redline_dir:

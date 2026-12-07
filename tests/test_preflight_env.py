@@ -73,7 +73,7 @@ class PreflightTest(unittest.TestCase):
         self.hints.variants.append(("2027.0.3", "CPM", variant))
         data = self.root / "master"
         self.hints.data_roots.append(("2027.0.3", data))
-        for name in ("部件", "Macros", "表格", "Normblätter", "Projects", "符号"):
+        for name in ("部件", "Macros", "表格", "Plot frames", "Projects", "符号", "模板", "Bilder"):
             (data / name).mkdir(parents=True)
         (data / "符号" / "example-company" / "IEC_symbol.sdb").mkdir(parents=True)
         special = self.write_file(data / "符号" / "SPECIAL.sdb")
@@ -230,6 +230,40 @@ class PreflightTest(unittest.TestCase):
         self.assertEqual(result["masterData"]["root"], str(shared))
         self.assertTrue(result["masterData"]["directories"]["macros"]["present"])
         self.assertTrue(result["staticPrerequisitesPassed"])
+
+    def test_populated_data_root_outscores_empty_primary_data_root(self):
+        platform = self.platform("2027.0.3")
+        primary_drive = self.root / "primary-drive"
+        empty_primary = primary_drive / "Users" / "Public" / "EPLAN" / "Data"
+        (empty_primary / "Macros").mkdir(parents=True)
+        (empty_primary / "Parts").mkdir(parents=True)
+        populated_alt = self.drive_d / "Users" / "Public" / "EPLAN" / "Data"
+        self.write_file(populated_alt / "Parts" / "ACME.Co" / "main.alk")
+        (populated_alt / "Parts" / "ACME.Co" / "main.adb").mkdir(parents=True)
+        self.write_file(populated_alt / "Macros" / "ACME.Co" / "panel.ema")
+        (populated_alt / "Templates").mkdir(parents=True)
+        (populated_alt / "Images").mkdir(parents=True)
+        with patch.object(preflight, "fixed_drive_roots", return_value=[primary_drive, self.drive_d]):
+            result = self.inspect("--platform-bin", str(platform))
+        self.assertEqual(result["masterData"]["root"], str(populated_alt))
+        self.assertTrue(result["masterData"]["directories"]["templates"]["present"])
+        self.assertTrue(result["masterData"]["directories"]["images"]["present"])
+        self.assertEqual(len(result["masterData"]["partsDatabases"]), 1)
+        self.assertEqual(result["masterData"]["partsDatabases"][0]["path"],
+                         str((populated_alt / "Parts" / "ACME.Co" / "main.alk").resolve()))
+
+    def test_parts_database_inventory_emits_advisory_for_multiple_libraries_and_skips_backups(self):
+        platform = self.platform("2027.0.3")
+        data = self.root / "master-multi"
+        parts = data / "Parts"
+        for rel in ("ACME.Co/main.alk", "ACME.Co/Nested/extra.alk", "backup/old.alk", "demo-lib/sample.alk"):
+            alk = self.write_file(parts / rel)
+            alk.with_suffix(".adb").mkdir()
+        result = self.inspect("--platform-bin", str(platform), "--data-root", str(data))
+        found_names = sorted(Path(entry["path"]).name for entry in result["masterData"]["partsDatabases"])
+        self.assertEqual(found_names, ["extra.alk", "main.alk"])
+        self.assertTrue(any("Multiple .alk parts databases" in msg for msg in result["advisories"]))
+
 
 if __name__ == "__main__":
     unittest.main()

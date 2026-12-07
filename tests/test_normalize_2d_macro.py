@@ -104,3 +104,32 @@ class NormalizeMacroTests(unittest.TestCase):
         self.source.write_text('<!DOCTYPE x [<!ENTITY xx "demo">]><EplanPxfRoot/>', encoding="utf-8")
         with self.assertRaisesRegex(ValueError, "entity declarations"):
             load(self.source)
+
+    def test_canonical_md_img_variable_is_resolved_and_preserved(self):
+        img_root = self.root / "master-images"
+        (img_root / "vendor").mkdir(parents=True)
+        (img_root / "vendor" / "face.png").write_bytes(b"png-bytes")
+        macro_file = self.root / "md-img.ema"
+        macro_file.write_text(
+            '<EplanPxfRoot Type="WindowMacro">'
+            '<EplPxfDir><EplPxfDirEntry MacroFuncType="6" VariantId="0"/></EplPxfDir>'
+            '<MacroVariant MacroFuncType="6" VariantId="0" ReferencePoint="0/0/0" SelectionArea="0/40/20/0">'
+            '<O4>'
+            '<O89 A1651="0/0" A1652="20/40" A414="0" A415="L" A416="0"/>'
+            '<O91 A1651="1/1" A1652="19/39" A1671="$(MD_IMG)/vendor/face.png" A414="0" A415="L" A416="0"/>'
+            r'<O91 A1651="2/2" A1652="18/38" A1671="$(MD_IMG)\vendor\face.png" A414="0" A415="L" A416="0"/>'
+            '</O4></MacroVariant></EplanPxfRoot>',
+            encoding="utf-8",
+        )
+        tree = load(macro_file)
+        findings = check(tree, self.root, img_root)
+        self.assertTrue(findings["passed"], findings)
+        self.assertEqual(findings["missingLocalImages"], [])
+        changes = normalize(tree, self.root, img_root)
+        self.assertEqual(changes["missingImagesRemoved"], 0)
+        self.assertEqual(len(tree.findall(".//O91")), 2)
+
+        # Without image_root or when the file is absent, $(MD_IMG) is still caught as missing.
+        missing_findings = check(tree, self.root, None)
+        self.assertFalse(missing_findings["passed"])
+        self.assertIn("missing-local-image", missing_findings["issues"])

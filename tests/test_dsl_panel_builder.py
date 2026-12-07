@@ -73,6 +73,11 @@ namespace Eplan.EplApi.Base
             if (!String.IsNullOrEmpty(TextValue)) ml.AddString(ISOCode.Language.L_zh_CN, TextValue);
             return ml;
         }
+        public override string ToString()
+        {
+            if (!String.IsNullOrEmpty(TextValue)) return TextValue;
+            return NumberValue.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        }
         public static implicit operator string(PropertyValue v) { return v == null ? "" : (v.TextValue ?? ""); }
         public static implicit operator double(PropertyValue v) { return v == null ? 0.0 : v.NumberValue; }
         public static implicit operator PropertyValue(string s) { return new PropertyValue { TextValue = s }; }
@@ -228,6 +233,7 @@ namespace Eplan.EplApi.DataModel
     {
         public bool IsValid = true;
         public string ProjectDirectoryPath = "";
+        public double[] VerifiedBoundsOverride;
         public readonly List<Page> PagesList = new List<Page>();
         public Page[] Pages { get { return PagesList.Where(p => p.IsValid).ToArray(); } set { PagesList.Clear(); if (value != null) PagesList.AddRange(value); } }
         public readonly Dictionary<string, MasterData.Article> ArticlesMap = new Dictionary<string, MasterData.Article>(StringComparer.OrdinalIgnoreCase);
@@ -475,6 +481,99 @@ namespace EplanEngineering.Runtime
             ml.AddString(ISOCode.Language.L_zh_CN, value);
             return ml;
         }
+        internal static bool IsWideCjkChar(char ch)
+        {
+            return (ch >= 0x2E80 && ch <= 0x9FFF) ||
+                (ch >= 0xF900 && ch <= 0xFAFF) ||
+                (ch >= 0xFE30 && ch <= 0xFE6F) ||
+                (ch >= 0xFF00 && ch <= 0xFF60) ||
+                (ch >= 0xFFE0 && ch <= 0xFFE6) ||
+                (ch >= 0xAC00 && ch <= 0xD7AF);
+        }
+        internal static double EstimateTextWidthMm(string text, double heightMm)
+        {
+            if (String.IsNullOrEmpty(text) || !(heightMm > 0) || Double.IsInfinity(heightMm))
+                return 0.0;
+            string normalized = text.Replace("\r\n", "\n").Replace('\r', '\n');
+            double maxWidth = 0.0;
+            double current = 0.0;
+            for (int i = 0; i < normalized.Length; i++)
+            {
+                char ch = normalized[i];
+                if (ch == '\n')
+                {
+                    if (current > maxWidth) maxWidth = current;
+                    current = 0.0;
+                }
+                else
+                {
+                    current += IsWideCjkChar(ch) ? (1.45 * heightMm) : (0.78 * heightMm);
+                }
+            }
+            if (current > maxWidth) maxWidth = current;
+            return maxWidth;
+        }
+        internal static string FitTextToSingleLineWidth(string text, double maxMm, double fontHeightMm)
+        {
+            if (String.IsNullOrWhiteSpace(text)) return text ?? "";
+            string norm = text.Replace("\r\n", "\n").Replace('\r', '\n').Trim();
+            var sb = new System.Text.StringBuilder(norm.Length);
+            bool prevSpace = false;
+            for (int i = 0; i < norm.Length; i++)
+            {
+                char ch = norm[i];
+                if (ch == '\n' || ch == '\t')
+                {
+                    bool prevCjk = sb.Length > 0 && IsWideCjkChar(sb[sb.Length - 1]);
+                    int nextIdx = i + 1;
+                    while (nextIdx < norm.Length && Char.IsWhiteSpace(norm[nextIdx])) nextIdx++;
+                    bool nextCjk = nextIdx < norm.Length && IsWideCjkChar(norm[nextIdx]);
+                    if (prevCjk && nextCjk)
+                    {
+                        prevSpace = false;
+                    }
+                    else if (!prevSpace && sb.Length > 0 && nextIdx < norm.Length)
+                    {
+                        sb.Append(' ');
+                        prevSpace = true;
+                    }
+                }
+                else if (Char.IsWhiteSpace(ch))
+                {
+                    if (!prevSpace && sb.Length > 0)
+                    {
+                        sb.Append(' ');
+                        prevSpace = true;
+                    }
+                }
+                else
+                {
+                    sb.Append(ch);
+                    prevSpace = false;
+                }
+            }
+            string singleLine = sb.ToString().Trim();
+            if (!(maxMm > 0.0) || Double.IsInfinity(maxMm) || !(fontHeightMm > 0.0) || Double.IsInfinity(fontHeightMm))
+                return singleLine;
+            if (EstimateTextWidthMm(singleLine, fontHeightMm) <= maxMm)
+                return singleLine;
+            double ellipsisW = Math.Max(EstimateTextWidthMm("…", fontHeightMm), 1.45 * fontHeightMm);
+            double budget = maxMm - ellipsisW;
+            if (budget <= 0.0) return "…";
+            double acc = 0.0;
+            int cut = 0;
+            for (int i = 0; i < singleLine.Length; i++)
+            {
+                double cw = IsWideCjkChar(singleLine[i]) ? (1.45 * fontHeightMm) : (0.78 * fontHeightMm);
+                if (acc + cw > budget) break;
+                acc += cw;
+                cut = i + 1;
+            }
+            if (cut <= 0) return "…";
+            string prefix = singleLine.Substring(0, cut).TrimEnd(' ', '\t', '（', '(', '【', '[', '·', '-', '/', '、', '，', ',');
+            if (prefix.Length == 0) prefix = singleLine.Substring(0, cut).TrimEnd();
+            return prefix + "…";
+        }
     }
 
     public static class EplanProjectCli
@@ -496,7 +595,7 @@ namespace EplanEngineering.Runtime
         {
             return !String.IsNullOrWhiteSpace(path) && System.IO.File.Exists(path);
         }
-        internal static double[] VerifiedDrawingBounds(Page page) { return null; }
+        internal static double[] VerifiedDrawingBounds(Page page) { return page == null || page.Project == null ? null : page.Project.VerifiedBoundsOverride; }
     }
 
     public static class EplanApiToolkit
@@ -552,14 +651,14 @@ namespace EplanEngineering.Runtime
         {
             double s = page.Properties.PAGE_SCALE;
             if (s <= 0.0) s = 1.0;
-            // Simulate STANDARD_PANEL_4COL geometry (x = +12..+166 mm, y = -40..+10 mm paper).
+            // Simulate STANDARD_PANEL_4COL geometry (x = +12..+172 mm, y = -40..+10 mm paper).
             var legendStub = new ReportBlockReference
             {
                 Location = position,
                 Bounds = new[]
                 {
                     new PointD(position.X + 12.0 * s, position.Y - 40.0 * s),
-                    new PointD(position.X + 166.0 * s, position.Y + 10.0 * s)
+                    new PointD(position.X + 172.0 * s, position.Y + 10.0 * s)
                 }
             };
             page.PlacementsList.Add(legendStub);
@@ -1186,6 +1285,304 @@ public static class PanelBuilderOfflineRunner
         }
     }
 
+    static void Case09_UniversalCabinetScaleAndIec81346Generality()
+    {
+        // 1. General cabinet location discovery (accepts MCC/A/PCC/CAB/JB/PLC/K/E, excludes field/door/machine/line/station).
+        string[] rejected;
+        var discovered = Dsl.DiscoverValidCabinetPrefixes(
+            new[]
+            {
+                "=PLANT1+MCC1-10QA1",
+                "=PLANT1+A1-20FC1",
+                "=PLANT1+PCC1-10QB1",
+                "=PLANT1+CAB1-20TC1",
+                "=PLANT1+JB01-10XT1:1",
+                "=PLANT1+PLC1-100A1",
+                "=PLANT1+K01-200KAS1",
+                "=PLANT1+E01-110GW1",
+                "=PLANT1+c01-10QF1",
+                "=COMMON+MCC9-10QA1",
+                "=PLANT1+f01-50M1",
+                "=PLANT1+FLD1-60B1",
+                "=PLANT1+field02-60B2",
+                "=PLANT1+mach01-70Y1",
+                "=PLANT1+st01-80B1",
+                "=PLANT1+line1-90M1",
+                "=PLANT1+d01-700HMI1",
+                "=PLANT1+door1-700SB1"
+            },
+            null,
+            out rejected);
+        var expectedCabinets = new[]
+        {
+            "=PLANT1+A1-", "=PLANT1+c01-", "=PLANT1+CAB1-", "=PLANT1+E01-",
+            "=PLANT1+JB01-", "=PLANT1+K01-", "=PLANT1+MCC1-", "=PLANT1+PCC1-", "=PLANT1+PLC1-"
+        };
+        Check(discovered.SequenceEqual(expectedCabinets),
+            "Generalized cabinet discovery mismatch: " + String.Join(", ", discovered));
+        Check(rejected.SequenceEqual(new[] { "=COMMON+MCC9-" }),
+            "COMMON cabinet under +MCC9 must still be rejected");
+
+        // 2. Expanded IEC 81346 device row classification.
+        Check(Dsl.ClassifyPanelDeviceRow("=P01+MCC1-10QA1", false) == 0, "QA -> 0");
+        Check(Dsl.ClassifyPanelDeviceRow("=P01+MCC1-10QB1", false) == 0, "QB -> 0");
+        Check(Dsl.ClassifyPanelDeviceRow("=P01+MCC1-10FA1", false) == 0, "FA -> 0");
+        Check(Dsl.ClassifyPanelDeviceRow("=P01+MCC1-10FB1", false) == 0, "FB -> 0");
+        Check(Dsl.ClassifyPanelDeviceRow("=P01+MCC1-10FC1", false) == 0, "FC -> 0");
+        Check(Dsl.ClassifyPanelDeviceRow("=P01+MCC1-10FU1", false) == 0, "FU -> 0");
+        Check(Dsl.ClassifyPanelDeviceRow("=P01+MCC1-20TA1", false) == 1, "TA -> 1");
+        Check(Dsl.ClassifyPanelDeviceRow("=P01+MCC1-20TC1", false) == 1, "TC -> 1");
+        Check(Dsl.ClassifyPanelDeviceRow("=P01+MCC1-20G1", false) == 1, "G -> 1");
+        Check(Dsl.ClassifyPanelDeviceRow("=P01+MCC1-30U1", false) == 1, "U -> 1");
+        Check(Dsl.ClassifyPanelDeviceRow("=P01+MCC1-100A1", false) == 2, "A -> 2");
+        Check(Dsl.ClassifyPanelDeviceRow("=P01+MCC1-110IM1", false) == 2, "IM -> 2");
+        Check(Dsl.ClassifyPanelDeviceRow("=P01+MCC1-120GW1", false) == 2, "GW -> 2");
+        Check(Dsl.ClassifyPanelDeviceRow("=P01+MCC1-130HMI1", false) == 2, "HMI -> 2");
+        Check(Dsl.ClassifyPanelDeviceRow("=P01+MCC1-200KAS1", false) == 3, "KAS -> 3");
+        Check(Dsl.ClassifyPanelDeviceRow("=P01+MCC1-200KSR1", false) == 3, "KSR -> 3");
+
+        // 3. Scale-aware alternating item-number thresholds in paper mm.
+        var scale2Flags = Dsl.ComputeAlternatingPanelCaptionFlags(
+            new[] { 100.0, 125.8, 151.6 },
+            new[] { 15.8, 15.8, 15.8 },
+            new[] { false, false, false },
+            true,
+            2.0);
+        Check(scale2Flags.All(f => !f), "At 1:2 (12.9 mm paper pitch), relays must NOT needlessly alternate");
+
+        var scale10Flags = Dsl.ComputeAlternatingPanelCaptionFlags(
+            new[] { 100.0, 154.0, 208.0 },
+            new[] { 36.0, 36.0, 36.0 },
+            new[] { false, false, false },
+            true,
+            10.0);
+        Check(scale10Flags.SequenceEqual(new[] { false, true, false }),
+            "At 1:10 (3.6 mm width, 5.4 mm paper pitch), 36 mm breakers MUST alternate");
+
+        // 4. Tall 800x1950 mm cabinet on 420x297 (verified bounds [5, 32, 415, 292]):
+        //    unified vertical envelope picks 1:10 (never 1:8), avoids header collision,
+        //    clamps duct label height <= 0.62*ductH, and clamps I/O reserve label inside 88 mm.
+        string tempDir = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "panel-v27-" + Guid.NewGuid().ToString("N"));
+        System.IO.Directory.CreateDirectory(tempDir);
+        try
+        {
+            var project = new Project
+            {
+                ProjectDirectoryPath = tempDir,
+                VerifiedBoundsOverride = new[] { 5.0, 32.0, 415.0, 292.0 }
+            };
+            var schPage = Dsl.CreatePage(project, "LINE02", "MCC01", "10", "Tall MCC", DocumentTypeManager.DocumentType.Circuit);
+            Action<string, string, double, double, bool> addDev = (tag, partNr, w, h, isTerm) =>
+            {
+                Function fn = isTerm ? (Function)new Eplan.EplApi.DataModel.EObjects.Terminal { IsMainTerminal = true } : new Function();
+                fn.Name = tag;
+                fn.IsMainFunction = true;
+                fn.AddArticleReference(partNr, "1", 1);
+                schPage.FunctionsList.Add(fn);
+                var art = EplanEngineering.Runtime.EplanProjectCli.GetOrCreateProjectArticle(project, partNr, "1");
+                art.Properties.ARTICLE_WIDTH = w;
+                art.Properties.ARTICLE_HEIGHT = h;
+            };
+
+            addDev("=LINE02+MCC01-10QA1", "MCCB-160A", 105.0, 165.0, false);
+            addDev("=LINE02+MCC01-20FC1", "MCB-3P-32A", 54.0, 85.0, false);
+            addDev("=LINE02+MCC01-20TC1", "PSU-24V-20A", 70.0, 125.0, false);
+            addDev("=LINE02+MCC01-30U1", "VFD-15KW", 140.0, 240.0, false);
+            addDev("=LINE02+MCC01-100A1", "PLC-CPU", 70.0, 147.0, false);
+            addDev("=LINE02+MCC01-110IM1", "ET200-IM", 50.0, 117.0, false);
+            addDev("=LINE02+MCC01-200KAS1", "SAFETY-RLY", 22.5, 99.0, false);
+            addDev("=LINE02+MCC01-10XT1:1", "TERM-2.5", 5.2, 48.5, true);
+            addDev("=LINE02+MCC01-10XT1:2", "TERM-2.5", 5.2, 48.5, true);
+
+            var res = Dsl.BuildCabinetPanels(project, new Dsl.CabinetPanelOptions
+            {
+                AllowProceduralFallback = true,
+                PlateWidthMm = 700.0,
+                PlateHeightMm = 1850.0,
+                ShellWidthMm = 800.0,
+                ShellHeightMm = 1950.0,
+                DuctHeightMm = 12.0,
+                IncludeIoReserve = true,
+                IoReserveWidthMm = 88.0
+            });
+            Check(res.Cabinets.SequenceEqual(new[] { "=LINE02+MCC01-" }),
+                "Auto-discovery must find +MCC01 cabinet");
+            Check(res.TotalPages == 1, "Tall 800x1950 cabinet must fit on 1 page");
+            var summary = res.Pages[0];
+            var pPage = summary.Page;
+            Check(summary.Scale == 10, "Tall 800x1950 cabinet on 420x297 must pick 1:10 (got 1:" + summary.Scale + ")");
+            Check(summary.DuctDeviceIntersections == 0, "Tall cabinet must have 0 duct-device intersections");
+            Check(summary.HasIoReserve, "Tall cabinet must include I/O reserve box");
+
+            var shell = pPage.Rectangles[0];
+            double shellBottomPaper = shell.BottomLeft.Y / summary.Scale;
+            double shellTopPaper = shell.TopRight.Y / summary.Scale;
+            Check(shellBottomPaper >= 55.0 - 1e-4, "Tall cabinet bottom must clear safeBottomPaper (got " + shellBottomPaper + ")");
+            Check(shellTopPaper <= 292.0 - 22.0 + 1e-4, "Tall cabinet top must stay <= frameTop - 22 mm (got " + shellTopPaper + ")");
+
+            var headerLbl = pPage.ZoneLabels.Single(z => z.Contents.ToString().Contains("+MCC01 控制柜安装板 2D 布局"));
+            var dimLbl = pPage.ZoneLabels.Single(z => z.Contents.ToString().Contains("安装板 700×1850mm"));
+            double dimTopPaper = (dimLbl.Location.Y + dimLbl.Height) / summary.Scale;
+            double headerBottomPaper = (headerLbl.Location.Y - headerLbl.Height) / summary.Scale;
+            Check(dimTopPaper < headerBottomPaper - 1.0,
+                "Dimension caption top (" + dimTopPaper + ") must clear sheetHeaderLabel bottom (" + headerBottomPaper + ")");
+
+            var ductLabels = pPage.ZoneLabels.Where(z => z.Contents.ToString() == "线槽 40×60").ToArray();
+            Check(ductLabels.Length >= 2, "Expected top and bottom wire duct labels");
+            Check(ductLabels.All(z => z.Height <= 12.0 * 0.62 + 1e-4),
+                "DuctSpecLabel height must clamp <= 0.62*ductHeightMm at 1:10 (max=" + ductLabels.Max(z => z.Height) + ")");
+
+            var ioLbl = pPage.ZoneLabels.Single(z => z.Contents.ToString() == "I/O 扩展预留区");
+            Check(ioLbl.Height * 9.13 <= 88.0 - 6.0 + 0.5,
+                "I/O reserve label must clamp strictly inside IoReserveWidthMm=88 mm at 1:10 (h=" + ioLbl.Height + ")");
+
+            // 5. Tall custom title block (OriginY=62 -> safeBottomPaper=72) must push cabinet bottom >= 72 mm paper.
+            var tallTbProject = new Project
+            {
+                ProjectDirectoryPath = tempDir,
+                VerifiedBoundsOverride = new[] { 16.0, 62.0, 404.0, 285.0 }
+            };
+            var tbSch = Dsl.CreatePage(tallTbProject, "LINE03", "CAB01", "10", "Tall TB", DocumentTypeManager.DocumentType.Circuit);
+            var tbDev = new Function { Name = "=LINE03+CAB01-10QA1", IsMainFunction = true };
+            tbDev.AddArticleReference("MCCB-160A", "1", 1);
+            tbSch.FunctionsList.Add(tbDev);
+            var tbArt = EplanEngineering.Runtime.EplanProjectCli.GetOrCreateProjectArticle(tallTbProject, "MCCB-160A", "1");
+            tbArt.Properties.ARTICLE_WIDTH = 105.0;
+            tbArt.Properties.ARTICLE_HEIGHT = 165.0;
+            var tbRes = Dsl.BuildCabinetPanels(tallTbProject, new Dsl.CabinetPanelOptions { AllowProceduralFallback = true });
+            double tbShellBottomPaper = tbRes.Pages[0].Page.Rectangles[0].BottomLeft.Y / tbRes.Pages[0].Scale;
+            Check(tbShellBottomPaper >= 72.0 - 1e-4,
+                "Tall title block (OriginY=62) must lift safeBottomPaper to >= 72 mm (got " + tbShellBottomPaper + ")");
+        }
+        finally
+        {
+            try { if (System.IO.Directory.Exists(tempDir)) System.IO.Directory.Delete(tempDir, true); }
+            catch (System.IO.IOException) { }
+        }
+    }
+
+    static void Case10_TallCabinetTopClearanceRowSpreadIoReserveAndLegendFit()
+    {
+        string tempDir = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "panel-v27-r1-" + Guid.NewGuid().ToString("N"));
+        System.IO.Directory.CreateDirectory(tempDir);
+        try
+        {
+            var project = new Project
+            {
+                ProjectDirectoryPath = tempDir,
+                VerifiedBoundsOverride = new[] { 5.0, 32.0, 415.0, 292.0 }
+            };
+            var schPage = Dsl.CreatePage(project, "CELL01", "MCC1", "10", "Tall Cabinet R1", DocumentTypeManager.DocumentType.Circuit);
+            string desc27 = "高型落地控制柜主进线带分励脱扣塑壳断路器总开关";
+            string desc42 = "超长测试中文描述用于验证四列箱柜设备清单部件说明单行宽度截断绝不会溢出到右侧类型号列中";
+            string wrappedSchDesc = "主轴伺服驱动器\n带安全转矩关断";
+
+            Action<string, string, double, double, bool, string> addDev = (tag, partNr, w, h, isTerm, funcText) =>
+            {
+                Function fn = isTerm ? (Function)new Eplan.EplApi.DataModel.EObjects.Terminal { IsMainTerminal = true } : new Function();
+                fn.Name = tag;
+                fn.IsMainFunction = true;
+                if (!String.IsNullOrEmpty(funcText))
+                    fn.Properties.FUNC_TEXT = Dsl.Localized(funcText);
+                fn.AddArticleReference(partNr, "1", 1);
+                schPage.FunctionsList.Add(fn);
+                var art = EplanEngineering.Runtime.EplanProjectCli.GetOrCreateProjectArticle(project, partNr, "1");
+                art.Properties.ARTICLE_WIDTH = w;
+                art.Properties.ARTICLE_HEIGHT = h;
+            };
+
+            addDev("=CELL01+MCC1-10QF1", "MCCB-160A", 105.0, 165.0, false, desc27);
+            addDev("=CELL01+MCC1-20QF2", "MCB-3P-32A", 54.0, 85.0, false, desc42);
+            addDev("=CELL01+MCC1-50SD1", "SERVO-4KW", 75.0, 180.0, false, wrappedSchDesc);
+            addDev("=CELL01+MCC1-100A1", "PLC-CPU", 70.0, 147.0, false, "主站可编程逻辑控制器中央处理单元");
+            addDev("=CELL01+MCC1-200KA1", "RELAY-15MM", 15.8, 78.0, false, "系统急停安全回路中间继电器");
+            addDev("=CELL01+MCC1-10XT1:1", "TERM-2.5", 5.2, 48.5, true, "主柜跨接信号端子");
+            addDev("=CELL01+MCC1-10XT1:2", "TERM-2.5", 5.2, 48.5, true, "主柜跨接信号端子");
+
+            var res = Dsl.BuildCabinetPanels(project, new Dsl.CabinetPanelOptions
+            {
+                AllowProceduralFallback = true,
+                PlateWidthMm = 700.0,
+                PlateHeightMm = 1850.0,
+                ShellWidthMm = 800.0,
+                ShellHeightMm = 1950.0,
+                DuctHeightMm = 12.0,
+                IncludeIoReserve = true,
+                IoReserveWidthMm = 88.0
+            });
+            Check(res.TotalPages == 1, "Tall 800x1950 cabinet must fit on 1 page");
+            var summary = res.Pages[0];
+            var pPage = summary.Page;
+            int scale = summary.Scale;
+            Check(scale == 10, "Expected 1:10 scale for 800x1950 cabinet, got 1:" + scale);
+
+            // 1. [MAJOR #8] Scale-aware top clearance above Row 1: effective top margin >= 22 + 4.5 * scale = 67 mm.
+            double plateTopY = summary.Plate.GetBoundingBox().Max(pt => pt.Y);
+            double plateBottomY = summary.Plate.GetBoundingBox().Min(pt => pt.Y);
+            double maxDevTopY = summary.LegendRepresentatives.Max(f => f.GetBoundingBox().Max(pt => pt.Y));
+            Check(plateTopY - maxDevTopY >= 67.0 - 1e-4,
+                "Row 1 top must clear top mounting-plate border by >= 67 mm at 1:10 (got " + (plateTopY - maxDevTopY) + ")");
+            // Row 1 item callouts (20450) must stay strictly below plateTopY by >= 2.5 mm on paper.
+            var row1Reps = summary.LegendRepresentatives
+                .Where(f => Math.Abs(f.Location.Y - summary.MeasuredRailCenterYs[0]) < 10.0)
+                .ToArray();
+            Check(row1Reps.Length >= 2, "Expected >= 2 devices on Row 1");
+            foreach (var rep in row1Reps)
+            {
+                var pp = rep.PropertyPlacements.Single();
+                if (pp.Justification == Eplan.EplApi.DataModel.Graphics.TextBase.JustificationType.BottomCenter)
+                {
+                    double capTopPaper = (rep.Location.Y + pp.Location.Y + pp.Height) / scale;
+                    double plateTopPaper = plateTopY / scale;
+                    Check(plateTopPaper - capTopPaper >= 2.5 - 1e-3,
+                        "Row 1 item caption top (" + capTopPaper + ") must clear plate top (" + plateTopPaper + ") by >= 2.5 mm paper");
+                }
+            }
+
+            // 2. [MAJOR #8] Tall plate vertical distribution: rows spread >= 45% of plate height instead of top-35% cramming.
+            double minDevBotY = summary.LegendRepresentatives.Min(f => f.GetBoundingBox().Min(pt => pt.Y));
+            double spanRatio = (maxDevTopY - minDevBotY) / (plateTopY - plateBottomY);
+            Check(spanRatio >= 0.45,
+                "Tall 1850 mm plate rows must spread comfortably across >= 45% of plate height (got " + (spanRatio * 100.0) + "%)");
+
+            // 3. [MAJOR #8] I/O reserve label must sit strictly clear of the horizontal DIN rail (railCenterY + 17.5).
+            var ioLbl = pPage.ZoneLabels.Single(z => z.Contents.ToString() == "I/O 扩展预留区");
+            double ioRailY = summary.MeasuredRailCenterYs.OrderBy(y => Math.Abs(y - ioLbl.Location.Y)).First();
+            double ioLblBottomY = ioLbl.Location.Y - ioLbl.Height * 0.5;
+            Check(ioLblBottomY > ioRailY + 17.5 + 1.0,
+                "I/O reserve caption bottom (" + ioLblBottomY + ") must sit strictly above upper DIN rail (" + (ioRailY + 17.5) + ")");
+
+            // 4. [MAJOR #7] Widened 160 mm legend fits inside right margin; PANP FUNC_TEXT fits 73 mm single-line; schematic wrap preserved.
+            var embeddedLegend = pPage.AllFirstLevelPlacements.OfType<ReportBlockReference>().Last();
+            double legendRightPaper = embeddedLegend.GetBoundingBox().Max(pt => pt.X) / scale;
+            Check(legendRightPaper <= 415.0 - 13.0 + 1e-4,
+                "Widened 160 mm legend right edge (" + legendRightPaper + ") must stay <= frameRight - 13 mm");
+
+            var qf1Pan = summary.LegendRepresentatives.Single(f => f.Name == "=CELL01+MCC1-10QF1");
+            Check(qf1Pan.Properties.FUNC_TEXT.ToString() == desc27,
+                "27-char Chinese description must remain verbatim in widened 78 mm legend column");
+
+            var qf2Pan = summary.LegendRepresentatives.Single(f => f.Name == "=CELL01+MCC1-20QF2");
+            string qf2Text = qf2Pan.Properties.FUNC_TEXT.ToString();
+            Check(qf2Text.EndsWith("…"), "42-char extreme Chinese description must truncate cleanly with ellipsis, got: " + qf2Text);
+            Check(Dsl.EstimateTextWidthMm(qf2Text, 1.50) <= 73.0 + 1e-6,
+                "Truncated PANP FUNC_TEXT must stay <= 73.0 mm @ 1.50 mm font");
+
+            var sd1Pan = summary.LegendRepresentatives.Single(f => f.Name == "=CELL01+MCC1-50SD1");
+            string sd1PanText = sd1Pan.Properties.FUNC_TEXT.ToString();
+            Check(sd1PanText.IndexOf('\n') < 0 && sd1PanText == "主轴伺服驱动器带安全转矩关断",
+                "PANP FUNC_TEXT must collapse wrapped CJK newlines cleanly without spaces, got: " + sd1PanText);
+            var sd1Sch = schPage.Functions.Single(f => f.Name == "=CELL01+MCC1-50SD1");
+            Check(sd1Sch.Properties.FUNC_TEXT.ToString() == wrappedSchDesc,
+                "PanelBuilder must NOT overwrite already-populated wrapped schematic FUNC_TEXT");
+        }
+        finally
+        {
+            try { if (System.IO.Directory.Exists(tempDir)) System.IO.Directory.Delete(tempDir, true); }
+            catch (System.IO.IOException) { }
+        }
+    }
+
     public static int Main(string[] args)
     {
         try
@@ -1199,6 +1596,8 @@ public static class PanelBuilderOfflineRunner
             if (test == "all" || test == "case06") Case06_RejectCommonCabinetAndPages();
             if (test == "all" || test == "case07") Case07_DefaultsClassifierIoReserveAndValidation();
             if (test == "all" || test == "case08") Case08_HardNoSilentFallbackGateAndR05Visuals();
+            if (test == "all" || test == "case09") Case09_UniversalCabinetScaleAndIec81346Generality();
+            if (test == "all" || test == "case10") Case10_TallCabinetTopClearanceRowSpreadIoReserveAndLegendFit();
             return 0;
         }
         catch (Exception ex)
@@ -1338,6 +1737,12 @@ class PanelBuilderFlowTests(unittest.TestCase):
 
     def test_08_hard_no_silent_fallback_gate_and_r05_visuals(self):
         self.run_case("case08")
+
+    def test_09_universal_cabinet_scale_and_iec81346_generality(self):
+        self.run_case("case09")
+
+    def test_10_tall_cabinet_top_clearance_row_spread_io_reserve_and_legend_fit(self):
+        self.run_case("case10")
 
 
 @unittest.skipUnless(CSC.is_file(), "Requires Windows .NET Framework C# 5 compiler")

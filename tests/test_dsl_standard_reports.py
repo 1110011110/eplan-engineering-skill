@@ -100,6 +100,17 @@ namespace Eplan.EplApi.Base
     }
 }
 
+namespace Eplan.EplApi.Base.Enums
+{
+    public enum FunctionCategory
+    {
+        Undefined = 0,
+        Blackbox = 10,
+        PLCBox = 290,
+        PLCTerminal = 300
+    }
+}
+
 namespace Eplan.EplApi.DataModel
 {
     public static class DocumentTypeManager
@@ -175,17 +186,70 @@ namespace Eplan.EplApi.DataModel
         public PropertyValue DESIGNATION_LOCATION = new PropertyValue();
     }
 
+    public class StorableObject
+    {
+        public bool IsValid = true;
+    }
+
+    public class Placement : StorableObject
+    {
+        public bool IsPlaced = true;
+        public Page Page { get; set; }
+    }
+
+    public class PlaceHolderText : Placement
+    {
+        public StorableObject SourceObject { get; set; }
+        public MultiLangString Contents { get; set; }
+    }
+
+    public class Article : StorableObject
+    {
+        public Project Project { get; set; }
+        public string PartNr { get; set; }
+        public string VariantNr { get; set; }
+        public void Remove()
+        {
+            IsValid = false;
+            if (Project != null) Project.ArticleList.Remove(this);
+        }
+    }
+
+    public class ArticleReference : StorableObject
+    {
+        public string PartNr { get; set; }
+        public string VariantNr { get; set; }
+        public int Count { get; set; }
+        public bool BelongsToArticlePlacement { get; set; }
+        public StorableObject ParentObject { get; set; }
+    }
+
     public class SymbolVariant
     {
         public string SymbolName { get; set; }
     }
 
-    public class Function
+    public class FunctionDefinition
     {
-        public bool IsValid = true;
+        public Eplan.EplApi.Base.Enums.FunctionCategory FunctionCategory = Eplan.EplApi.Base.Enums.FunctionCategory.Undefined;
+        public short Group;
+        public short Id;
+    }
+
+    public class FunctionPropertyList
+    {
+        public PropertyValue FUNC_PLCADDRESS = new PropertyValue();
+    }
+
+    public class Function : Placement
+    {
         public bool IsTemplate = false;
         public string Name { get; set; }
         public SymbolVariant SymbolVariant { get; set; }
+        public FunctionDefinition FunctionDefinition = new FunctionDefinition();
+        public FunctionPropertyList Properties = new FunctionPropertyList();
+        public readonly List<ArticleReference> ArticleReferenceList = new List<ArticleReference>();
+        public ArticleReference[] ArticleReferences { get { return ArticleReferenceList.ToArray(); } }
     }
 
     public class ReportBlock
@@ -194,6 +258,9 @@ namespace Eplan.EplApi.DataModel
         public Project Project { get; private set; }
         public DocumentType Type { get; set; }
         public string FormName { get; set; }
+        public string DeviceTag { get; set; }
+        public string FilterSchemaData { get; set; }
+        public Function[] Functions { get; set; }
         public MultiLangString ManualPageDescription { get; set; }
         public bool UpdateUsingThisForm { get; set; }
 
@@ -204,13 +271,36 @@ namespace Eplan.EplApi.DataModel
         }
     }
 
+    public class PlotFrame
+    {
+        public string Name { get; set; }
+    }
+
     public class Page
     {
         public bool IsValid = true;
+        public Project Project { get; set; }
         public string Name { get; set; }
         public DocumentType PageType { get; set; }
         public ReportBlock ReportBlock { get; set; }
         public PagePropertyList Properties = new PagePropertyList();
+        public PlotFrame PlotFrame
+        {
+            get
+            {
+                string pf = Properties.PAGE_FORMPLOT;
+                return String.IsNullOrWhiteSpace(pf) ? null : new PlotFrame { Name = pf };
+            }
+        }
+        public readonly List<Placement> PlacementsList = new List<Placement>();
+        public Placement[] AllPlacements { get { return PlacementsList.Where(p => p.IsValid).ToArray(); } }
+        public Function[] Functions { get { return PlacementsList.OfType<Function>().Where(f => f.IsValid).ToArray(); } }
+
+        public void Remove()
+        {
+            IsValid = false;
+            if (Project != null) Project.PageList.Remove(this);
+        }
     }
 
     public class Project
@@ -218,14 +308,46 @@ namespace Eplan.EplApi.DataModel
         public bool IsValid = true;
         public bool IsReadOnly = false;
         public string ProjectName { get; set; }
+        public readonly Dictionary<string, string> ProjectSettingsStore =
+            new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         public readonly List<Page> PageList = new List<Page>();
         public readonly List<Function> FunctionList = new List<Function>();
+        public readonly List<Article> ArticleList = new List<Article>();
+        public readonly List<ArticleReference> ArticleReferenceList = new List<ArticleReference>();
         public readonly List<string> EmbeddedForms = new List<string>();
+        public readonly HashSet<string> RejectRefreshForms = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         public readonly Dictionary<DocumentType, string> TemplateForms = new Dictionary<DocumentType, string>();
         public readonly HashSet<DocumentType> FailCreateReportTypes = new HashSet<DocumentType>();
+        public readonly List<Function> SimulatedPlcReportDevices = new List<Function>();
+        public bool SimulateTwoCardPlcOverview = false;
         public readonly List<string> Events = new List<string>();
 
-        public Page[] Pages { get { return PageList.ToArray(); } }
+        public Page[] Pages { get { return PageList.Where(p => p.IsValid).ToArray(); } }
+        public Article[] Articles { get { return ArticleList.Where(a => a.IsValid).ToArray(); } }
+
+        public Article AddArticle(string partNr, string variantNr = "1")
+        {
+            var art = new Article { Project = this, PartNr = partNr, VariantNr = variantNr };
+            ArticleList.Add(art);
+            return art;
+        }
+    }
+
+    public class ProjectSettings : IDisposable
+    {
+        private readonly Project project;
+        public ProjectSettings(Project project) { this.project = project; }
+        public bool ExistSetting(string key) { return project != null && project.ProjectSettingsStore.ContainsKey(key); }
+        public string GetStringSetting(string key, int index)
+        {
+            string val;
+            return project != null && project.ProjectSettingsStore.TryGetValue(key, out val) ? (val ?? "") : "";
+        }
+        public void SetStringSetting(string key, string value, int index)
+        {
+            if (project != null) project.ProjectSettingsStore[key] = value ?? "";
+        }
+        public void Dispose() { }
     }
 
     public class DMObjectsFinder
@@ -233,15 +355,43 @@ namespace Eplan.EplApi.DataModel
         private readonly Project project;
         public DMObjectsFinder(Project project) { this.project = project; }
         public Function[] GetFunctions(object filter) { return project.FunctionList.ToArray(); }
+        public ArticleReference[] GetArticleReferences(object filter)
+        {
+            var list = new List<ArticleReference>(project.ArticleReferenceList);
+            foreach (var fn in project.FunctionList)
+            {
+                if (fn != null && fn.ArticleReferenceList.Count > 0)
+                {
+                    foreach (var ar in fn.ArticleReferenceList)
+                    {
+                        if (ar.ParentObject == null) ar.ParentObject = fn;
+                        list.Add(ar);
+                    }
+                }
+            }
+            return list.ToArray();
+        }
+    }
+}
+
+namespace Eplan.EplApi.DataModel.Graphics
+{
+    public class Text : Placement
+    {
+        public MultiLangString Contents { get; set; }
     }
 }
 
 namespace Eplan.EplApi.DataModel.EObjects
 {
     public class Terminal : Function { }
+    public class BusTerminal : Terminal { }
     public class TerminalStrip : Function { }
     public class Cable : Function { }
-    public class PLC : Function { }
+    public class PLC : Function
+    {
+        public Terminal[] PLCTerminals { get; set; }
+    }
 }
 
 namespace Eplan.EplApi.HEServices
@@ -250,6 +400,13 @@ namespace Eplan.EplApi.HEServices
     {
         public static readonly List<string> GlobalSystemEntries = new List<string>();
         public static readonly List<string> ImportCalls = new List<string>();
+        private readonly string constructedFormsDir;
+
+        public Masterdata()
+        {
+            // Mirrors native EPLAN Masterdata caching the active Forms directory at construction time.
+            constructedFormsDir = new Settings().GetStringSetting("USER.TrDMProject.Masterdata.Pathnames.Forms", 0);
+        }
 
         public StringCollection SystemEntries
         {
@@ -271,10 +428,15 @@ namespace Eplan.EplApi.HEServices
         public Hashtable AddToProjectEx(Project project, StringCollection files)
         {
             var errors = new Hashtable();
-            string activeFormsDir = new Settings().GetStringSetting("USER.TrDMProject.Masterdata.Pathnames.Forms", 0);
+            string activeFormsDir = constructedFormsDir;
             foreach (string file in files)
             {
                 ImportCalls.Add(file + "@" + activeFormsDir);
+                if (project.RejectRefreshForms.Contains(file))
+                {
+                    errors[Path.GetFileNameWithoutExtension(file)] = "Simulated AddToProjectEx refresh rejection.";
+                    continue;
+                }
                 bool existsInDir = !String.IsNullOrWhiteSpace(activeFormsDir) &&
                                    Directory.Exists(activeFormsDir) &&
                                    File.Exists(Path.Combine(activeFormsDir, file));
@@ -326,6 +488,7 @@ namespace Eplan.EplApi.HEServices
                 block.FormName = Path.GetFileNameWithoutExtension(formName);
                 var page = new Page
                 {
+                    Project = project,
                     Name = pageName,
                     PageType = type,
                     ReportBlock = block
@@ -343,8 +506,81 @@ namespace Eplan.EplApi.HEServices
             if (project.FailCreateReportTypes.Contains(block.Type))
                 return false;
 
+            if ((block.Type == DocumentType.PLCDiagram || block.Type == DocumentType.PLCCardOverview) &&
+                project.SimulatedPlcReportDevices.Count > 0)
+            {
+                int slash = startPage.LastIndexOf('/');
+                string prefix = slash >= 0 ? startPage.Substring(0, slash + 1) : "";
+                int baseCounter = 970;
+                if (slash >= 0)
+                    Int32.TryParse(startPage.Substring(slash + 1), NumberStyles.Integer, CultureInfo.InvariantCulture, out baseCounter);
+
+                var eligible = new List<Function>();
+                foreach (var dev in project.SimulatedPlcReportDevices)
+                {
+                    string baseTag = (dev.Name ?? "").Split(':')[0];
+                    if (String.IsNullOrWhiteSpace(block.FilterSchemaData) ||
+                        block.FilterSchemaData.IndexOf("|" + baseTag + "|", StringComparison.OrdinalIgnoreCase) >= 0)
+                    {
+                        eligible.Add(dev);
+                    }
+                }
+
+                if (block.Type == DocumentType.PLCCardOverview && project.SimulateTwoCardPlcOverview)
+                {
+                    int pageIdx = 0;
+                    for (int i = 0; i < eligible.Count; i += 2)
+                    {
+                        var perBlock = new ReportBlock();
+                        perBlock.Create(project);
+                        perBlock.Type = block.Type;
+                        perBlock.FormName = block.FormName;
+                        perBlock.FilterSchemaData = block.FilterSchemaData;
+                        perBlock.DeviceTag = eligible[i].Name;
+                        string name = pageIdx == 0
+                            ? prefix + baseCounter.ToString(CultureInfo.InvariantCulture)
+                            : prefix + baseCounter.ToString(CultureInfo.InvariantCulture) + "." + pageIdx.ToString(CultureInfo.InvariantCulture);
+                        var perPage = new Page
+                        {
+                            Project = project,
+                            Name = name,
+                            PageType = block.Type,
+                            ReportBlock = perBlock
+                        };
+                        perPage.PlacementsList.Add(new PlaceHolderText { Page = perPage, SourceObject = eligible[i] });
+                        if (i + 1 < eligible.Count)
+                            perPage.PlacementsList.Add(new PlaceHolderText { Page = perPage, SourceObject = eligible[i + 1] });
+                        project.PageList.Add(perPage);
+                        pageIdx++;
+                    }
+                    return eligible.Count > 0;
+                }
+
+                for (int i = 0; i < eligible.Count; i++)
+                {
+                    var dev = eligible[i];
+                    var perBlock = new ReportBlock();
+                    perBlock.Create(project);
+                    perBlock.Type = block.Type;
+                    perBlock.FormName = block.FormName;
+                    perBlock.FilterSchemaData = block.FilterSchemaData;
+                    perBlock.DeviceTag = dev.Name;
+                    var perPage = new Page
+                    {
+                        Project = project,
+                        Name = prefix + (baseCounter + i).ToString(CultureInfo.InvariantCulture),
+                        PageType = block.Type,
+                        ReportBlock = perBlock
+                    };
+                    perPage.PlacementsList.Add(new PlaceHolderText { Page = perPage, SourceObject = dev });
+                    project.PageList.Add(perPage);
+                }
+                return eligible.Count > 0;
+            }
+
             var page = new Page
             {
+                Project = project,
                 Name = startPage,
                 PageType = block.Type,
                 ReportBlock = block
@@ -692,29 +928,29 @@ public static class StandardReportsTestRunner
                 "TitlePage should use embedded project form at first design prefix =A1+c01/1");
             Check(entryMap[DocumentType.PartsSumList].FormSource == "override" &&
                   entryMap[DocumentType.PartsSumList].FormUsed == "COMPANY_BOM.f02" &&
-                  entryMap[DocumentType.PartsSumList].StartPage == "=A2+c02/910",
-                "PartsSumList should use company override at last design prefix =A2+c02/910");
+                  entryMap[DocumentType.PartsSumList].StartPage == "=A1+c01/910",
+                "PartsSumList should use company override at primary (first) design cabinet =A1+c01/910");
             Check(entryMap[DocumentType.TerminalStripOverview].FormSource == "customDir" &&
                   entryMap[DocumentType.TerminalStripOverview].FormUsed == "STANDARD_TERM_STRIP.f14" &&
-                  entryMap[DocumentType.TerminalStripOverview].StartPage == "=A2+c02/920",
-                "TerminalStripOverview should use STANDARD_TERM_STRIP.f14 from customDir at =A2+c02/920");
+                  entryMap[DocumentType.TerminalStripOverview].StartPage == "=A1+c01/920",
+                "TerminalStripOverview should use STANDARD_TERM_STRIP.f14 from customDir at =A1+c01/920");
             Check(entryMap[DocumentType.PLCDiagram].FormSource == "installedMdForms" &&
-                  entryMap[DocumentType.PLCDiagram].StartPage == "=A2+c02/980",
-                "PLCCP function must trigger PLCDiagram from installedMdForms at =A2+c02/980");
+                  entryMap[DocumentType.PLCDiagram].StartPage == "=A1+c01/980",
+                "PLCCP function must trigger PLCDiagram from installedMdForms at =A1+c01/980");
             Check(entryMap[DocumentType.ConnectionList].FormUsed == "F27_001.f27" &&
-                  entryMap[DocumentType.ConnectionList].StartPage == "=A2+c02/990",
-                "ConnectionList must use .f27 at =A2+c02/990");
+                  entryMap[DocumentType.ConnectionList].StartPage == "=A1+c01/990",
+                "ConnectionList must use .f27 at =A1+c01/990");
             Check(entryMap[DocumentType.StructIdentifierOverview].FormUsed == "F24_001.f24" &&
-                  entryMap[DocumentType.StructIdentifierOverview].StartPage == "=A2+c02/1000",
-                "StructIdentifierOverview must use .f24 at =A2+c02/1000");
+                  entryMap[DocumentType.StructIdentifierOverview].StartPage == "=A1+c01/1000",
+                "StructIdentifierOverview must use .f24 at =A1+c01/1000");
             Check(entryMap[DocumentType.TableOfContents].FormSource == "installedMdForms" &&
-                  entryMap[DocumentType.TableOfContents].StartPage == "=A2+c02/900",
-                "TableOfContents must land at =A2+c02/900");
+                  entryMap[DocumentType.TableOfContents].StartPage == "=A1+c01/900",
+                "TableOfContents must land at =A1+c01/900");
 
             // CRITICAL ORDERING: Every non-TOC CreateReport must happen BEFORE CreateReport:TableOfContents,
             // and UpdatePage for TableOfContents must be the VERY LAST report operation!
             int tocCreateIdx = project.Events.FindIndex(ev => ev.StartsWith("CreateReport:TableOfContents:", StringComparison.Ordinal));
-            int tocUpdateIdx = project.Events.FindLastIndex(ev => ev.StartsWith("UpdatePage:=A2+c02/900:TableOfContents", StringComparison.Ordinal));
+            int tocUpdateIdx = project.Events.FindLastIndex(ev => ev.StartsWith("UpdatePage:=A1+c01/900:TableOfContents", StringComparison.Ordinal));
             Check(tocCreateIdx > 0, "Expected CreateReport for TableOfContents in events");
             Check(tocUpdateIdx == project.Events.Count - 1,
                 "Final event must be TOC refresh UpdatePage, got " + project.Events[project.Events.Count - 1]);
@@ -731,12 +967,26 @@ public static class StandardReportsTestRunner
             Check(Settings.Store["USER.TrDMProject.Masterdata.Pathnames.Forms"] == originalFormsSetting,
                 "Masterdata Forms setting must be restored after local imports");
 
-            // All non-TitlePage report pages must have non-empty PAGE_NOMINATIOMN filled.
+            // All non-TitlePage report pages must have bilingual PAGE_NOMINATIOMN filled (English in L_en_US + L___, Chinese in L_zh_CN).
             foreach (var page in project.PageList.Where(p => p.ReportBlock != null && p.PageType != DocumentType.TitlePage))
             {
                 Check(!page.Properties.PAGE_NOMINATIOMN.IsEmpty,
                     "Report page missing PAGE_NOMINATIOMN title: " + page.Name);
             }
+            var bomPage = project.PageList.First(p => p.PageType == DocumentType.PartsSumList);
+            var bomTitle = (MultiLangString)bomPage.Properties.PAGE_NOMINATIOMN.Value;
+            Check(bomTitle.GetStringToDisplay(ISOCode.Language.L_en_US) == "Parts Summary",
+                "L_en_US PartsSumList title must be English 'Parts Summary', got: " + bomTitle.GetStringToDisplay(ISOCode.Language.L_en_US));
+            Check(bomTitle.GetStringToDisplay(ISOCode.Language.L_zh_CN) == "部件汇总表",
+                "L_zh_CN PartsSumList title must be Chinese '部件汇总表'");
+            Check(bomTitle.GetStringToDisplay(ISOCode.Language.L___) == "Parts Summary",
+                "L___ neutral fallback title must be English 'Parts Summary'");
+            var tocPage = project.PageList.First(p => p.PageType == DocumentType.TableOfContents);
+            var tocTitle = (MultiLangString)tocPage.Properties.PAGE_NOMINATIOMN.Value;
+            Check(tocTitle.GetStringToDisplay(ISOCode.Language.L_en_US) == "Table of Contents",
+                "L_en_US TOC title must be English 'Table of Contents'");
+            Check(tocTitle.GetStringToDisplay(ISOCode.Language.L_zh_CN) == "目录",
+                "L_zh_CN TOC title must be Chinese '目录'");
         }
         finally
         {
@@ -969,6 +1219,321 @@ public static class StandardReportsTestRunner
             "SystemEntries fallback must report FormSource=installedMdForms");
     }
 
+    private static void TestV27PruningDemotionAndTocHeadroom()
+    {
+        ResetGlobals();
+        string root = Path.Combine(Path.GetTempPath(), "eplan-std-reports-v27-" + Guid.NewGuid().ToString("N"));
+        string dirMdForms = Path.Combine(root, "md_forms");
+        Directory.CreateDirectory(dirMdForms);
+
+        try
+        {
+            PathMap.Variables["$(MD_FORMS)"] = dirMdForms;
+            // Verify ANSI/NFPA/GOST/JIC/old/bak are demoted below standard IEC locale variants!
+            Touch(Path.Combine(dirMdForms, "F02_001_ANSI.f02"));
+            Touch(Path.Combine(dirMdForms, "F02_001_NFPA.f02"));
+            Touch(Path.Combine(dirMdForms, "F02_001_GOST.f02"));
+            Touch(Path.Combine(dirMdForms, "F02_001_JIC.f02"));
+            Touch(Path.Combine(dirMdForms, "F02_001_old.f02"));
+            Touch(Path.Combine(dirMdForms, "F02_001_bak.f02"));
+            Touch(Path.Combine(dirMdForms, "F02_001_en_US.f02"));
+            Touch(Path.Combine(dirMdForms, "F06_001.f06"));
+            Touch(Path.Combine(dirMdForms, "F19_001.f19"));
+            Touch(Path.Combine(dirMdForms, "F20_001.f20"));
+            Touch(Path.Combine(dirMdForms, "F26_001.f26"));
+
+            string src;
+            string pickedBom = D.ResolveBestFormFile(DocumentType.PartsSumList, new string[0], new[] { "$(MD_FORMS)" }, null, out src);
+            Check(String.Equals(Path.GetFileName(pickedBom), "F02_001_en_US.f02", StringComparison.OrdinalIgnoreCase),
+                "Standard IEC locale form F02_001_en_US.f02 must beat ANSI/NFPA/GOST/JIC/old/bak, got: " + pickedBom);
+
+            // 1. Prune 0-quantity ghost articles before BOM (PruneUnusedArticles=true default) +
+            //    Prune 1-row empty PLC chart pages for non-PLC Ethernet devices (105SW1, 700HMI1, 105GW1, 55SD1, 150IM1)
+            //    while preserving real PLC I/O card (151DI1)!
+            var proj = new Project { ProjectName = "V27PruneTest" };
+            var p10 = new Page { Project = proj, Name = "=SYS+c01/10", PageType = DocumentType.Circuit };
+            proj.PageList.Add(p10);
+
+            proj.AddArticle("USED.BREAKER", "1");
+            proj.AddArticle("USED.PLC", "1");
+            proj.AddArticle("GHOST.UNREFERENCED", "1");
+            proj.AddArticle("GHOST.TEMPLATE_ONLY", "1");
+
+            var placedBreaker = new Function { Name = "=SYS+c01-10QF1", IsPlaced = true, IsTemplate = false };
+            placedBreaker.ArticleReferenceList.Add(new ArticleReference { PartNr = "USED.BREAKER", VariantNr = "1", Count = 1, ParentObject = placedBreaker });
+            proj.FunctionList.Add(placedBreaker);
+
+            var templateOnly = new Function { Name = "=SYS+c01-99TMP", IsPlaced = true, IsTemplate = true };
+            templateOnly.ArticleReferenceList.Add(new ArticleReference { PartNr = "GHOST.TEMPLATE_ONLY", VariantNr = "1", Count = 1, ParentObject = templateOnly });
+            proj.FunctionList.Add(templateOnly);
+
+            // Real PLC I/O card (151DI1) with PLCCP channel + non-PLC Ethernet devices with ONLY NWB1CPPO bus ports
+            var realPlcIo = new Function
+            {
+                Name = "=SYS+c01-151DI1",
+                SymbolVariant = new SymbolVariant { SymbolName = "PLCCP" },
+                IsPlaced = true
+            };
+            realPlcIo.ArticleReferenceList.Add(new ArticleReference { PartNr = "USED.PLC", VariantNr = "1", Count = 1, ParentObject = realPlcIo });
+            proj.FunctionList.Add(realPlcIo);
+
+            var busOnlyTags = new[] { "=SYS+c01-105SW1", "=SYS+c01-700HMI1", "=SYS+c01-105GW1", "=SYS+c01-55SD1", "=SYS+c01-150IM1" };
+            var simDevices = new List<Function>();
+            for (int i = 0; i < busOnlyTags.Length; i++)
+            {
+                var busPort = new BusTerminal
+                {
+                    Name = busOnlyTags[i] + ":P1",
+                    SymbolVariant = new SymbolVariant { SymbolName = "NWB1CPPO" },
+                    IsPlaced = true
+                };
+                proj.FunctionList.Add(busPort);
+                simDevices.Add(busPort);
+            }
+            simDevices.Add(realPlcIo);
+            proj.SimulatedPlcReportDevices.AddRange(simDevices);
+
+            var res = D.EnsureStandardReports(proj, new D.StandardReportsConfig { DeliveryMode = "full-release" });
+            Check(res.Passed, "V27 prune run must pass: " + String.Join("; ", res.Errors));
+
+            // Ghost articles must be pruned; referenced articles preserved!
+            var remainingParts = proj.Articles.Select(a => a.PartNr).OrderBy(x => x, StringComparer.OrdinalIgnoreCase).ToArray();
+            Check(remainingParts.SequenceEqual(new[] { "USED.BREAKER", "USED.PLC" }),
+                "Expected only USED.BREAKER and USED.PLC after ghost pruning, got: " + String.Join(",", remainingParts));
+
+            // Bus-only PLCDiagram and PLCCardOverview pages must be removed while 151DI1 pages stay intact!
+            var plcDiagramPages = proj.Pages.Where(p => p.PageType == DocumentType.PLCDiagram).ToArray();
+            var plcCardPages = proj.Pages.Where(p => p.PageType == DocumentType.PLCCardOverview).ToArray();
+            Check(plcDiagramPages.Length == 1 && plcDiagramPages[0].ReportBlock.DeviceTag == "=SYS+c01-151DI1",
+                "Only 151DI1 PLCDiagram page must remain, got " + plcDiagramPages.Length);
+            Check(plcCardPages.Length == 1 && plcCardPages[0].ReportBlock.DeviceTag == "=SYS+c01-151DI1",
+                "Only 151DI1 PLCCardOverview page must remain, got " + plcCardPages.Length);
+
+            // Bus-only-only project (zero real PLC I/O channels) must NOT generate PLCDiagram or PLCCardOverview at all!
+            var busOnlyProj = new Project { ProjectName = "BusOnlyProject" };
+            busOnlyProj.PageList.Add(new Page { Project = busOnlyProj, Name = "=SYS+c01/10", PageType = DocumentType.Circuit });
+            busOnlyProj.FunctionList.Add(new BusTerminal
+            {
+                Name = "=SYS+c01-105SW1:P1",
+                SymbolVariant = new SymbolVariant { SymbolName = "NWB1CPPO" },
+                IsPlaced = true
+            });
+            busOnlyProj.AddArticle("GHOST.KEPT", "1");
+            var busRes = D.EnsureStandardReports(busOnlyProj, new D.StandardReportsConfig
+            {
+                DeliveryMode = "full-release",
+                PruneUnusedArticles = false
+            });
+            Check(busRes.Passed, "Bus-only project must pass");
+            Check(!busRes.GeneratedTypes.Contains("PLCDiagram") && !busRes.GeneratedTypes.Contains("PLCCardOverview"),
+                "Bus-only Ethernet switch must NOT trigger PLCDiagram or PLCCardOverview");
+            Check(busOnlyProj.Articles.Length == 1, "PruneUnusedArticles=false must preserve unused articles");
+
+            // 2. Dynamic TOC headroom for large project (>125 pages): 300 pages -> headroom >= Math.Ceiling(300/25.0)+5 = 17 -> PartsSumList >= 917!
+            var bigProj = new Project { ProjectName = "BigProject300" };
+            for (int i = 1; i <= 300; i++)
+                bigProj.PageList.Add(new Page { Project = bigProj, Name = "=BIG+c01/" + i.ToString(CultureInfo.InvariantCulture), PageType = DocumentType.Circuit });
+            var bigRes = D.EnsureStandardReports(bigProj, new D.StandardReportsConfig { DeliveryMode = "design-review" });
+            Check(bigRes.Passed, "Large 300-page project reports must pass");
+            string bigBomPage = bigRes.Entries.First(e => e.ReportType == DocumentType.PartsSumList).StartPage;
+            int bigBomNum = Int32.Parse(bigBomPage.Substring(bigBomPage.LastIndexOf('/') + 1), CultureInfo.InvariantCulture);
+            Check(bigBomNum >= 917, "300-page project must reserve >= 17 pages of TOC headroom (PartsSumList >= 917), got " + bigBomPage);
+        }
+        finally
+        {
+            if (Directory.Exists(root)) Directory.Delete(root, true);
+        }
+    }
+
+    private static void TestV27Round1BlockerFixes()
+    {
+        ResetGlobals();
+        string root = Path.Combine(Path.GetTempPath(), "eplan-std-reports-r1fix-" + Guid.NewGuid().ToString("N"));
+        string dirExternal = Path.Combine(root, "external_forms");
+        string dirDefault = Path.Combine(root, "default_forms");
+        Directory.CreateDirectory(dirExternal);
+        Directory.CreateDirectory(dirDefault);
+
+        try
+        {
+            Settings.Store["USER.TrDMProject.Masterdata.Pathnames.Forms"] = dirDefault;
+            string externalCableForm = Path.Combine(dirExternal, "CORP_CABLE.f10");
+            string externalOlderBom = Path.Combine(dirExternal, "F02_001.f02");
+            Touch(externalCableForm);
+            Touch(externalOlderBom);
+            Touch(Path.Combine(dirExternal, "F09_001.f09"));
+
+            var proj = new Project { ProjectName = "Round1BlockerFix" };
+            // Empty TrDMProject.Frame setting must be auto-populated from design page + verified embedded .fn1.
+            proj.ProjectSettingsStore["TrDMProject.Frame"] = "";
+            proj.EmbeddedForms.Add("STANDARD_IEC_A4_LANDSCAPE.fn1");
+            proj.EmbeddedForms.Add("F02_001.f02");
+            proj.EmbeddedForms.Add("F06_001.f06");
+            proj.EmbeddedForms.Add("F11_002.f11");
+            proj.EmbeddedForms.Add("F12_001.f12");
+            proj.EmbeddedForms.Add("F14_001.f14");
+            proj.EmbeddedForms.Add("F19_001.f19");
+            proj.EmbeddedForms.Add("F20_001.f20");
+            proj.EmbeddedForms.Add("F26_001.f26");
+            // Simulate EPLAN rejecting refresh of already-embedded F02_001.f02 from an older external file.
+            proj.RejectRefreshForms.Add("F02_001.f02");
+
+            var designPage = new Page { Project = proj, Name = "=CELL01+MCC1/10", PageType = DocumentType.Circuit };
+            designPage.Properties.PAGE_FORMPLOT = "STANDARD_IEC_A4_LANDSCAPE";
+            proj.PageList.Add(designPage);
+
+            proj.FunctionList.Add(new Cable { Name = "=CELL01+MCC1-10W1" });
+
+            // Real PLC I/O modules (-150PLC1 with DI I0.0 + PROFINET bus port, -151PLC1 with DO Q0.0)
+            var plc150 = new PLC { Name = "=CELL01+MCC1-150PLC1", IsPlaced = true };
+            var plc150Di = new Terminal
+            {
+                Name = "=CELL01+MCC1-150PLC1:1",
+                SymbolVariant = new SymbolVariant { SymbolName = "PLCCP" },
+                FunctionDefinition = new FunctionDefinition { FunctionCategory = Eplan.EplApi.Base.Enums.FunctionCategory.PLCTerminal, Group = 1, Id = 2 },
+                IsPlaced = true
+            };
+            plc150Di.Properties.FUNC_PLCADDRESS = "I0.0";
+            var plc150Bus = new BusTerminal
+            {
+                Name = "=CELL01+MCC1-150PLC1:PROFINET",
+                SymbolVariant = new SymbolVariant { SymbolName = "NWB1CPPO" },
+                FunctionDefinition = new FunctionDefinition { FunctionCategory = Eplan.EplApi.Base.Enums.FunctionCategory.PLCTerminal, Group = 4, Id = 1 },
+                IsPlaced = true
+            };
+            plc150.PLCTerminals = new Terminal[] { plc150Di, plc150Bus };
+            proj.FunctionList.Add(plc150);
+            proj.FunctionList.Add(plc150Di);
+            proj.FunctionList.Add(plc150Bus);
+
+            var plc151 = new PLC { Name = "=CELL01+MCC1-151PLC1", IsPlaced = true };
+            var plc151Do = new Terminal
+            {
+                Name = "=CELL01+MCC1-151PLC1:1",
+                SymbolVariant = new SymbolVariant { SymbolName = "PLCCP" },
+                FunctionDefinition = new FunctionDefinition { FunctionCategory = Eplan.EplApi.Base.Enums.FunctionCategory.PLCTerminal, Group = 1, Id = 3 },
+                IsPlaced = true
+            };
+            plc151Do.Properties.FUNC_PLCADDRESS = "Q0.0";
+            plc151.PLCTerminals = new Terminal[] { plc151Do };
+            proj.FunctionList.Add(plc151);
+            proj.FunctionList.Add(plc151Do);
+
+            // Non-PLC Ethernet switch modeled as PLCBox + Group 2 CPS power pins + Group 4 Bus ports (e.g. Siemens XB008)
+            var sw105 = new PLC { Name = "=CELL01+MCC1-105SW1", IsPlaced = true };
+            var sw105Cps = new Terminal
+            {
+                Name = "=CELL01+MCC1-105SW1:3",
+                SymbolVariant = new SymbolVariant { SymbolName = "PLCCP" },
+                FunctionDefinition = new FunctionDefinition { FunctionCategory = Eplan.EplApi.Base.Enums.FunctionCategory.PLCTerminal, Group = 2, Id = 2 },
+                IsPlaced = true
+            };
+            var sw105Bus = new BusTerminal
+            {
+                Name = "=CELL01+MCC1-105SW1:P1",
+                SymbolVariant = new SymbolVariant { SymbolName = "NWB1CPPO" },
+                FunctionDefinition = new FunctionDefinition { FunctionCategory = Eplan.EplApi.Base.Enums.FunctionCategory.PLCTerminal, Group = 4, Id = 1 },
+                IsPlaced = true
+            };
+            sw105.PLCTerminals = new Terminal[] { sw105Cps, sw105Bus };
+            proj.FunctionList.Add(sw105);
+            proj.FunctionList.Add(sw105Cps);
+            proj.FunctionList.Add(sw105Bus);
+
+            var hmi700 = new BusTerminal
+            {
+                Name = "=CELL01+MCC1-700HMI1:X1 P1",
+                SymbolVariant = new SymbolVariant { SymbolName = "NWB1CPPO" },
+                FunctionDefinition = new FunctionDefinition { FunctionCategory = Eplan.EplApi.Base.Enums.FunctionCategory.PLCTerminal, Group = 4, Id = 1 },
+                IsPlaced = true
+            };
+            var servo50 = new BusTerminal
+            {
+                Name = "=CELL01+MCC1-50SD1:PROFINET",
+                SymbolVariant = new SymbolVariant { SymbolName = "NWB1CPPO" },
+                FunctionDefinition = new FunctionDefinition { FunctionCategory = Eplan.EplApi.Base.Enums.FunctionCategory.PLCTerminal, Group = 4, Id = 1 },
+                IsPlaced = true
+            };
+            var gw105 = new BusTerminal
+            {
+                Name = "=CELL01+ST01-105GW1:LAN1",
+                SymbolVariant = new SymbolVariant { SymbolName = "NWB1CPPO" },
+                FunctionDefinition = new FunctionDefinition { FunctionCategory = Eplan.EplApi.Base.Enums.FunctionCategory.PLCTerminal, Group = 4, Id = 1 },
+                IsPlaced = true
+            };
+            proj.FunctionList.Add(hmi700);
+            proj.FunctionList.Add(servo50);
+            proj.FunctionList.Add(gw105);
+
+            // Simulate 2-column F20_001 packing where unfiltered non-PLC devices share pages with real PLCs!
+            proj.SimulateTwoCardPlcOverview = true;
+            proj.SimulatedPlcReportDevices.AddRange(new Function[] { hmi700, plc150, plc151, servo50, sw105, gw105 });
+
+            var cfg = new D.StandardReportsConfig
+            {
+                DeliveryMode = "full-release",
+                AutoDiscoverInstalledForms = false,
+                AdditionalFormDirectories = new[] { dirExternal },
+                FormOverrides = new Dictionary<DocumentType, string>
+                {
+                    { DocumentType.PartsSumList, externalOlderBom },
+                    { DocumentType.CableOverview, externalCableForm }
+                },
+                FormSpecs = new List<D.ReportFormSpec>
+                {
+                    new D.ReportFormSpec(DocumentType.TableOfContents, "F06_001.f06", 900),
+                    new D.ReportFormSpec(DocumentType.PLCDiagram, "F19_001.f19", 980)
+                }
+            };
+
+            var res = D.EnsureStandardReports(proj, cfg);
+            Check(res.Passed, "Round 1 blocker fix run must pass: " + String.Join("; ", res.Errors));
+
+            // 1. Fresh Masterdata inside InMasterDataFormsDirectory imported CORP_CABLE.f10 from dirExternal,
+            //    while already-embedded F02_001.f02 survived refresh rejection and F06_001/F19_001 stayed embedded!
+            Check(Masterdata.ImportCalls.Any(c => String.Equals(c, "CORP_CABLE.f10@" + Path.GetFullPath(dirExternal), StringComparison.OrdinalIgnoreCase)),
+                "Fresh Masterdata inside InMasterDataFormsDirectory must see switched dirExternal for CORP_CABLE.f10");
+            Check(!Masterdata.ImportCalls.Any(c => c.StartsWith("F06_001.f06@", StringComparison.OrdinalIgnoreCase)),
+                "Already-embedded bare F06_001.f06 must NOT trigger redundant AddToProjectEx");
+            Check(!Masterdata.ImportCalls.Any(c => c.StartsWith("F19_001.f19@", StringComparison.OrdinalIgnoreCase)),
+                "Already-embedded bare F19_001.f19 must NOT trigger redundant AddToProjectEx");
+            Check(Settings.Store["USER.TrDMProject.Masterdata.Pathnames.Forms"] == dirDefault,
+                "Pathnames.Forms must be restored after external import");
+
+            // 2. TrDMProject.Frame populated AND every generated report page has PAGE_FORMPLOT == STANDARD_IEC_A4_LANDSCAPE!
+            Check(proj.ProjectSettingsStore["TrDMProject.Frame"] == "STANDARD_IEC_A4_LANDSCAPE.fn1",
+                "Empty TrDMProject.Frame must be populated with STANDARD_IEC_A4_LANDSCAPE.fn1");
+            foreach (var pg in proj.Pages.Where(p => p.ReportBlock != null || p.PageType == DocumentType.TitlePage))
+            {
+                Check(String.Equals(pg.Properties.PAGE_FORMPLOT, "STANDARD_IEC_A4_LANDSCAPE", StringComparison.OrdinalIgnoreCase),
+                    "Report page missing plot frame: " + pg.Name + " -> '" + pg.Properties.PAGE_FORMPLOT + "'");
+            }
+
+            // 3. F20_001 (PLCCardOverview) and F19_001 (PLCDiagram) carry native FilterSchemaData excluding ALL non-PLC devices!
+            var f20Pages = proj.Pages.Where(p => p.PageType == DocumentType.PLCCardOverview).ToArray();
+            var f19Pages = proj.Pages.Where(p => p.PageType == DocumentType.PLCDiagram).ToArray();
+            Check(f20Pages.Length == 1, "2-column PLCCardOverview for 2 real PLCs must produce exactly 1 page, got " + f20Pages.Length);
+            Check(f19Pages.Length == 2, "PLCDiagram for 2 real PLCs must produce exactly 2 pages, got " + f19Pages.Length);
+            foreach (var pg in f20Pages.Concat(f19Pages))
+            {
+                string flt = pg.ReportBlock.FilterSchemaData ?? "";
+                Check(flt.Contains("=CELL01+MCC1-150PLC1") && flt.Contains("=CELL01+MCC1-151PLC1"),
+                    "PLC report filter must include both real PLC devices: " + flt);
+                Check(!flt.Contains("105SW1") && !flt.Contains("700HMI1") && !flt.Contains("50SD1") && !flt.Contains("105GW1"),
+                    "PLC report filter must exclude switch/HMI/servo/gateway: " + flt);
+            }
+
+            // 4. PartsSumList (F02_001) carries native 20481;0 non-empty part filter eliminating 0-qty blank rows!
+            var bomPage = proj.Pages.First(p => p.PageType == DocumentType.PartsSumList);
+            Check(bomPage.ReportBlock.FilterSchemaData == "0|1|0|20481;0|5||0|1|1|0|0|0;0||",
+                "PartsSumList must set native 20481;0 non-empty part FilterSchemaData, got: " + (bomPage.ReportBlock.FilterSchemaData ?? "<null>"));
+        }
+        finally
+        {
+            if (Directory.Exists(root)) Directory.Delete(root, true);
+        }
+    }
+
     public static int Main(string[] args)
     {
         try
@@ -980,6 +1545,8 @@ public static class StandardReportsTestRunner
             if (target == "all" || target == "design_review_skipped") TestDesignReviewAndSkippedEntries();
             if (target == "all" || target == "templates_overrides") TestTemplatesOverridesAndCollisionAvoidance();
             if (target == "all" || target == "missing_forms") TestMissingFormsAndValidationErrors();
+            if (target == "all" || target == "v27_pruning_and_toc") TestV27PruningDemotionAndTocHeadroom();
+            if (target == "all" || target == "v27_r1_blockers") TestV27Round1BlockerFixes();
             Console.WriteLine("OK:" + target);
             return 0;
         }
@@ -1056,6 +1623,12 @@ class StandardReportsRuntimeTests(unittest.TestCase):
 
     def test_missing_form_failures_and_validation_errors(self):
         self.run_case("missing_forms")
+
+    def test_v27_ghost_pruning_bus_plc_pruning_form_demotion_and_toc_headroom(self):
+        self.run_case("v27_pruning_and_toc")
+
+    def test_v27_round1_blocker_fixes_fresh_md_plotframe_plc_and_bom_filter(self):
+        self.run_case("v27_r1_blockers")
 
 
 @unittest.skipUnless(POWERSHELL and CSC.is_file(), "Requires PowerShell and .NET Framework C# compiler")

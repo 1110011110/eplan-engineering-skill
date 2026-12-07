@@ -288,6 +288,58 @@ class LegacyPdfExtractorTests(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, proc.stderr.decode("utf-8", errors="replace"))
         self.assertIn("usage:", proc.stdout.decode("utf-8", errors="replace"))
 
+    @unittest.skipUnless(HAS_PYMUPDF, "PyMuPDF is required for scanned PDF detection test")
+    def test_scanned_raster_only_pdf_emits_ocr_warning(self):
+        pymupdf = extract_legacy_pdf.require_pymupdf()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            pdf_path = root / "scanned-legacy.pdf"
+            out_dir = root / "out"
+            # Build a 1-page PDF containing only a large raster image and zero text blocks
+            pix = pymupdf.Pixmap(pymupdf.csRGB, pymupdf.IRect(0, 0, 200, 140), False)
+            pix.clear_with(245)
+            png_bytes = pix.tobytes("png")
+            with pymupdf.open() as doc:
+                p = doc.new_page(width=842, height=595)
+                p.insert_image(pymupdf.Rect(10, 10, 832, 585), stream=png_bytes)
+                doc.save(pdf_path)
+
+            result = extract_legacy_pdf.extract_legacy_pdf(pdf_path, out_dir, render=False)
+            inv = result["inventory"]
+            self.assertEqual(inv["pages"][0]["textBlockCount"], 0)
+            self.assertTrue(inv["pages"][0]["isScannedRasterOnly"])
+            self.assertGreaterEqual(inv["pages"][0]["rasterCoverageRatio"], 0.8)
+            self.assertIn("scannedPdfNeedsOcr", inv["pages"][0]["warnings"])
+            warning_codes = {w["code"] for w in inv["warnings"]}
+            self.assertIn("scannedPdfNeedsOcr", warning_codes)
+            self.assertEqual(inv["summary"]["scannedRasterOnlyPages"], [1])
+            self.assertTrue(
+                any("scannedPdfNeedsOcr" in note for note in result["manifestDraft"]["blocks"][0]["pendingProperties"])
+            )
+
+    def test_broadened_tags_plc_addresses_and_cable_specs(self):
+        sample = (
+            "Devices: =LINE01+c01-10QA1  600KF1  700PF1  200BG1  50ENC1  105GW1  700HMI1  30SSR1\n"
+            "PLC Addrs: X000  Y000  X017  CIO0.01  CIO 100.15  Local:1:I.Data.0  Local:2:O.Data.3\n"
+            "Cables: NYM-J 5x2.5 mm2  VCTF 4x0.75  18 AWG  4x16AWG"
+        )
+        extracted = extract_legacy_pdf.extract_page_candidates(sample)
+        cand = extracted["candidates"]
+        self.assertIn("=LINE01+c01-10QA1", cand["breaker"])
+        self.assertTrue({"600KF1", "30SSR1"}.issubset(cand["contactor_relay"]))
+        self.assertIn("50ENC1", cand["motor_drive"])
+        self.assertTrue({"200BG1", "700PF1"}.issubset(cand["valve_sensor"]))
+        self.assertTrue(
+            {"105GW1", "700HMI1", "X000", "Y000", "X017", "CIO0.01", "CIO 100.15",
+             "Local:1:I.Data.0", "Local:2:O.Data.3"}.issubset(cand["plc_io"]),
+            cand["plc_io"],
+        )
+        cables_upper = [c.upper() for c in extracted["cableSpecs"]]
+        self.assertTrue(any("NYM-J" in c for c in cables_upper), cables_upper)
+        self.assertTrue(any("VCTF" in c for c in cables_upper), cables_upper)
+        self.assertTrue(any("18 AWG" in c for c in cables_upper), cables_upper)
+        self.assertTrue(any("4X16AWG" in c for c in cables_upper), cables_upper)
+
 
 class BrandPinoutPresetsTests(unittest.TestCase):
     @classmethod

@@ -146,3 +146,27 @@ class TitleAndPanelTests(unittest.TestCase):
         report = self.check(panels={1})
         self.assertEqual(report["issues"], {"outlineThroughLabel": 2})
         self.assertEqual({hint["text"] for hint in report["repairHints"]}, {"4", "5", "6", "valve"})
+
+    def test_schematic_vertical_wire_and_card_border_crossings_catch_body_labels_without_short_token_false_positives(self):
+        # Page 1: clean schematic with short pin/wire/cross-ref tokens centered on long vertical wire
+        clean = self.page()
+        clean.draw_line((420, 120), (420, 420), width=.5)  # ~106 mm vertical wire
+        for idx, token in enumerate(("13", "A1", "PE", "1L1", "/20.1:A", "10.9:A", "24V0101", "150-01", "ST001", "1:+5V")):
+            clean.insert_text((412, 145 + idx * 24), token, fontsize=8)
+        # Adjacent body label clear of the vertical wire (to the right of x=420)
+        clean.insert_text((425, 220), "主控柜进线开关", fontname="china-s", fontsize=8)
+        # Page 2: long Chinese description overflowing a station card right border
+        overflow = self.page()
+        overflow.draw_rect((280, 180, 440, 260), width=.5)  # 80 pt (~28 mm) tall station card
+        overflow.insert_text((390, 220), "总控柜交换机上联端口描述", fontname="china-s", fontsize=8)
+        # Page 3: multi-char Latin body label cut through by a long vertical red wire
+        wire_cut = self.page()
+        wire_cut.draw_line((420, 140), (420, 360), width=.5, color=(1, 0, 0))
+        wire_cut.insert_text((392, 250), "SCALANCE XCB016", fontsize=8)
+
+        report = self.check()
+        hits = [h for h in report["repairHints"] if h["code"] == "outlineThroughLabel"]
+        self.assertEqual([(h["page"], h["text"]) for h in hits], [
+            (2, "总控柜交换机上联端口描述"),
+            (3, "SCALANCE XCB016"),
+        ])

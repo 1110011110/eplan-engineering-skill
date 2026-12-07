@@ -72,7 +72,7 @@ namespace EplanEngineering.Runtime
 
         private static readonly string[] CoreAutoFormExtensions = new string[]
         {
-            ".f26", ".f06", ".f02", ".f09", ".f10", ".f11", ".f12", ".f14", ".f18", ".f19", ".f20"
+            ".f26", ".f06", ".f01", ".f02", ".f09", ".f10", ".f11", ".f12", ".f13", ".f14", ".f18", ".f19", ".f20"
         };
 
         private static readonly string[] LocalizedFormsFolderNames = new string[]
@@ -82,7 +82,7 @@ namespace EplanEngineering.Runtime
 
         private static readonly string[] StandardFormSubfolders = new string[]
         {
-            "CM", "EPLAN", "IEC", "Company name"
+            "CM", "EPLAN", "IEC", "Company name", "Firmenname", "公司名称"
         };
 
         private const string BundledPanelLegendForm = "STANDARD_PANEL_4COL.f18";
@@ -467,15 +467,30 @@ namespace EplanEngineering.Runtime
                 catch (NotSupportedException) { continue; }
 
                 AddSafeDirectory(root, expandedDirs, seenDirs);
+                bool hasLocalizedChild = false;
                 for (int i = 0; i < LocalizedFormsFolderNames.Length; i++)
                 {
                     string localized = Path.Combine(root, LocalizedFormsFolderNames[i]);
-                    AddSafeDirectory(localized, expandedDirs, seenDirs);
-                    for (int j = 0; j < StandardFormSubfolders.Length; j++)
-                        AddSafeDirectory(Path.Combine(localized, StandardFormSubfolders[j]), expandedDirs, seenDirs);
+                    if (AddSafeDirectory(localized, expandedDirs, seenDirs))
+                    {
+                        hasLocalizedChild = true;
+                        for (int j = 0; j < StandardFormSubfolders.Length; j++)
+                        {
+                            string stdSub = Path.Combine(localized, StandardFormSubfolders[j]);
+                            if (AddSafeDirectory(stdSub, expandedDirs, seenDirs))
+                                CollectSubdirectoriesUpToDepth(stdSub, 2, expandedDirs, seenDirs);
+                        }
+                        CollectSubdirectoriesUpToDepth(localized, 2, expandedDirs, seenDirs);
+                    }
                 }
                 for (int j = 0; j < StandardFormSubfolders.Length; j++)
-                    AddSafeDirectory(Path.Combine(root, StandardFormSubfolders[j]), expandedDirs, seenDirs);
+                {
+                    string stdDirect = Path.Combine(root, StandardFormSubfolders[j]);
+                    if (AddSafeDirectory(stdDirect, expandedDirs, seenDirs))
+                        CollectSubdirectoriesUpToDepth(stdDirect, 2, expandedDirs, seenDirs);
+                }
+                if (!hasLocalizedChild)
+                    CollectSubdirectoriesUpToDepth(root, 2, expandedDirs, seenDirs);
             }
 
             var files = new List<string>();
@@ -509,20 +524,43 @@ namespace EplanEngineering.Runtime
             return files.ToArray();
         }
 
-        private static void AddSafeDirectory(string directory, List<string> target, HashSet<string> seen)
+        private static bool AddSafeDirectory(string directory, List<string> target, HashSet<string> seen)
         {
-            if (String.IsNullOrWhiteSpace(directory) || !seen.Add(directory))
-                return;
+            if (String.IsNullOrWhiteSpace(directory))
+                return false;
             try
             {
                 if (!Directory.Exists(directory))
-                    return;
+                    return false;
                 if ((File.GetAttributes(directory) & FileAttributes.ReparsePoint) != 0)
-                    return;
-                target.Add(directory);
+                    return false;
+                if (seen.Add(directory))
+                    target.Add(directory);
+                return true;
             }
-            catch (IOException) { }
-            catch (UnauthorizedAccessException) { }
+            catch (IOException) { return false; }
+            catch (UnauthorizedAccessException) { return false; }
+        }
+
+        private static void CollectSubdirectoriesUpToDepth(
+            string directory,
+            int remainingDepth,
+            List<string> target,
+            HashSet<string> seen)
+        {
+            if (remainingDepth <= 0 || String.IsNullOrWhiteSpace(directory))
+                return;
+            string[] subDirs;
+            try { subDirs = Directory.GetDirectories(directory); }
+            catch (IOException) { return; }
+            catch (UnauthorizedAccessException) { return; }
+
+            Array.Sort(subDirs, StringComparer.OrdinalIgnoreCase);
+            for (int i = 0; i < subDirs.Length; i++)
+            {
+                if (AddSafeDirectory(subDirs[i], target, seen))
+                    CollectSubdirectoriesUpToDepth(subDirs[i], remainingDepth - 1, target, seen);
+            }
         }
 
         private static string ResolveBundledFormsDirectory(string skillRoot)

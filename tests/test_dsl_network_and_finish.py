@@ -1252,8 +1252,9 @@ public static class NetworkFinishSmoke
             "expected 0.30 mm black outer chassis bezel + 2 R05 station card frames");
         Check(rectangles.Length >= 5, "expected chassis bezels, port recesses, and station card frames");
         Check(circles.Length >= 6, "expected chassis LED indicators and power terminal screw circles");
-        Check(netPage.ZoneLabels.Any(t => t.Contents.ToString().Contains("[+c01] +c01-150PLC1") && t.Pen.ColorId == 5),
-            "R05 peer card line 1 must show blue [+loc] +loc-DT header");
+        Check(netPage.ZoneLabels.Any(t => t.Contents.ToString().Contains("[+c01] -150PLC1") &&
+              !t.Contents.ToString().Contains("[+c01] +c01-") && t.Pen.ColorId == 5),
+            "R05 peer card line 1 must show deduplicated blue [+loc] -DT header");
         Check(netPage.ZoneLabels.Any(t => t.Contents.ToString().Contains("IP: 192.0.2.10") && t.Pen.ColorId == 5),
             "R05 peer card line 3 must show blue IP address");
         var powerWireLabels = netPage.Functions.OfType<ConnectionDefinitionPoint>()
@@ -1410,7 +1411,7 @@ public static class NetworkFinishSmoke
             var res2 = D.AddEthernetSwitchTopology(net2, cfg2);
             Check(insertCount == 2, "probe insert + shifted re-insert expected (got " + insertCount + ")");
             var swHost = net2.Functions.OfType<BoxedDevice>().Single(b => b.Name == "=LINE02+c01-105SW1");
-            Check(swHost.Location.X < 60.0, "scanned Phoenix RT=1 macro auto-shifted left (got X=" + swHost.Location.X + ")");
+            Check(swHost.Location.X < 100.0, "scanned Phoenix RT=1 macro auto-shifted left symmetrically (got X=" + swHost.Location.X + ")");
             Check(res2.Interruptions.Count == 3 && res2.Interruptions.All(ip => ip.ArrowDirection == PinBase.Directions.Up),
                 "scanned top power pins generated Up interruptions");
             var unusedPorts = net2.Functions.OfType<BusTerminal>().Where(b => b.Name == "=LINE02+c01-105SW1" &&
@@ -1768,6 +1769,53 @@ public static class NetworkFinishSmoke
                 "each terminal has single uniform terminal number placement");
         }
 
+        // Idempotency regression ([MAJOR #5]): calling FinalizeTerminalStrip a second time on the same page
+        // (including when the existing TDEF exposes only a short/visible name) must reuse the single TDEF,
+        // preserve its existing FUNC_TEXT description, and never stack a duplicate TDEF or duplicate articles!
+        strip.Name = "+c01-10XT1";
+        var stripAgain = D.FinalizeTerminalStrip(page, "=LINE01+c01-10XT1",
+            new[] { tL1, tL2, tL3, tN, tPe },
+            "PXC.3031212", "PXC.3031225", "PXC.3031238", "不应覆盖已有描述");
+        Check(Object.ReferenceEquals(strip, stripAgain),
+            "second FinalizeTerminalStrip call must reuse the existing TerminalStrip instance");
+        Check(page.Functions.OfType<TerminalStrip>().Count(s => s.IsValid) == 1,
+            "calling FinalizeTerminalStrip twice must produce exactly ONE TerminalStrip (TDEF) on the page");
+        Check(stripAgain.Name == "=LINE01+c01-10XT1" && stripAgain.VisibleName == "+c01-10XT1",
+            "reused TDEF restores full tag and single visible tag");
+        Check(stripAgain.Properties.FUNC_TEXT.ToString() == "总进线五线端子排",
+            "reused TDEF preserves existing non-empty FUNC_TEXT description");
+        Check(stripAgain.PropertyPlacements.Length == 1 && stripAgain.PropertyPlacements[0].DisplayedProperty.AsInt == 20010,
+            "reused TDEF keeps exactly one 20010 placement");
+        Check(tL1.ArticleReferences.Length == 1,
+            "repeated FinalizeTerminalStrip must not duplicate terminal ArticleReferences");
+
+        // Second strip with empty description first, then description supplied on second call -> sets FUNC_TEXT!
+        var tM1 = new Terminal
+        {
+            Name = "=LINE01+c01-50XT1:1",
+            Location = new PointD(144, 170),
+            SymbolVariant = new SymbolVariant { SymbolName = "X2_NB" },
+            FunctionDefinition = new FunctionDefinition(project, FunctionCategory.Terminal, 5, 0),
+            Pins = new[]
+            {
+                new PinBase { Name = "1", Direction = PinBase.Directions.Up, PinPotential = PinPotentialType.Neutral },
+                new PinBase { Name = "2", Direction = PinBase.Directions.Down, PinPotential = PinPotentialType.Neutral }
+            }
+        };
+        tM1.Properties.FUNC_PINORTERMINALNUMBER = "1";
+        otherPage.AddPlacement(tM1);
+        var s50First = D.FinalizeTerminalStrip(otherPage, "=LINE01+c01-50XT1", new[] { tM1 }, null, null, null);
+        var s50Second = D.FinalizeTerminalStrip(otherPage, "=LINE01+c01-50XT1", new[] { tM1 },
+            "PXC.3031212", null, null, "电机出线端子排");
+        Check(Object.ReferenceEquals(s50First, s50Second),
+            "50XT1 double finalization must reuse the same TDEF");
+        Check(otherPage.Functions.OfType<TerminalStrip>().Count(s => s.IsValid) == 1,
+            "50XT1 double finalization must produce exactly ONE TDEF on /50");
+        Check(s50Second.Properties.FUNC_TEXT.ToString() == "电机出线端子排",
+            "empty FUNC_TEXT on existing TDEF is populated when second call supplies a non-empty description");
+        Check(tM1.ArticleReferences.Single().PartNr == "PXC.3031212",
+            "second FinalizeTerminalStrip still hydrates terminal parts cleanly");
+
         // Parameter validation
         ExpectThrows<ArgumentNullException>(() => D.FinalizeTerminalStrip(null, "=L+c-X1", new[] { tL1 }), "null page");
         ExpectThrows<ArgumentException>(() => D.FinalizeTerminalStrip(page, "   ", new[] { tL1 }), "empty stripTag");
@@ -1918,6 +1966,249 @@ public static class NetworkFinishSmoke
             "FinishProject finally block must clear static keyed pending crossings after failure");
     }
 
+    static void TestV270UniversalSwitchGenerality()
+    {
+        // 1. Cross-brand power short prevention: Moxa/Phoenix numeric pins 1(V1+)/2(V1-)/3(FE) must NEVER map PE -> pin 1!
+        string moxaMacro = Path.Combine(Path.GetTempPath(), "sim_moxa_num_" + Guid.NewGuid().ToString("N") + ".ema");
+        File.WriteAllText(moxaMacro, "stub");
+        try
+        {
+            WindowMacro.SimulatedMacros[moxaMacro] = (p, origin, v) =>
+            {
+                p.AddPlacement(new BoxedDevice
+                {
+                    Name = "MOXA_SW",
+                    IsMainFunction = true,
+                    Location = origin,
+                    Bounds = new[] { origin, new PointD(origin.X + 56, origin.Y + 120) },
+                    SymbolVariant = new SymbolVariant { SymbolName = "DC" }
+                });
+                // Non-Siemens DCP network ports (GE1, SFP1, Gi0/1, PORT 1)
+                string[] dcpPorts = { "GE1", "SFP1", "Gi0/1", "PORT 1" };
+                for (int i = 0; i < dcpPorts.Length; i++)
+                {
+                    p.AddPlacement(new Function
+                    {
+                        Name = "MOXA_SW",
+                        IsMainFunction = false,
+                        Location = new PointD(origin.X + 56, origin.Y + 96 - i * 20),
+                        SymbolVariant = new SymbolVariant { SymbolName = "DCP" },
+                        Pins = new[] { new PinBase { Name = dcpPorts[i], Location = new PointD(0, 0), Direction = PinBase.Directions.Right } }
+                    });
+                }
+                // Numeric pins 1/2/3 WITHOUT Siemens/X80 metadata (1 = V1+ on Moxa!)
+                for (int i = 0; i < 3; i++)
+                {
+                    p.AddPlacement(new Function
+                    {
+                        Name = "MOXA_SW",
+                        IsMainFunction = false,
+                        Location = new PointD(origin.X + 12 + i * 16, origin.Y),
+                        SymbolVariant = new SymbolVariant { SymbolName = "DCP" },
+                        Pins = new[] { new PinBase { Name = (i + 1).ToString(), Location = new PointD(0, 0), Direction = PinBase.Directions.Down } }
+                    });
+                }
+            };
+
+            var pm = new Project();
+            // Also verify empty VariantNr + MacroDirectory path resolution!
+            var artMoxa = new Article { PartNr = "MOXA.EDS-208A", VariantNr = "" };
+            artMoxa.Properties.ARTICLE_MACRO = Path.GetFileName(moxaMacro);
+            artMoxa.Properties.ARTICLE_TYPENR = "EDS-208A";
+            pm.ArticlesList.Add(artMoxa);
+            var netM = new Page { Project = pm, Name = "=LINE04+c01/105" };
+            pm.PagesList.Add(netM);
+
+            // Requesting PE on Moxa numeric pin 1/2/3 MUST NOT silently map PE -> pin 1 (would short PE to V1+!)
+            var badCfg = new D.SwitchTopologyConfig
+            {
+                SwitchTag = "=LINE04+c01-105SW1",
+                SwitchPartNumber = "MOXA.EDS-208A",
+                SwitchModelCaption = "EDS-208A",
+                MacroDirectory = Path.GetDirectoryName(moxaMacro),
+                AllowProceduralFallback = false,
+                PowerFeeds = new List<D.SwitchPowerFeedSpec>
+                {
+                    new D.SwitchPowerFeedSpec { PinName = "PE", NetName = "PE" },
+                    new D.SwitchPowerFeedSpec { PinName = "M", NetName = "0V01" },
+                    new D.SwitchPowerFeedSpec { PinName = "L+", NetName = "24V01" }
+                },
+                Links = new List<D.SwitchStationLinkSpec>
+                {
+                    new D.SwitchStationLinkSpec { SwitchPort = "GE1", PeerTag = "=LINE04+c01-PLC1", PeerPort = "X1" }
+                }
+            };
+            ExpectThrows<InvalidOperationException>(() => D.AddEthernetSwitchTopology(netM, badCfg),
+                "non-Siemens numeric 1/2/3 must refuse blind PE->1 aliasing");
+
+            // Requesting exact numeric pins or DCP ports GE1/SFP1/Gi0/1/PORT 1 succeeds cleanly via MacroDirectory + empty VariantNr!
+            var okCfg = new D.SwitchTopologyConfig
+            {
+                SwitchTag = "=LINE04+c01-105SW1",
+                SwitchPartNumber = "MOXA.EDS-208A",
+                SwitchModelCaption = "EDS-208A",
+                MacroDirectory = Path.GetDirectoryName(moxaMacro),
+                AllowProceduralFallback = false,
+                PowerFeeds = new List<D.SwitchPowerFeedSpec>
+                {
+                    new D.SwitchPowerFeedSpec { PinName = "1", RoleLabel = "V1+", NetName = "24V01" },
+                    new D.SwitchPowerFeedSpec { PinName = "2", RoleLabel = "V1-", NetName = "0V01" },
+                    new D.SwitchPowerFeedSpec { PinName = "3", RoleLabel = "FE", NetName = "PE" }
+                },
+                Links = new List<D.SwitchStationLinkSpec>
+                {
+                    new D.SwitchStationLinkSpec { SwitchPort = "GE1", PeerTag = "=LINE04+c01-700HMI1", PeerDescription = "10寸触摸屏 MTP1000 Unified Comfort", PeerPort = "X1", IpAddress = "192.168.10.10" },
+                    new D.SwitchStationLinkSpec { SwitchPort = "SFP1", PeerTag = "=LINE04+f01-105IO1", PeerDescription = "分布式IO站", PeerPort = "X1", IpAddress = "192.168.10.20" },
+                    new D.SwitchStationLinkSpec { SwitchPort = "Gi0/1", PeerTag = "=LINE04+f01-105CAM1", PeerDescription = "视觉相机", PeerPort = "ETH1", IpAddress = "192.168.10.30" },
+                    new D.SwitchStationLinkSpec { SwitchPort = "PORT 1", PeerTag = "=LINE04+f01-105ROB1", PeerDescription = "工业机器人", PeerPort = "LAN1", IpAddress = "192.168.10.40" }
+                }
+            };
+            var resMoxa = D.AddEthernetSwitchTopology(netM, okCfg);
+            Check(resMoxa.Cables.Count == 4, "all 4 non-Siemens DCP network ports (GE1/SFP1/Gi0/1/PORT 1) routed");
+            // Verify R05 card header does NOT duplicate [+c01] +c01- and stays inside card width!
+            Check(!netM.ZoneLabels.Any(t => t.Contents.ToString().Contains("[+c01] +c01-")),
+                "R05 card header must never duplicate [+c01] +c01-");
+            var hmiBox = netM.Functions.OfType<BoxedDevice>().Single(b => b.Name == "=LINE04+c01-700HMI1");
+            double hmiRight = hmiBox.Bounds.Max(pt => pt.X);
+            var hmiLabels = netM.ZoneLabels.Where(t => t.Location.X >= hmiBox.Bounds.Min(pt => pt.X) &&
+                t.Location.X <= hmiRight && t.Location.Y >= hmiBox.Bounds.Min(pt => pt.Y) &&
+                t.Location.Y <= hmiBox.Bounds.Max(pt => pt.Y)).ToArray();
+            Check(hmiLabels.Length >= 2, "HMI card labels present");
+            foreach (var lbl in hmiLabels)
+            {
+                string s = lbl.Contents.ToString();
+                double estW = 0.0;
+                for (int i = 0; i < s.Length; i++) estW += s[i] > 0x7F ? lbl.Height * 1.45 : lbl.Height * 0.80;
+                Check(lbl.Location.X + estW <= hmiRight + 0.5,
+                    "R05 card text must not overflow right card border: '" + s + "'");
+            }
+            // Verify unilateral corridor width is capped <= 96 mm!
+            var swMoxaHost = netM.Functions.OfType<BoxedDevice>().Single(b => b.Name == okCfg.SwitchTag);
+            double swMoxaRight = swMoxaHost.Bounds.Max(pt => pt.X);
+            double hmiLeft = hmiBox.Bounds.Min(pt => pt.X);
+            Check(hmiLeft - swMoxaRight <= 96.5,
+                "unilateral corridor width must be capped <= 96 mm (got " + (hmiLeft - swMoxaRight) + ")");
+        }
+        finally
+        {
+            WindowMacro.SimulatedMacros.Remove(moxaMacro);
+            if (File.Exists(moxaMacro)) File.Delete(moxaMacro);
+        }
+
+        // 2. Redundant power aliases (L1+/M1/L2+/M2 -> V1+/V1-/V2+/V2-, AC L/N) + data-driven PowerStripLabel + width cap <= 96 mm!
+        var pProc = new Project();
+        var netProc = new Page { Project = pProc, Name = "=LINE05+c01/105" };
+        var ovProc = new Page { Project = pProc, Name = "=LINE05+c01/150" };
+        pProc.PagesList.Add(netProc);
+        pProc.PagesList.Add(ovProc);
+        var procCfg = new D.SwitchTopologyConfig
+        {
+            SwitchTag = "=LINE05+c01-105SW1",
+            SwitchModelCaption = "MOXA EDS-408A",
+            SwitchPartNumber = "MOXA.EDS-408A",
+            AllowProceduralFallback = true,
+            FallbackPowerDirection = PinBase.Directions.Down,
+            FallbackPortDistribution = D.SwitchPortDistribution.RightOnly,
+            PowerStripLabel = "PWR1/2 · DC 24V",
+            PowerFeeds = new List<D.SwitchPowerFeedSpec>
+            {
+                new D.SwitchPowerFeedSpec { PinName = "V1+", NetName = "24V01" },
+                new D.SwitchPowerFeedSpec { PinName = "V1-", NetName = "0V01" },
+                new D.SwitchPowerFeedSpec { PinName = "V2+", NetName = "24V02" },
+                new D.SwitchPowerFeedSpec { PinName = "V2-", NetName = "0V02" },
+                new D.SwitchPowerFeedSpec { PinName = "FE", NetName = "PE" }
+            },
+            Links = Enumerable.Range(1, 16).Select(i => new D.SwitchStationLinkSpec
+            {
+                SwitchPort = "P" + i,
+                PeerTag = "=LINE05+f01-STN" + i,
+                PeerDescription = "现场高密度工业以太网测试从站设备名称" + i,
+                PeerPort = "X1",
+                IpAddress = "192.168.50." + (10 + i),
+                CableTag = "=LINE05+c01-105W" + i,
+                OverviewPage = ovProc
+            }).ToList()
+        };
+        var res16 = D.AddEthernetSwitchTopology(netProc, procCfg);
+        Check(res16.Cables.Count == 16, "16-port unilateral switch must route all 16 ports without vertical overflow crash");
+        var swProcHost = netProc.Functions.OfType<BoxedDevice>().Single(b => b.Name == procCfg.SwitchTag);
+        double swProcW = swProcHost.Bounds.Max(pt => pt.X) - swProcHost.Bounds.Min(pt => pt.X);
+        Check(swProcW <= 96.01, "procedural switch box width must be capped <= 96 mm (got " + swProcW + ")");
+        Check(netProc.ZoneLabels.Any(t => t.Contents.ToString() == "PWR1/2 · DC 24V") &&
+              !netProc.ZoneLabels.Any(t => t.Contents.ToString().Contains("X80")),
+            "non-Siemens procedural switch must use data-driven PowerStripLabel, not hardcoded X80");
+        // Verify all 16 overview ports are clamped strictly inside overview page bounds (Y > 0)!
+        var ovPorts = ovProc.Functions.OfType<BusTerminal>().ToArray();
+        Check(ovPorts.Length == 16 && ovPorts.All(op => op.Location.Y >= 38.0 && op.Location.Y <= 281.0 &&
+            op.Location.X >= 16.0 && op.Location.X <= 404.0),
+            "all 16 FindOverviewPoint ports must be clamped strictly inside overview working bounds");
+
+        // 3. Redundant power aliases (L1+/M1/L2+/M2 -> V1+/V1-/V2+/V2-, AC L/N -> L/N) & compact 16-port faceplate de-collision!
+        string redMacro = Path.Combine(Path.GetTempPath(), "sim_red_16p_" + Guid.NewGuid().ToString("N") + ".ema");
+        File.WriteAllText(redMacro, "stub");
+        try
+        {
+            WindowMacro.SimulatedMacros[redMacro] = (p, origin, v) =>
+            {
+                p.AddPlacement(new BoxedDevice
+                {
+                    Name = "RED_SW",
+                    IsMainFunction = true,
+                    Location = origin,
+                    Bounds = new[] { origin, new PointD(origin.X + 52, origin.Y + 68) },
+                    SymbolVariant = new SymbolVariant { SymbolName = "DC" }
+                });
+                string[] redPins = { "V1+", "V1-", "V2+", "V2-", "FE" };
+                for (int i = 0; i < redPins.Length; i++)
+                {
+                    p.AddPlacement(new Function
+                    {
+                        Name = "RED_SW",
+                        IsMainFunction = false,
+                        Location = new PointD(origin.X + 6 + i * 10, origin.Y),
+                        SymbolVariant = new SymbolVariant { SymbolName = "DCP" },
+                        Pins = new[] { new PinBase { Name = redPins[i], Location = new PointD(0, 0), Direction = PinBase.Directions.Down } }
+                    });
+                }
+            };
+            var pRed = new Project();
+            var artRed = new Article { PartNr = "HIR.RS20-1600", VariantNr = "0" };
+            artRed.Properties.ARTICLE_MACRO = redMacro;
+            pRed.ArticlesList.Add(artRed);
+            var netRed = new Page { Project = pRed, Name = "=LINE06+c01/105" };
+            pRed.PagesList.Add(netRed);
+            var redCfg = new D.SwitchTopologyConfig
+            {
+                SwitchTag = "=LINE06+c01-105SW1",
+                SwitchPartNumber = "HIR.RS20-1600",
+                AllowProceduralFallback = false,
+                PowerFeeds = new List<D.SwitchPowerFeedSpec>
+                {
+                    new D.SwitchPowerFeedSpec { PinName = "L1+", NetName = "24V01" },
+                    new D.SwitchPowerFeedSpec { PinName = "M1", NetName = "0V01" },
+                    new D.SwitchPowerFeedSpec { PinName = "L2+", NetName = "24V02" },
+                    new D.SwitchPowerFeedSpec { PinName = "M2", NetName = "0V02" },
+                    new D.SwitchPowerFeedSpec { PinName = "PE", NetName = "PE" }
+                },
+                Links = Enumerable.Range(1, 16).Select(i => new D.SwitchStationLinkSpec
+                {
+                    SwitchPort = "P" + i,
+                    PeerTag = "=LINE06+f01-DEV" + i,
+                    PeerPort = "X1",
+                    IpAddress = "192.168.60." + (10 + i)
+                }).ToList()
+            };
+            var resRed = D.AddEthernetSwitchTopology(netRed, redCfg);
+            Check(resRed.Cables.Count == 16 && resRed.Interruptions.Count == 5,
+                "redundant L1+/M1/L2+/M2/PE aliases with VariantNr=0 and compact 68mm 16-port faceplate must succeed");
+        }
+        finally
+        {
+            WindowMacro.SimulatedMacros.Remove(redMacro);
+            if (File.Exists(redMacro)) File.Delete(redMacro);
+        }
+    }
+
     public static int Main(string[] args)
     {
         try
@@ -1927,6 +2218,7 @@ public static class NetworkFinishSmoke
             if (target == "all" || target == "phoenix") TestPhoenixUnilateralRightTopPower();
             if (target == "all" || target == "left_side") TestUnilateralLeftAndSidePower();
             if (target == "all" || target == "switch_e2e") TestAddEthernetSwitchTopologyEndToEnd();
+            if (target == "all" || target == "v270_switch") TestV270UniversalSwitchGenerality();
             if (target == "all" || target == "cables") TestCableCrossingsMissingAndFullBinding();
             if (target == "all" || target == "terminals") TestFinalizeTerminalStrip();
             if (target == "all" || target == "locbox") TestAddFieldLocationBox();
@@ -2005,6 +2297,9 @@ class NetworkAndFinishRuntimeTests(unittest.TestCase):
 
     def test_add_ethernet_switch_topology_vector_and_overview(self):
         self.run_case("switch_e2e")
+
+    def test_v270_universal_switch_generality(self):
+        self.run_case("v270_switch")
 
     def test_cable_crossings_missing_error_and_full_binding(self):
         self.run_case("cables")

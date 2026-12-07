@@ -69,7 +69,7 @@ def image_exists(value: str, folder: Path, image_root: Path | None) -> bool:
         key = match[1].upper()
         if key in {"TMP", "TEMP"}:
             folder = Path(tempfile.gettempdir())
-        elif key in {"MD_IMAGES", "IMG", "IMAGES"} and image_root is not None:
+        elif key in {"MD_IMG", "MD_IMAGES", "IMG", "IMAGES"} and image_root is not None:
             folder = image_root
         else:
             return False

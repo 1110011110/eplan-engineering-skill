@@ -33,7 +33,7 @@ internal static class EplanApiLauncher
             Console.WriteLine("          run-builder BUILDER.cs WORKING.elk REPORT.json [--args VALUE]");
             Console.WriteLine("            Run trusted C# with one public static void Build(Project project, string args).");
             Console.WriteLine("            Call EplanProjectCli.HydrateProjectArticles from Build before article placement.");
-            Console.WriteLine("          build-project-dsl BLUEPRINT.json WORKING.elk REPORT.json [--resolved-parts FILE.json] [--macro-dir DIR] [--no-backup]");
+            Console.WriteLine("          build-project-dsl BLUEPRINT.json WORKING.elk REPORT.json [--resolved-parts FILE.json] [--macro-dir DIR] [--no-backup] [--allow-procedural-fallback] [--run-reports] [--throw-on-unpaired]");
             Console.WriteLine("            Build a full native project from a schemaVersion=1 JSON blueprint without custom C#.");
             Console.WriteLine("Custom workers expose public static int Run(string platformBin, string variantBin, string[] arguments).");
             return 0;
@@ -100,11 +100,75 @@ internal static class EplanApiLauncher
         return options.TryGetValue(flag, out value) ? value : Environment.GetEnvironmentVariable(variable);
     }
 
+    private static readonly string[] VariantProductFolders = new[] { "Electric P8", "CPM" };
+
+    private static List<string> CollectInstallRoots()
+    {
+        var roots = new List<string>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        Action<string> addRoot = delegate(string candidate)
+        {
+            if (String.IsNullOrWhiteSpace(candidate)) return;
+            try
+            {
+                string full = Path.GetFullPath(candidate.Trim());
+                if (seen.Add(full) && Directory.Exists(full))
+                    roots.Add(full);
+            }
+            catch (ArgumentException) { }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+            catch (NotSupportedException) { }
+        };
+
+        string envRoot = Environment.GetEnvironmentVariable("EPLAN_INSTALL_ROOT");
+        if (!String.IsNullOrWhiteSpace(envRoot))
+        {
+            addRoot(envRoot);
+            return roots;
+        }
+
+        string programFiles = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
+        if (!String.IsNullOrWhiteSpace(programFiles))
+            addRoot(Path.Combine(programFiles, "EPLAN"));
+
+        try
+        {
+            DriveInfo[] drives = DriveInfo.GetDrives();
+            for (int i = 0; i < drives.Length; i++)
+            {
+                DriveInfo drive = drives[i];
+                if (drive == null || drive.DriveType != DriveType.Fixed)
+                    continue;
+                bool ready;
+                try { ready = drive.IsReady; }
+                catch (IOException) { continue; }
+                catch (UnauthorizedAccessException) { continue; }
+                if (!ready) continue;
+                string driveRoot = drive.RootDirectory.FullName;
+                addRoot(Path.Combine(Path.Combine(driveRoot, "Program Files"), "EPLAN"));
+                addRoot(Path.Combine(driveRoot, "EPLAN"));
+            }
+        }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
+
+        return roots;
+    }
+
+    private static string ResolveVariantBin(string installRoot, string buildName)
+    {
+        for (int i = 0; i < VariantProductFolders.Length; i++)
+        {
+            string candidate = Path.Combine(installRoot, VariantProductFolders[i], buildName, "Bin");
+            if (Directory.Exists(candidate))
+                return candidate;
+        }
+        return null;
+    }
+
     private static void ResolveInstallation(ref string platform, ref string variant, string version)
     {
-        string root = Environment.GetEnvironmentVariable("EPLAN_INSTALL_ROOT");
-        if (String.IsNullOrWhiteSpace(root))
-            root = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "EPLAN");
         if (!String.IsNullOrWhiteSpace(platform))
             platform = Path.GetFullPath(platform);
         if (!String.IsNullOrWhiteSpace(variant))
@@ -114,19 +178,40 @@ internal static class EplanApiLauncher
             DirectoryInfo supplied = new DirectoryInfo(platform ?? variant);
             if (supplied.Parent == null || supplied.Parent.Parent == null || supplied.Parent.Parent.Parent == null)
                 throw new InvalidOperationException("Supply both bin paths for an unconventional installation layout.");
-            string otherProduct = platform == null ? "Platform" : "Electric P8";
-            string companion = Path.Combine(supplied.Parent.Parent.Parent.FullName, otherProduct, supplied.Parent.Name, "Bin");
-            platform = platform ?? companion;
-            variant = variant ?? companion;
+            string installRoot = supplied.Parent.Parent.Parent.FullName;
+            string buildName = supplied.Parent.Name;
+            if (platform == null)
+            {
+                platform = Path.Combine(installRoot, "Platform", buildName, "Bin");
+            }
+            else
+            {
+                variant = ResolveVariantBin(installRoot, buildName) ??
+                    Path.Combine(installRoot, "Electric P8", buildName, "Bin");
+            }
         }
         if (String.IsNullOrWhiteSpace(platform))
         {
-            string platformRoot = Path.Combine(root, "Platform");
-            if (Directory.Exists(platformRoot))
+            List<string> roots = CollectInstallRoots();
+            Version bestVersion = null;
+            int bestProductRank = Int32.MaxValue;
+            string bestPlatform = null;
+            string bestVariant = null;
+
+            for (int r = 0; r < roots.Count; r++)
             {
-                var candidates = new List<Version>();
-                foreach (string directory in Directory.GetDirectories(platformRoot))
+                string root = roots[r];
+                string platformRoot = Path.Combine(root, "Platform");
+                if (!Directory.Exists(platformRoot))
+                    continue;
+                string[] dirs;
+                try { dirs = Directory.GetDirectories(platformRoot); }
+                catch (IOException) { continue; }
+                catch (UnauthorizedAccessException) { continue; }
+
+                for (int d = 0; d < dirs.Length; d++)
                 {
+                    string directory = dirs[d];
                     Version candidate;
                     string name = Path.GetFileName(directory);
                     if (!Version.TryParse(name, out candidate) || candidate.Major < 2025 || candidate.Major > 2027)
@@ -134,28 +219,45 @@ internal static class EplanApiLauncher
                     if (!String.IsNullOrWhiteSpace(version) && version != "auto" &&
                         name != version && !name.StartsWith(version + ".", StringComparison.Ordinal))
                         continue;
-                    if (File.Exists(Path.Combine(directory, "Bin", "Eplan.EplApi.Starteru.dll")) &&
-                        Directory.Exists(Path.Combine(root, "Electric P8", name, "Bin")))
-                        candidates.Add(candidate);
+                    string platBin = Path.Combine(directory, "Bin");
+                    if (!File.Exists(Path.Combine(platBin, "Eplan.EplApi.Starteru.dll")))
+                        continue;
+                    for (int p = 0; p < VariantProductFolders.Length; p++)
+                    {
+                        string varBin = Path.Combine(root, VariantProductFolders[p], name, "Bin");
+                        if (!Directory.Exists(varBin))
+                            continue;
+                        bool better = bestVersion == null ||
+                            candidate > bestVersion ||
+                            (candidate == bestVersion && p < bestProductRank);
+                        if (better)
+                        {
+                            bestVersion = candidate;
+                            bestProductRank = p;
+                            bestPlatform = platBin;
+                            bestVariant = varBin;
+                        }
+                        break;
+                    }
                 }
-                Version selected = candidates.OrderByDescending(number => number).FirstOrDefault();
-                if (selected != null)
-                {
-                    platform = Path.Combine(platformRoot, selected.ToString(), "Bin");
-                    variant = Path.Combine(root, "Electric P8", selected.ToString(), "Bin");
-                }
+            }
+
+            if (bestVersion != null)
+            {
+                platform = bestPlatform;
+                variant = bestVariant;
             }
         }
         if (String.IsNullOrWhiteSpace(platform) || String.IsNullOrWhiteSpace(variant) || !Directory.Exists(variant) ||
             !File.Exists(Path.Combine(platform, "Eplan.EplApi.Starteru.dll")))
-            throw new InvalidOperationException("An EPLAN 2025–2027 Platform/Electric P8 installation pair was not found. Pass --platform-bin and --variant-bin.");
+            throw new InvalidOperationException("An EPLAN 2025–2027 Platform/(Electric P8 or CPM) installation pair was not found. Pass --platform-bin and --variant-bin.");
         var platformVersion = new DirectoryInfo(platform).Parent.Name;
         var variantVersion = new DirectoryInfo(variant).Parent.Name;
         Version platformBuild;
         Version variantBuild;
         if (Version.TryParse(platformVersion, out platformBuild) && Version.TryParse(variantVersion, out variantBuild) &&
             platformBuild != variantBuild)
-            throw new InvalidOperationException("Platform and Electric P8 bin paths must belong to the same EPLAN build.");
+            throw new InvalidOperationException("Platform and Electric P8/CPM bin paths must belong to the same EPLAN build.");
     }
 
     private static int RunWorker(string platformBin, string variantBin, string worker, string typeName, string[] arguments)

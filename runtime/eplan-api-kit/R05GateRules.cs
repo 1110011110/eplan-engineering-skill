@@ -44,7 +44,7 @@ namespace EplanEngineering.Runtime
         private static readonly Regex TruncatedPanelText = new Regex(
             @"其余[^;]*?件\s*详见|省略[^;]*?件|\bremaining\b[^;]*?\bitems?\b[^;]*?\bsee\b|\btruncated\b",
             RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
-        private static readonly Regex DevicePrefix = new Regex(@"^\d*([A-Z]+)(?:\d|$)",
+        private static readonly Regex DevicePrefix = new Regex(@"^\d*([A-Z]+)(?=[\d_-]|$)",
             RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
         private static readonly HashSet<string> StandardPrefixes = new HashSet<string>(StringComparer.OrdinalIgnoreCase) {
             "Q", "QS", "QF", "QM", "QL", "FI", "FU", "K", "KM", "KA", "KT", "KR", "KSR", "G",
@@ -53,8 +53,30 @@ namespace EplanEngineering.Runtime
         private static readonly HashSet<string> ModulePrefixes = new HashSet<string>(StringComparer.OrdinalIgnoreCase) {
             "PS", "SD", "UF", "VFD", "VF", "INV", "PLC", "IM", "IO", "SW", "GW", "HMI", "KAS",
             "R", "RB", "BR", "XS", "XP", "XJ", "XD", "XE", "A", "IPC", "FC",
-            "PT", "TT", "LT", "FT", "BP", "BT", "BL", "BF"
+            "PT", "TT", "LT", "FT", "BP", "BT", "BL", "BF",
+            "QA", "QB", "KF", "KH", "PF", "PG", "TA", "TC", "FA", "FB", "ENC", "YB",
+            "DI", "DO", "AI", "AO", "FDI", "FDO", "SSR", "FR", "HA", "FJ", "JR", "WK",
+            "EL", "PA", "PV", "PM", "CPU", "PSU", "UPS", "DRV", "SRV", "SV", "VI", "VM",
+            "LC", "CAM", "BCR", "U", "KSR"
         };
+        private static readonly HashSet<string> StandardElectricalLibraries = new HashSet<string>(StringComparer.OrdinalIgnoreCase) {
+            "IEC_symbol", "GB_symbol", "NFPA_symbol", "GOST_symbol", "IEC_single_symbol", "ESS_fluid"
+        };
+        private static readonly Regex CabinetLocationPattern = new Regex(
+            @"^(?:[cb]\d+|E\d+|A\d+|MCC\d*|PCC\d*|CAB\d*|JB\d*|PLC\d*|PNL\d*|CP\d+|RIO\d*|CTRL\d*|SWG\d*|DB\d+)$",
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+        private static readonly Regex FieldLocationPattern = new Regex(
+            @"^(?:f\d+|FLD\d*|FIELD\d*|MACH\d*|MC\d+|ST\d+|LINE\d*|CELL\d*|ROBOT\d*|CONV\d*|EXT\d*|SITE\d*)$",
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+        private static readonly Regex NetworkProtocolPinPattern = new Regex(
+            @"\b(PROFINET|PROFIBUS|ETHERNET|ETHERCAT|ETH|LAN|RJ45|BUS|CAN|RS[- ]?485|PN|DP|MODBUS|CC[- ]?LINK|SERCOS|IO[- ]?LINK|X\d+\s*P\d+|CN\d+)\b",
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+        private static readonly Regex DoorPageTitlePattern = new Regex(
+            @"柜门|门板|箱门|控制门|\bdoor\b|front\s*panel|tür|扉",
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+        private static readonly Regex DoorPageLocationPattern = new Regex(
+            @"(?:^|[_+-])(?:door\d*|dr\d+)(?:$|[_/+-])",
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
         // Only the published R05 drawings keep these legacy pin interfaces. Each digest binds the
         // full tag, page, exact part and complete saved pin-to-peer topology. A plan cannot add to this set.
         private static readonly HashSet<string> ReferenceInterfaces = new HashSet<string>(StringComparer.Ordinal) {
@@ -83,6 +105,17 @@ namespace EplanEngineering.Runtime
         private static readonly Regex PanelDeviceLabel = new Regex(
             @"(?<![0-9A-Z])(?:\d*[A-Z]{1,6}\d+[A-Z]?|X(?:AC|PLC|PE|N))(?=$|[^0-9A-Z])|待核|待选|\b(?:TBD|pending)\b",
             RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+        private static readonly Regex PanelEngineeringSpec = new Regex(
+            @"^(?:\d+[x×*]\d+(?:[x×*]\d+)?|" +
+            @"(?:AC|DC)?\d+(?:V(?:AC|DC)?|A|W|KW|HZ|KHZ|MM2?|CM|M)|" +
+            @"IP\d{2}[A-Z]?|" +
+            @"CAT\d[A-Z]?|" +
+            @"M(?:[3-9]|[123]\d)|" +
+            @"[BCD](?:6|10|13|16|20|25|32|40|50|63|80|100|125)|" +
+            @"NEMA\d+[A-Z]?|" +
+            @"AWG\d+|" +
+            @"DIN\d+)$",
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
         private static readonly Regex PanelFeatureLabel = new Regex(
             @"^(?:(?:I\s*/\s*O|IO)\s*)?(?:扩展|预留)|^(?:wire\s*duct|DIN\s*rail|线槽|导轨)(?:\s|$)|^I\s*/\s*O\s+(?:reserve|expansion)",
             RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
@@ -91,7 +124,8 @@ namespace EplanEngineering.Runtime
         {
             // Match the text in each language independently, stripping EPLAN's language prefix.
             return (label ?? "").Split(';').Select(s => Regex.Replace(s.Trim(), @"^[a-z]{2}_[A-Z]{2}@", ""))
-                .Any(s => !PanelFeatureLabel.IsMatch(s) && PanelDeviceLabel.IsMatch(s));
+                .Any(s => !PanelFeatureLabel.IsMatch(s) &&
+                    PanelDeviceLabel.Matches(s).Cast<Match>().Any(m => !PanelEngineeringSpec.IsMatch(m.Value)));
         }
 
         internal static string[] LabelledPanelReasons(int labelledShapes)
@@ -182,30 +216,67 @@ namespace EplanEngineering.Runtime
             return verifiedModule ? ownedWired : Enumerable.Empty<string>();
         }
 
+        internal static bool IsCabinetLocation(string location)
+        {
+            return !String.IsNullOrWhiteSpace(location) && CabinetLocationPattern.IsMatch(location.Trim());
+        }
+
+        internal static bool IsFieldLocation(string location)
+        {
+            return !String.IsNullOrWhiteSpace(location) && FieldLocationPattern.IsMatch(location.Trim());
+        }
+
+        internal static bool IsNetworkProtocolPin(string pin)
+        {
+            return !String.IsNullOrWhiteSpace(pin) && NetworkProtocolPinPattern.IsMatch(pin);
+        }
+
+        internal static bool IsDoorPanelPage(int mainPageNumber, string pageName, string pageTitle)
+        {
+            if (mainPageNumber == 805) return true;
+            if (mainPageNumber < 800 || mainPageNumber > 899) return false;
+            if (!String.IsNullOrWhiteSpace(pageTitle) && DoorPageTitlePattern.IsMatch(pageTitle)) return true;
+            var match = Regex.Match(pageName ?? "", @"\+([^+/&-]+)(?=[/&-]|$)");
+            return match.Success && DoorPageLocationPattern.IsMatch(match.Groups[1].Value);
+        }
+
         internal static bool IsCabinetPowerMain(string name, string location, string pageLocation)
         {
             if (String.IsNullOrWhiteSpace(location)) return false;
+            string trimmed = location.Trim();
+            if (IsFieldLocation(trimmed)) return false;
             // Cabinet/box location conventions also allow components drawn on another location's page.
-            if (!Regex.IsMatch(location, @"^[cb]\d+$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant) &&
-                (!String.Equals(location, pageLocation, StringComparison.OrdinalIgnoreCase) ||
-                Regex.IsMatch(location, @"^[fe]\d+$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant))) return false;
+            if (!IsCabinetLocation(trimmed) &&
+                !String.Equals(trimmed, (pageLocation ?? "").Trim(), StringComparison.OrdinalIgnoreCase))
+                return false;
             string tag = name.Substring(name.LastIndexOf('-') + 1).Split(':')[0];
             switch (DevicePrefix.Match(tag).Groups[1].Value.ToUpperInvariant()) {
-                case "Q": case "QS": case "QF": case "QM": case "FI": case "FU":
-                case "G": case "PS": case "KSR": case "KAS": case "KM": case "KA": return true;
+                case "Q": case "QS": case "QF": case "QM": case "QA": case "QB":
+                case "FI": case "FU": case "FA": case "FB":
+                case "G": case "PS": case "PSU": case "UPS":
+                case "KSR": case "KAS": case "KM": case "KA": case "KF": return true;
                 default: return false;
             }
         }
 
         internal static bool IsElectricalIecFunction(string library, string category, string symbol, bool electricalPins)
         {
-            if (!electricalPins || !String.Equals(library, "IEC_symbol", StringComparison.OrdinalIgnoreCase)) return false;
-            switch (category) {
+            if (!electricalPins || String.IsNullOrWhiteSpace(library)) return false;
+            string lib = library.Trim();
+            if (String.Equals(lib, "SPECIAL", StringComparison.OrdinalIgnoreCase) ||
+                String.Equals(lib, "GRAPHICS", StringComparison.OrdinalIgnoreCase))
+                return false;
+            if (!StandardElectricalLibraries.Contains(lib) && String.IsNullOrWhiteSpace(category)) return false;
+            switch (category ?? "") {
                 case "Terminal": case "TerminalStrip": case "PlugStrip": case "Plug":
                 case "DeviceEndTerminal": case "PLCTerminal": case "PLCBox": case "Wire": case "Cable":
-                case "InterruptionPoint": case "Shield": case "Blackbox": return false;
+                case "InterruptionPoint": case "Shield": case "Blackbox":
+                case "Undefined": case "StructureBox": case "LocationBox": case "MountingPanel":
+                case "PanelLayout": case "Graphics": case "MacroBox": case "ExternalDocument":
+                    return false;
             }
-            return symbol != "DC" && symbol != "PLCCP" && symbol != "DCP" && symbol != "BP" && symbol != "BPIN";
+            return symbol != "DC" && symbol != "PLCCP" && symbol != "DCP" && symbol != "BP" &&
+                symbol != "BPIN" && symbol != "PAN" && symbol != "PANP" && symbol != "CABDL" && symbol != "CDP";
         }
 
         internal static string BlackboxEvidenceFailure(string name, int iec, bool circuit, int pins,

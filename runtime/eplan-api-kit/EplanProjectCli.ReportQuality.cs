@@ -88,7 +88,7 @@ namespace EplanEngineering.Runtime
                 if (i < lastDesign)
                     result.issues.Add(new { page = page.Name, code = "interleavedReport", pdfPageIndex = i + 1,
                         lastDesignPage = pages[lastDesign].Name, repairHint = "Set the report template start structure after all design pages and regenerate." });
-                if (block.Type != DocumentType.PartsSumList) continue;
+                if (block.Type != DocumentType.PartsSumList && block.Type != DocumentType.PartsList) continue;
                 int before = result.quantities.Count;
                 var cells = page.AllPlacements.OfType<PlaceHolderText>().Where(cell => cell.IsValid).ToArray();
                 foreach (var cell in cells)
@@ -96,10 +96,10 @@ namespace EplanEngineering.Runtime
                     int property = cell.PropDescr.AsInt;
                     if (property == 0)
                     {
-                        string form = block.FormName;
+                        string formKey = block.FormName + (block.Type == DocumentType.PartsList ? ".f01" : ".f02");
                         double[] columns;
-                        if (!compositeColumns.TryGetValue(form, out columns))
-                            compositeColumns[form] = columns = ReadQuantityColumns(project, form);
+                        if (!compositeColumns.TryGetValue(formKey, out columns))
+                            compositeColumns[formKey] = columns = ReadQuantityColumns(project, formKey);
                         if (!columns.Any(x => Math.Abs(x - cell.Location.X) < 0.05)) continue;
                     }
                     else if (!IsQuantityProperty(property)) continue;
@@ -130,7 +130,7 @@ namespace EplanEngineering.Runtime
 
         private static bool ParseReportQuantity(string cell, out double number)
         {
-            var value = Regex.Match(cell ?? "", @"^\s*([+-]?\d+(?:[.,]\d+)?)\s*(?:[a-zA-Zµ]+|个|件|米)?\s*$");
+            var value = Regex.Match(cell ?? "", @"^\s*([+-]?\d+(?:[.,]\d+)?)\s*(?:[a-zA-Zµ]+(?:[²³23])?|个|件|米|套|根|台|支|卷|盒|组|块)?\s*$");
             number = 0;
             return value.Success && Double.TryParse(value.Groups[1].Value.Replace(',', '.'), NumberStyles.AllowLeadingSign |
                 NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out number) && !Double.IsInfinity(number);
@@ -155,7 +155,8 @@ namespace EplanEngineering.Runtime
 
         private static double[] ReadQuantityColumns(Project project, string form)
         {
-            string name = form + ".f02";
+            string name = (form.EndsWith(".f01", StringComparison.OrdinalIgnoreCase) ||
+                form.EndsWith(".f02", StringComparison.OrdinalIgnoreCase)) ? form : form + ".f02";
             ValidateReportFormNames(new[] { name });
             string scratch = Path.Combine(Path.GetTempPath(), "eplan-report-form-" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(scratch);

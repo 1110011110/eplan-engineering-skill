@@ -204,6 +204,12 @@ public static class V25InterCabinetOfflineSmoke
         Check(paged.Pages[0].Rows[0].IpAddress == "198.51.100.1", "First row on /100 is .1");
         Check(paged.Pages[1].Rows[0].IpAddress == "198.51.100.19", "First row on /100.1 is .19");
         Check(paged.Pages[2].Rows[9].IpAddress == "198.51.100.48", "Last row on /100.2 is .48");
+
+        // Hard 35-row pagination cap: >35 rows MUST paginate even if caller requests larger maxRows!
+        var capped = Dsl.PlanIpAddressTable(many, null, "100", 50, 50);
+        Check(capped.Pages.Count == 2, "48 entries with firstPageMaxRows=50 must still cap at 35 -> 2 pages (35 + 13)");
+        Check(capped.Pages[0].PageCounter == "100" && capped.Pages[0].Rows.Count == 35, "First page capped at 35 rows");
+        Check(capped.Pages[1].PageCounter == "100.1" && capped.Pages[1].Rows.Count == 13, "Second page carries remaining 13 rows");
     }
 
     static void TestRoutingOverviewPlanning()
@@ -351,6 +357,8 @@ class InterCabinetSourceContractTests(unittest.TestCase):
             "ValidateAndPlanRoutingOverview",
             "FUNC_PLC_BUS_ADDRESS",
             "EplanApiToolkit.DashedLineC",
+            "ResolveDrawingArea(page, 18.0, 42.0, 402.0, 274.0",
+            "VerifiedDrawingBounds(page)",
         ):
             self.assertIn(symbol, inter_text)
 

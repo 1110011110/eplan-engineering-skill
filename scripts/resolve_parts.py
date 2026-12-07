@@ -17,20 +17,36 @@ import xml.etree.ElementTree as ET
 from zipfile import BadZipFile
 
 if __package__:
-    from . import init_local_config, normalize_2d_macro, partscheck_match, query_catalog
+    from . import init_local_config, normalize_2d_macro, partscheck_match, preflight_env, query_catalog
     from ._common import SKILL_ROOT, configure_stdio, load_config, resolve_setting
 else:
     import init_local_config
     import normalize_2d_macro
     import partscheck_match
+    import preflight_env
     import query_catalog
     from _common import SKILL_ROOT, configure_stdio, load_config, resolve_setting
 
 
 _SQLITE_HEADER = b"SQLite format 3\x00"
 _DB_SUFFIXES = {".alk", ".adb", ".sqlite", ".sqlite3", ".db", ".db3", ".sl3"}
-_SEPARATORS = re.compile(r"[\s/\-]+")
-_PREFIX = re.compile(r"^[a-z][a-z0-9_]{0,23}[.:](.+)$", re.I)
+_DECIMAL_COMMA = re.compile(r"(?<=\d),(?=\d)")
+_SEPARATORS = re.compile(r"[,\s/_-]+")
+# Strip only an alphabetic/underscore brand prefix (2-16 chars) when remainder >= 3 chars
+# and contains an alphanumeric pair; never corrupt decimal models such as ST 2.5, PNOZ X2.8P, V2.0.
+_PREFIX = re.compile(r"^(?:[a-z][a-z_]{1,15})[.:]((?=.{3,}).*[a-z0-9]{2}.*)$", re.I)
+_PARTS_DIR_NAMES = ("Parts", "部件", "Artikel", "零件", "部品", "Articles")
+_MACROS_DIR_NAMES = ("Macros", "宏", "Makros", "巨集", "マクロ")
+_IMAGES_DIR_NAMES = ("Images", "图片", "图像", "Bilder", "圖片", "画像")
+_SYMBOLS_DIR_NAMES = ("Symbols", "符号", "Symbole", "符號", "シンボル", "Symboles")
+_PARTS_DIR_NAMES_FOLDED = {name.casefold() for name in _PARTS_DIR_NAMES}
+_EXCLUDED_AUTO_DIR = re.compile(r"backup|demo|sample|备份|示例|演示", re.IGNORECASE)
+_SKIP_WALK_SUFFIXES = {".adb", ".edb", ".sdb"}
+_FUZZY_STOP_TOKENS = frozenset({
+    "type", "series", "model", "part", "module", "unit", "device", "standard",
+    "24vdc", "24vac", "220vac", "230vac", "380vac", "400vac", "50hz", "60hz",
+})
+_RT1_ONLY_NOTE = "Local macro provides RT=1 only (missing RT=6 panel layout); verify panel macro before /800 placement"
 
 
 class NativeLibraryRequired(ValueError):
@@ -86,6 +102,41 @@ def _database_path(path):
     raise ValueError("Unsupported native parts database. Select a SQLite mirror or a partsmanagement XML export.")
 
 
+def _walk_subdirectories(folder: Path, *, max_depth: int = 2, exclude_auto: bool = True) -> list[Path]:
+    """Walk folder up to max_depth subdirectories, allowing dotted company names and excluding backup/demo/sample."""
+    if not folder.is_dir():
+        return []
+    found = [folder]
+    frontier = [folder]
+    for _ in range(max_depth):
+        next_frontier = []
+        for current in frontier:
+            try:
+                entries = sorted(current.iterdir())
+            except OSError:
+                continue
+            for entry in entries:
+                if not entry.is_dir():
+                    continue
+                if entry.name in {".git", "__pycache__"} or entry.suffix.casefold() in _SKIP_WALK_SUFFIXES:
+                    continue
+                if exclude_auto and _EXCLUDED_AUTO_DIR.search(entry.name):
+                    continue
+                found.append(entry)
+                next_frontier.append(entry)
+        frontier = next_frontier
+        if not frontier:
+            break
+    return found
+
+
+def _default_data_roots() -> list[Path]:
+    raw = [Path(os.environ[k]) / "EPLAN" / "Data" for k in ("PUBLIC", "ProgramData") if os.environ.get(k)]
+    raw.extend(drive / "Users" / "Public" / "EPLAN" / "Data" for drive in preflight_env.fixed_drive_roots())
+    unique = list(dict.fromkeys(raw))
+    return sorted(unique, key=preflight_env.score_data_root, reverse=True)
+
+
 def discover_database(config, explicit: Path | None = None) -> Path | None:
     """Resolve a single declared library. Never select another company's or a backup's export."""
     selected = config.path_for("partsDatabase", cli=explicit, env="EPLAN_PARTS_DB")
@@ -100,8 +151,8 @@ def discover_database(config, explicit: Path | None = None) -> Path | None:
     if parts:
         folders = [parts]
     else:
-        roots = [root] if root else [Path(os.environ[k]) / "EPLAN" / "Data" for k in ("PUBLIC", "ProgramData") if os.environ.get(k)]
-        folders = [base / name for base in roots for name in ("Parts", "Artikel", "部件") if (base / name).is_dir()]
+        roots = [root] if root else _default_data_roots()
+        folders = [base / name for base in roots for name in _PARTS_DIR_NAMES if (base / name).is_dir()]
     company = config.values.get("companySubdir")
     candidates = set()
     for folder in folders:
@@ -110,12 +161,16 @@ def discover_database(config, explicit: Path | None = None) -> Path | None:
         if company:
             if not isinstance(company, str) or Path(company).anchor or ".." in Path(company).parts:
                 raise ValueError("companySubdir must stay within the parts directory.")
-            locations = [folder / company]
+            locations = _walk_subdirectories(folder / company, max_depth=1, exclude_auto=True)
         else:
-            locations = [folder, *(p for p in folder.iterdir() if p.is_dir() and not p.suffix)]
+            locations = _walk_subdirectories(folder, max_depth=2, exclude_auto=True)
         for location in locations:
             if location.is_dir():
-                candidates.update(p for p in location.iterdir()
+                try:
+                    entries = list(location.iterdir())
+                except OSError:
+                    continue
+                candidates.update(p for p in entries
                                   if p.suffix.casefold() in _DB_SUFFIXES
                                   and (p.is_file() or (p.suffix.casefold() == ".adb" and p.is_dir())))
     # The .alk file and its companion are one identity.
@@ -238,7 +293,139 @@ def _xml_rows(path):
 
 
 def _identifier(value):
-    return _SEPARATORS.sub("", str(value or "").casefold())
+    text = _DECIMAL_COMMA.sub(".", str(value or "").casefold())
+    return _SEPARATORS.sub("", text)
+
+
+def _strip_prefix(code: str) -> str:
+    match = _PREFIX.fullmatch(code)
+    return match[1] if match else code
+
+
+_RATING_TOKEN = re.compile(r"^\d+(?:\.\d+)?(?:vdc|vac|ma|mv|kw|va|hz|mm2?|dc|ac|a|v|w|p|m)$", re.I)
+_GENERIC_TAIL_TOKEN = re.compile(r"^0[a-z]{2}\d$", re.I)
+
+
+def _meaningful_tokens(text: str) -> set[str]:
+    normalized = _DECIMAL_COMMA.sub(".", str(text or "").casefold())
+    tokens: set[str] = set()
+    for piece in re.split(r"[\s/\\,;()\-_+]+", normalized):
+        piece = piece.strip(".")
+        if len(piece) < 4 or piece in _FUZZY_STOP_TOKENS:
+            continue
+        if _RATING_TOKEN.fullmatch(piece) or _GENERIC_TAIL_TOKEN.fullmatch(piece):
+            continue
+        has_alpha = any("a" <= ch <= "z" for ch in piece)
+        if has_alpha:
+            tokens.add(piece)
+        elif piece.isdigit() and len(piece) >= 6:
+            tokens.add(piece)
+    return tokens
+
+
+def _derive_fuzzy_keys(query: str, bare: str) -> tuple[list[str], set[str]]:
+    """Derive series stems and meaningful alphanumeric tokens (>= 4 chars) for Tier 4 fuzzy search."""
+    stems: list[str] = []
+
+    def add_stem(value: str) -> None:
+        cleaned = _identifier(value).strip(".")
+        if len(cleaned) < 4 or cleaned == bare or cleaned in _FUZZY_STOP_TOKENS:
+            return
+        if not re.search(r"[a-z0-9]{2}", cleaned):
+            return
+        if cleaned not in stems:
+            stems.append(cleaned)
+
+    raw = _DECIMAL_COMMA.sub(".", str(query or "").strip().casefold())
+    raw_prefix = re.match(r"^(?:[a-z][a-z_]{1,15})[.:](.+)$", raw)
+    if raw_prefix and len(_identifier(raw_prefix[1])) >= 3:
+        raw = raw_prefix[1]
+
+    major_parts = [p for p in re.split(r"[\s/\\,;()]+", raw) if p]
+    if len(major_parts) > 1:
+        add_stem(major_parts[0])
+        if len(major_parts) > 2:
+            add_stem(major_parts[0] + major_parts[1])
+
+    hyphen_parts = [p for p in re.split(r"[\s/\\,;()\-_]+", raw) if p]
+    if len(hyphen_parts) > 1:
+        for count in range(len(hyphen_parts) - 1, 0, -1):
+            joined = "".join(hyphen_parts[:count])
+            add_stem(joined)
+            trimmed_digits = re.sub(r"\d+$", "", joined)
+            if trimmed_digits != joined:
+                add_stem(trimmed_digits)
+
+    bases = [bare]
+    if major_parts:
+        first_id = _identifier(major_parts[0])
+        if first_id and first_id not in bases:
+            bases.append(first_id)
+    for base in bases:
+        cur = base
+        no_unit = re.sub(r"(?:\d+(?:\.\d+)?(?:vdc|vac|ma|mv|kw|va|hz|mm2?|dc|ac|a|v|w|p|m))$", "", cur)
+        if no_unit != cur:
+            add_stem(no_unit)
+            cur = no_unit
+        no_tail_letters = re.sub(r"[a-z]{1,3}$", "", cur)
+        if no_tail_letters != cur and re.search(r"\d$", no_tail_letters):
+            add_stem(no_tail_letters)
+            add_stem(re.sub(r"\d+$", "", no_tail_letters))
+        no_digits = re.sub(r"\d+$", "", cur)
+        if no_digits != cur:
+            add_stem(no_digits)
+        if re.search(r"\d{4,}$", cur):
+            for trim in (2, 3):
+                if len(cur) - trim >= 4:
+                    add_stem(cur[:-trim])
+        for pattern in (
+            r"^([a-z]{2,}\d{2,}[a-z]?)",
+            r"^([a-z]+\d+[a-z]+)",
+            r"^([a-z0-9]{2,}?[a-z]+)\d+[a-z]*$",
+        ):
+            match = re.match(pattern, cur)
+            if match:
+                add_stem(match[1])
+                if match[1][-1:].isalpha() and len(match[1]) >= 5 and match[1][-2:-1].isdigit():
+                    add_stem(match[1][:-1])
+
+    stems.sort(key=len, reverse=True)
+    return stems, _meaningful_tokens(raw)
+
+
+def _score_fuzzy_row(bare: str, stems: list[str], query_tokens: set[str],
+                     unprefixed: set[str], row_tokens: set[str]) -> tuple[int, str] | None:
+    best_score = 0
+    best_stem = ""
+    bare_len = max(len(bare), 1)
+    for stem in stems:
+        stem_len = len(stem)
+        for value in unprefixed:
+            if value.startswith(stem):
+                shared = 0
+                for a, b in zip(bare, value):
+                    if a != b:
+                        break
+                    shared += 1
+                ratio = max(stem_len, shared) / max(bare_len, len(value), 1)
+                score = min(90, max(55, int(round(52 + 38 * ratio))))
+                if score > best_score:
+                    best_score, best_stem = score, stem
+            elif stem_len >= 5 and stem in value:
+                ratio = stem_len / max(bare_len, len(value), 1)
+                score = min(75, max(48, int(round(44 + 31 * ratio))))
+                if score > best_score:
+                    best_score, best_stem = score, stem
+    if query_tokens and row_tokens:
+        overlap = query_tokens & row_tokens
+        if overlap:
+            longest = max(overlap, key=len)
+            score = min(70, max(40, 40 + 8 * len(overlap) + min(14, len(longest))))
+            if score > best_score:
+                best_score, best_stem = score, longest
+    if best_score >= 40:
+        return min(90, best_score), best_stem
+    return None
 
 
 def _dimension(value):
@@ -249,16 +436,35 @@ def _dimension(value):
     return number if math.isfinite(number) and number > 0 else None
 
 
+def _row_record(row, score: int, kind: str, matched_stem: str | None = None) -> dict:
+    dims = {k: val for k in ("width", "height", "depth") if (val := _dimension(row.get(k))) is not None}
+    bindings = ["groupMacro", "macro", *(k for k in row if k.startswith("macro_"))]
+    refs = list(dict.fromkeys(str(row[k]).strip() for k in bindings
+                              if row.get(k) and str(row[k]).strip()))
+    record = {
+        "partNumber": str(row["partNumber"]).strip(), "orderNumber": str(row.get("orderNumber") or "").strip(),
+        "brand": str(row.get("brand") or "").strip(), "variant": str(row.get("variant") or "").strip(),
+        "typeNumber": str(row.get("typeNumber") or "").strip(), "dimensionsMm": dims, "macroRefs": refs,
+        "category": str(row.get("category") or "").strip(), "productGroup": row.get("productGroup"),
+        "score": score, "matchKind": kind,
+    }
+    if matched_stem is not None:
+        record["matchedStem"] = matched_stem
+    return record
+
+
 def local_matches(db: Path, queries: list[str]) -> dict[str, list[dict]]:
-    """Scan the chosen master once for a batch; return all scored candidates and variants."""
+    """Scan the chosen master once for a batch; return scored exact/prefix/substring and Tier 4 fuzzy candidates."""
     result = {q: [] for q in queries}
+    fuzzy_buckets = {q: [] for q in queries}
     search = {}
     for query in result:
         code = _identifier(query)
         if not code:
             raise ValueError("Local part lookup requires a nonempty model or description.")
-        prefix = _PREFIX.fullmatch(code)
-        search[query] = (code, prefix[1] if prefix else code)
+        bare = _strip_prefix(code)
+        stems, tokens = _derive_fuzzy_keys(query, bare)
+        search[query] = (code, bare, stems, tokens)
 
     rows = _xml_rows(db) if db.suffix.casefold() == ".xml" else _sqlite_rows(db)
     try:
@@ -266,32 +472,41 @@ def local_matches(db: Path, queries: list[str]) -> dict[str, list[dict]]:
             if not row.get("partNumber"):
                 continue
             numbers = {_identifier(row.get(k)) for k in ("partNumber", "orderNumber", "typeNumber")} - {""}
-            unprefixed = {m[1] if (m := _PREFIX.fullmatch(code)) else code for code in numbers}
+            unprefixed = {_strip_prefix(code) for code in numbers}
             descriptions = [_identifier(row.get(k)) for k in ("description", "description2", "description3")]
             fields = [*numbers, *descriptions]
-            for query, (code, bare) in search.items():
+            bare_fields = (*unprefixed, *descriptions)
+            row_tokens = None
+            for query, (code, bare, stems, q_tokens) in search.items():
                 if code in numbers:
-                    score, kind = 300, "exact"
+                    result[query].append(_row_record(row, 300, "exact"))
                 elif bare in unprefixed:
-                    score, kind = 200, "manufacturer-prefix"
-                elif any(code in value for value in fields):
-                    score, kind = 100, "substring"
-                else:
-                    continue
-                dims = {k: val for k in ("width", "height", "depth") if (val := _dimension(row.get(k))) is not None}
-                bindings = ["groupMacro", "macro", *(k for k in row if k.startswith("macro_"))]
-                refs = list(dict.fromkeys(str(row[k]).strip() for k in bindings
-                                          if row.get(k) and str(row[k]).strip()))
-                result[query].append({
-                    "partNumber": str(row["partNumber"]).strip(), "orderNumber": str(row.get("orderNumber") or "").strip(),
-                    "brand": str(row.get("brand") or "").strip(), "variant": str(row.get("variant") or "").strip(),
-                    "typeNumber": str(row.get("typeNumber") or "").strip(), "dimensionsMm": dims, "macroRefs": refs,
-                    "category": str(row.get("category") or "").strip(), "productGroup": row.get("productGroup"),
-                    "score": score, "matchKind": kind,
-                })
+                    result[query].append(_row_record(row, 200, "manufacturer-prefix"))
+                elif any(code in value for value in fields) or (len(bare) >= 4 and any(bare in value for value in bare_fields)):
+                    result[query].append(_row_record(row, 100, "substring"))
+                elif stems or q_tokens:
+                    if row_tokens is None:
+                        row_tokens = _meaningful_tokens(" ".join(
+                            str(row.get(k) or "") for k in ("partNumber", "orderNumber", "typeNumber", "description", "description2")
+                        ))
+                    fuzzy_hit = _score_fuzzy_row(bare, stems, q_tokens, unprefixed, row_tokens)
+                    if fuzzy_hit is not None:
+                        f_score, f_stem = fuzzy_hit
+                        bucket = fuzzy_buckets[query]
+                        bucket.append(_row_record(row, f_score, "series-fuzzy", f_stem))
+                        if len(bucket) > 60:
+                            bucket.sort(key=lambda r: (-r["score"], r["partNumber"], r["brand"], r["variant"]))
+                            del bucket[25:]
     except (sqlite3.Error, ET.ParseError) as exc:
         raise ValueError("Unreadable local part database or XML export.") from exc
-    for matches in result.values():
+    for query, matches in result.items():
+        exact_keys = {(r["partNumber"].casefold(), r["variant"]) for r in matches}
+        fuzzy_rows = [
+            r for r in fuzzy_buckets[query]
+            if (r["partNumber"].casefold(), r["variant"]) not in exact_keys
+        ]
+        fuzzy_rows.sort(key=lambda r: (-r["score"], r["partNumber"], r["brand"], r["variant"]))
+        matches.extend(fuzzy_rows[:25])
         matches.sort(key=lambda r: (-r["score"], r["partNumber"], r["brand"], r["variant"]))
     return result
 
@@ -306,17 +521,22 @@ def resource_roots(config, db):
     company = config.values.get("companySubdir")
     if db:
         for parent in db.parents:
-            if parent.name.casefold() in {"parts", "artikel", "部件"}:
+            if parent.name.casefold() in _PARTS_DIR_NAMES_FOLDED:
                 base = base or parent.parent
-                if not company and db.parent.parent == parent:
-                    company = db.parent.name
+                if not company:
+                    rel = db.parent.relative_to(parent)
+                    if rel.parts and len(rel.parts) <= 2:
+                        company = rel.parts[0]
                 break
+    if base is None:
+        base = next((candidate for candidate in _default_data_roots() if candidate.is_dir()), None)
     if company and (Path(company).name != company or company in {".", ".."}):
         raise ValueError("companySubdir must be a directory name")
     roots = {}
     for variable, key, aliases in (
-        ("MD_MACROS", "macros", ("Macros", "宏", "Makros")),
-        ("MD_IMG", "images", ("Images", "图片", "图像", "Bilder")),
+        ("MD_MACROS", "macros", _MACROS_DIR_NAMES),
+        ("MD_IMG", "images", _IMAGES_DIR_NAMES),
+        ("MD_SYMBOLS", "symbols", _SYMBOLS_DIR_NAMES),
     ):
         dirs = []
         override = os.environ.get(variable) or os.environ.get("EPLAN_" + variable)
@@ -326,10 +546,24 @@ def resource_roots(config, db):
             dirs.append(resolve_setting(from_config[key], base or config.project_root, key))
         if base:
             dirs.extend(base / name for name in aliases)
-        roots[variable] = []
+        found = []
         for directory in dirs:
-            candidates = (directory / company, directory) if company else (directory,)
-            roots[variable].extend(path.resolve() for path in candidates if path.is_dir())
+            if not directory.is_dir():
+                continue
+            if company:
+                comp_dir = directory / company
+                if comp_dir.is_dir():
+                    found.extend(_walk_subdirectories(comp_dir, max_depth=1, exclude_auto=True))
+                found.append(directory)
+            else:
+                found.extend(_walk_subdirectories(directory, max_depth=2, exclude_auto=True))
+        roots[variable] = list(dict.fromkeys(path.resolve() for path in found if path.is_dir()))
+    data_dirs = []
+    if env_data := os.environ.get("EPLAN_DATA"):
+        data_dirs.append(Path(env_data).expanduser())
+    if base:
+        data_dirs.append(base)
+    roots["EPLAN_DATA"] = list(dict.fromkeys(path.resolve() for path in data_dirs if path.is_dir()))
     return roots
 
 
@@ -342,6 +576,8 @@ def asset_paths(value, relative_dirs, roots):
         name = var[1].upper()
         if name in {"MD_IMAGES", "IMG", "IMAGES"}:
             name = "MD_IMG"
+        elif name in {"EPLAN_DATA_ROOT", "DATA_ROOT"}:
+            name = "EPLAN_DATA"
         if name not in roots:
             return []
         relative_dirs = roots[name]
@@ -354,46 +590,123 @@ def asset_paths(value, relative_dirs, roots):
     return list(dict.fromkeys(folder / path for folder in relative_dirs))
 
 
-def macro_health(path, roots):
+_ENGINEERING_REP_TYPES = frozenset({"1", "6"})
+
+
+def _node_image_refs(node):
+    refs = []
+    img_ref = normalize_2d_macro.image_reference(node)
+    if img_ref:
+        refs.append(img_ref)
+    node_tag = normalize_2d_macro.tag(node)
+    for k, v in node.attrib.items():
+        val = v.strip()
+        if not val or not normalize_2d_macro.IMAGE_SUFFIX.search(val):
+            continue
+        if (k.casefold() in {"filename", "file", "path", "src", "href", "a1671"}
+                or val.startswith("$(")
+                or node_tag in {"O75", "O91"}):
+            refs.append(val)
+    if node.text and normalize_2d_macro.IMAGE_SUFFIX.search(node.text.strip()):
+        refs.append(node.text.strip())
+    return list(dict.fromkeys(refs))
+
+
+def _has_broken_image_refs(nodes, path, roots):
+    search_dirs = [path.parent, *roots.get("MD_IMG", [])]
+    for node in nodes:
+        for ref in _node_image_refs(node):
+            paths = asset_paths(ref, search_dirs, roots)
+            if not any(candidate.is_file() for candidate in paths):
+                return True
+    return False
+
+
+def macro_health_detail(path, roots):
+    """Evaluate macro health per MacroFuncType so broken auxiliary variants (e.g. RT=4) do not taint healthy RT=1/RT=6."""
     if path.suffix.lower() != ".ema" or not path.is_file():
-        return "missing", []
+        return "missing", [], []
     try:
         tree = normalize_2d_macro.load(path)
-        views = [node for node in tree.getroot() if normalize_2d_macro.tag(node) == "MacroVariant"]
-        representations = sorted({int(view.get("MacroFuncType")) for view in views
-                                  if view.get("MacroFuncType") in {"1", "6"}
-                                  and any(re.fullmatch(r"O\d+", normalize_2d_macro.tag(n))
-                                          and normalize_2d_macro.tag(n) != "O4" for n in view.iter())})
-        for node in tree.iter():
-            refs = [normalize_2d_macro.image_reference(node)]
-            refs.extend(v for k, v in node.attrib.items() if
-                        (k.casefold() in {"filename", "file", "path", "src", "href", "a1671"}
-                         or v.lstrip().startswith("$(")) and normalize_2d_macro.IMAGE_SUFFIX.search(v.strip()))
-            if node.text and normalize_2d_macro.IMAGE_SUFFIX.search(node.text.strip()):
-                refs.append(node.text.strip())
-            for ref in filter(None, refs):
-                paths = asset_paths(ref, [path.parent, *roots["MD_IMG"]], roots)
-                if not any(candidate.is_file() for candidate in paths):
-                    return "broken_image", representations
-        return ("ok" if representations else "unsupported_representation"), representations
+        root = tree.getroot()
+        views = [node for node in root if normalize_2d_macro.tag(node) == "MacroVariant"]
+        engineering_reps: set[int] = set()
+        broken_eng_reps: set[str] = set()
+        broken_aux_reps: set[str] = set()
+        for view in views:
+            rep = (view.get("MacroFuncType") or "").strip()
+            has_primitives = any(
+                re.fullmatch(r"O\d+", normalize_2d_macro.tag(n)) and normalize_2d_macro.tag(n) != "O4"
+                for n in view.iter()
+            )
+            has_broken = _has_broken_image_refs(view.iter(), path, roots)
+            if rep in _ENGINEERING_REP_TYPES:
+                if has_primitives:
+                    engineering_reps.add(int(rep))
+                if has_broken:
+                    broken_eng_reps.add(rep)
+            elif has_broken:
+                broken_aux_reps.add(rep or "unknown")
+        non_variant_nodes = [root]
+        for child in root:
+            if normalize_2d_macro.tag(child) != "MacroVariant":
+                non_variant_nodes.extend(child.iter())
+        root_broken = _has_broken_image_refs(non_variant_nodes, path, roots)
+        representations = sorted(engineering_reps)
+        broken_aux = sorted(broken_aux_reps)
+        if broken_eng_reps or root_broken:
+            return "broken_image", representations, broken_aux
+        if representations:
+            return "ok", representations, broken_aux
+        if broken_aux:
+            return "broken_image", [], broken_aux
+        return "unsupported_representation", [], []
     except (OSError, ValueError, ET.ParseError, LookupError):
-        return "invalid_xml", []
+        return "invalid_xml", [], []
+
+
+def macro_health(path, roots):
+    state, representations, _ = macro_health_detail(path, roots)
+    return state, representations
+
+
+def _inspect_bindings_full(refs, directories, roots):
+    """Inspect macro bindings, preserving RT=6 panel path, RT=1 schematic path, and broken auxiliary variants."""
+    failure = "missing"
+    rt6_path = None
+    rt1_path = None
+    seen_reps: set[int] = set()
+    broken_aux: set[str] = set()
+    for ref in refs:
+        for path in asset_paths(ref, directories, roots):
+            state, representations, aux = macro_health_detail(path, roots)
+            if state == "ok":
+                resolved = path.resolve()
+                seen_reps.update(representations)
+                broken_aux.update(aux)
+                if 6 in representations and rt6_path is None:
+                    rt6_path = resolved
+                if 1 in representations and rt1_path is None:
+                    rt1_path = resolved
+                if rt6_path is not None and rt1_path is not None:
+                    return rt6_path, rt1_path, "ok", sorted(seen_reps), sorted(broken_aux)
+            elif state == "broken_image" or failure == "missing":
+                failure = state
+    primary = rt6_path or rt1_path
+    if primary is not None:
+        return primary, rt1_path, "ok", sorted(seen_reps), sorted(broken_aux)
+    return None, None, failure, [], []
+
+
+def inspect_bindings_detail(refs, directories, roots):
+    """Inspect macro bindings, preserving both RT=6 panel macro and RT=1 schematic macro paths."""
+    primary, rt1_path, state, representations, _ = _inspect_bindings_full(refs, directories, roots)
+    return primary, rt1_path, state, representations
 
 
 def inspect_bindings(refs, directories, roots):
-    failure = "missing"
-    best = None
-    for ref in refs:
-        for path in asset_paths(ref, directories, roots):
-            state, representations = macro_health(path, roots)
-            if state == "ok":
-                candidate = (path.resolve(), state, representations)
-                if 6 in representations:
-                    return candidate
-                best = best or candidate
-            elif state == "broken_image" or failure == "missing":
-                failure = state
-    return best or (None, failure, [])
+    primary, _, state, representations = inspect_bindings_detail(refs, directories, roots)
+    return primary, state, representations
 
 
 def procedural_macro(directory, label, dims, category, reference):
@@ -476,10 +789,11 @@ class PortalCatalog(partscheck_match.Catalog):
 
 
 def brand_code(name, aliases):
-    code = str(name or "").strip().upper()
-    code = aliases.get(code, code)
-    # Mean Well's public part prefix in this skill is MW. Its portal supplier is MWP.
-    return "MWP" if code == "MW" else code
+    raw = str(name or "").strip().upper()
+    if not raw:
+        return ""
+    resolved = partscheck_match.normalize_brand(raw, aliases)
+    return resolved or raw
 
 
 def portal_dimensions(fields):
@@ -505,8 +819,7 @@ def lookup_portal(query, brand, catalog, brands):
     if issue:
         return {"status": issue}
     matches = catalog.match_single(query)
-    aliases = {**brands, **{key: "MWP" for key in ("MW", "MEAN WELL", "MEANWELL", "明纬")}}
-    partscheck_match.apply_match(item, matches, aliases)
+    partscheck_match.apply_match(item, matches, brands)
     if item["matchStatus"] != "matched":
         return {"status": item["matchStatus"]}
     chosen = next(c for c in matches["candidates"] if c["portalId"] == item["portalId"])
@@ -605,8 +918,10 @@ def select_dimensions(query, local, portal, public, records, roles):
 
 
 def select_local(rows, brand, brands):
-    candidates = [r for r in rows if not brand or
-                  brand_code(r["brand"] or r["partNumber"].partition(".")[0], brands) == brand_code(brand, brands)]
+    # CRITICAL SAFETY RULE: only promote Tier 1-3 matches (score >= 100); never auto-select series-fuzzy rows.
+    candidates = [r for r in rows if r.get("score", 0) >= 100 and (
+        not brand or brand_code(r["brand"] or r["partNumber"].partition(".")[0], brands) == brand_code(brand, brands)
+    )]
     if not candidates:
         return [], []
     highest = max(r["score"] for r in candidates)
@@ -620,6 +935,54 @@ def select_local(rows, brand, brands):
         if fields_agree and sizes_agree:
             return best, []
     return [], [{k: r[k] for k in ("partNumber", "orderNumber", "brand", "variant", "matchKind")} for r in best]
+
+
+def build_fuzzy_candidates(rows, brand, brands, exclude_part_number: str | None = None, limit: int = 5) -> list[dict]:
+    """Build top scored Tier 4 same-series / token-overlap neighbors with macro health diagnostics."""
+    fuzzy_rows = [r for r in rows if r.get("matchKind") == "series-fuzzy" and r.get("score", 0) < 100]
+    if not fuzzy_rows:
+        return []
+    wanted_brand = brand_code(brand, brands) if brand else ""
+    excluded = exclude_part_number.casefold() if exclude_part_number else None
+    deduped: dict[tuple[str, str], dict] = {}
+    for entry in fuzzy_rows:
+        if excluded and entry["partNumber"].casefold() == excluded:
+            continue
+        key = (entry["partNumber"].casefold(), entry.get("variant", ""))
+        prev = deduped.get(key)
+        if prev is None or entry["score"] > prev["score"]:
+            deduped[key] = entry
+    ranked = sorted(
+        deduped.values(),
+        key=lambda r: (
+            0 if (wanted_brand and brand_code(r["brand"] or r["partNumber"].partition(".")[0], brands) == wanted_brand) else 1,
+            -r["score"],
+            r["partNumber"],
+            r["brand"],
+            r["variant"],
+        ),
+    )
+    output = []
+    for entry in ranked[:limit]:
+        local_roots = entry.get("_roots") or {"MD_MACROS": [], "MD_IMG": []}
+        db_dir = [Path(entry["_db"]).parent] if entry.get("_db") else []
+        _, _, state, kinds, aux_broken = _inspect_bindings_full(
+            entry["macroRefs"], [*local_roots.get("MD_MACROS", []), *db_dir], local_roots
+        )
+        output.append({
+            "partNumber": entry["partNumber"],
+            "orderNumber": entry["orderNumber"],
+            "typeNumber": entry["typeNumber"],
+            "brand": entry["brand"],
+            "dimensionsMm": entry["dimensionsMm"],
+            "macroRefs": entry["macroRefs"],
+            "macroHealth": state,
+            "representations": kinds,
+            "brokenAuxVariants": aux_broken,
+            "fuzzyScore": entry["score"],
+            "matchedStem": entry.get("matchedStem") or "",
+        })
+    return output
 
 
 USER_DECISION_OPTIONS = (
@@ -637,24 +1000,43 @@ def resolve_item(row, candidates, catalog, brands, records, roles, roots, direct
     if ties:
         notes.append("Top-ranked local records conflict. Confirm the part identity, variant and envelope.")
     local = dict(copies[0]) if copies else {}
-    macro, local_health, representations = None, "missing", []
+    fuzzy_candidates = build_fuzzy_candidates(candidates, brand, brands, exclude_part_number=local.get("partNumber"))
+    macro, schematic_macro, local_health, representations = None, None, "missing", []
+    broken_aux_variants: list[str] = []
     if copies:
         # The same part and variant can be catalogued in more than one configured library.
         local["dimensionsMm"] = {k: v for entry in copies for k, v in entry["dimensionsMm"].items()}
         for field in ("typeNumber", "orderNumber"):
             local[field] = next((entry[field] for entry in copies if entry[field]), "")
+        combined_reps: set[int] = set()
+        combined_aux: set[str] = set()
+        rt6_macro = None
+        rt1_macro = None
         for entry in copies:
             local_roots = entry["_roots"]
-            candidate, state, kinds = inspect_bindings(entry["macroRefs"],
-                [*local_roots["MD_MACROS"], Path(entry["_db"]).parent], local_roots)
-            if candidate and (not macro or 6 in kinds):
-                macro, local_health, representations = candidate, state, kinds
-                if 6 in kinds:
+            cand_primary, cand_rt1, state, kinds, aux = _inspect_bindings_full(
+                entry["macroRefs"], [*local_roots["MD_MACROS"], Path(entry["_db"]).parent], local_roots
+            )
+            if cand_primary:
+                combined_reps.update(kinds)
+                combined_aux.update(aux)
+                if 6 in kinds and rt6_macro is None:
+                    rt6_macro = cand_primary
+                if cand_rt1 is not None and rt1_macro is None:
+                    rt1_macro = cand_rt1
+                local_health = "ok"
+                if rt6_macro is not None and rt1_macro is not None:
                     break
-            elif not macro and (state == "broken_image" or local_health == "missing"):
+            elif rt6_macro is None and rt1_macro is None and (state == "broken_image" or local_health == "missing"):
                 local_health = state
+        macro = rt6_macro or rt1_macro
+        schematic_macro = rt1_macro
+        representations = sorted(combined_reps)
+        broken_aux_variants = sorted(combined_aux)
     portal = {}
     source = "local_db" if macro else None
+    if source == "local_db" and 1 in representations and 6 not in representations:
+        notes.append(_RT1_ONLY_NOTE)
     if local and local["matchKind"] != "exact":
         notes.append("Local match used " + local["matchKind"] + ". Verify the full part number before ordering.")
     if catalog and not macro:
@@ -667,7 +1049,9 @@ def resolve_item(row, candidates, catalog, brands, records, roles, roots, direct
         if portal.get("partNumber"):
             refs = [portal["macroPath"]] if portal.get("macroPath") else []
             refs.extend(portal.get("macroRefs", []))
-            macro, _, representations = inspect_bindings(refs, roots["MD_MACROS"], roots)
+            macro, schematic_macro, _, representations, broken_aux_variants = _inspect_bindings_full(
+                refs, roots["MD_MACROS"], roots
+            )
             if not macro and portal.get("has2d") is True and portal.get("portalId") and region == "cn":
                 # Only the registered Chinese client supplies the licensed download bridge.
                 # Cache unsuccessful requests too: an unknown job must never be re-submitted.
@@ -680,13 +1064,20 @@ def resolve_item(row, candidates, catalog, brands, records, roles, roots, direct
                 if diagnostic:
                     notes.append(diagnostic)
                 if downloaded:
-                    macro, _, representations = inspect_bindings([str(downloaded)], [directory], roots)
+                    macro, schematic_macro, _, representations, broken_aux_variants = _inspect_bindings_full(
+                        [str(downloaded)], [directory], roots
+                    )
             if not macro:
                 notes.append("No healthy official macro file was verified on disk. Portal 2D metadata is retained.")
             else:
                 source = "dataportal"
         elif portal.get("status"):
             notes.append("Portal lookup: " + portal["status"])
+    if macro and broken_aux_variants:
+        notes.append(
+            f"Auxiliary macro variant(s) RT={','.join(broken_aux_variants)} reference missing image(s); "
+            f"ignored because required engineering variant(s) RT={','.join(map(str, representations))} are healthy."
+        )
     identity = local or (portal if portal.get("partNumber") else {})
     manufacturer = identity.get("brand") or brand
     public = exact_public(query, local, portal, manufacturer, records, brands)
@@ -698,11 +1089,13 @@ def resolve_item(row, candidates, catalog, brands, records, roles, roots, direct
     if not macro:
         if allow_procedural:
             macro = procedural_macro(directory, identity.get("partNumber") or query, dims, category, reference)
+            schematic_macro = None
             source, representations = "procedural_2d", [6]
             notes.append("Vector panel outline. Front features are illustrative and do not locate wiring or mounting holes.")
         else:
             source = "needs_user_decision"
             macro = None
+            schematic_macro = None
             representations = []
             requires_user_decision = True
             notes.append(
@@ -719,11 +1112,16 @@ def resolve_item(row, candidates, catalog, brands, records, roles, roots, direct
         "dimensionReferencePart": prototype if reference else None, "macroCategory": category,
         # Keep the local binding diagnosis visible even if a later tier repaired the deliverable.
         "macroPath": str(macro) if macro else None,
+        "schematicMacroPath": str(schematic_macro) if schematic_macro else None,
+        "hasRt1": 1 in representations,
+        "hasRt6": 6 in representations,
         "macroHealth": local_health if local else ("ok" if macro else "missing"),
         "resolvedMacroHealth": "ok" if macro else "missing",
         "representations": representations,
+        "brokenAuxVariants": broken_aux_variants,
         "requiresUserDecision": requires_user_decision,
         "localMacroHealth": local_health if local else None, "localCandidates": ties,
+        "localFuzzyCandidates": fuzzy_candidates,
         "portalId": portal.get("portalId"), "portalHas2d": portal.get("has2d"), "portal": portal or None,
         "notes": notes,
         **{k: row[k] for k in ("sheet", "row", "objectId", "cell") if k in row},
@@ -735,22 +1133,42 @@ def resolve_item(row, candidates, catalog, brands, records, roles, roots, direct
 
 def load_local(config, explicit, queries):
     rows = {q: [] for q in queries}
-    notes, search_dirs = [], {"MD_MACROS": [], "MD_IMG": []}
-    if explicit and not explicit.exists():
-        raise ValueError("The explicit --parts-db path does not exist")
-    try:
-        declared = [discover_database(config, explicit)]
-    except MultipleLibraries as options:
-        declared = options.paths
-    except NativeLibraryRequired as native:
-        declared = [native.path]
-    except (OSError, ValueError) as exc:
+    notes = []
+    search_dirs = {"MD_MACROS": [], "MD_IMG": [], "MD_SYMBOLS": [], "EPLAN_DATA": []}
+    if isinstance(explicit, (list, tuple)):
+        explicit_paths = [p for p in explicit if p is not None]
+    elif explicit is not None:
+        explicit_paths = [explicit]
+    else:
+        explicit_paths = []
+    for path in explicit_paths:
+        if not path.exists():
+            raise ValueError("The explicit --parts-db path does not exist")
+    declared = []
+    if explicit_paths:
+        for path in explicit_paths:
+            try:
+                declared.append(discover_database(config, path))
+            except NativeLibraryRequired as native:
+                declared.append(native.path)
+            except (OSError, ValueError) as exc:
+                notes.append("Local library discovery: " + str(exc))
+    else:
+        try:
+            declared = [discover_database(config, None)]
+        except MultipleLibraries as options:
+            declared = options.paths
+        except NativeLibraryRequired as native:
+            declared = [native.path]
+        except (OSError, ValueError) as exc:
+            declared = [None]
+            notes.append("Local library discovery: " + str(exc))
+    if not declared:
         declared = [None]
-        notes.append("Local library discovery: " + str(exc))
     for entry in declared:
         roots = resource_roots(config, entry)
-        for key in roots:
-            search_dirs[key].extend(roots[key])
+        for key in search_dirs:
+            search_dirs[key].extend(roots.get(key, []))
         if not entry or not queries:
             continue
         try:
@@ -764,7 +1182,7 @@ def load_local(config, explicit, queries):
                 continue
             for key in search_dirs:
                 if native_roots.get(key):
-                    roots[key].insert(0, Path(native_roots[key]))
+                    roots.setdefault(key, []).insert(0, Path(native_roots[key]))
                     search_dirs[key].insert(0, Path(native_roots[key]))
         except (ValueError, OSError, sqlite3.Error) as exc:
             notes.append("Local library: " + str(exc))
@@ -781,23 +1199,25 @@ def main(argv=None):
     source.add_argument("--query", nargs="+", help="Part, type, order number or local description")
     source.add_argument("--workbook", type=Path, help="Read formal procurement rows from an R01 workbook")
     parser.add_argument("--output", type=Path, required=True, help="JSON resolution report")
+    parser.add_argument("--config", type=Path, help="Local JSON settings file")
     parser.add_argument("--region", choices=partscheck_match.PORTALS)
-    parser.add_argument("--parts-db", type=Path, help="Local .alk/.adb library, SQLite mirror or official XML export")
+    parser.add_argument("--parts-db", type=Path, action="append", default=[],
+                        help="Local .alk/.adb library, SQLite mirror or official XML export (repeatable)")
     parser.add_argument("--macro-out-dir", type=Path, help="Default: macros_2d next to the report")
     parser.add_argument("--no-online", action="store_true", help="Skip public Data Portal queries")
-    parser.add_argument("--user-approved-procedural", "--fallback-procedural",
+    parser.add_argument("--user-approved-procedural", "--allow-procedural-fallback", "--fallback-procedural",
                         dest="user_approved_procedural", action="store_true",
                         help="ONLY pass after the user explicitly authorizes AI datasheet-based procedural vector drawing")
     args = parser.parse_args(argv)
     try:
-        config = load_config()
+        config = load_config(args.config)
         if os.name == "nt" and (not args.parts_db or not config.values.get("eplanPlatformBin")):
             detected = init_local_config.detect_installation(config.values.get("eplanVersion") or "auto")
             config = replace(config, values={**detected, **{k: v for k, v in config.values.items() if v is not None}})
         region, brands = partscheck_match.settings(config.values, args.region)
         report_file = args.output.resolve()
         directory = (args.macro_out_dir or report_file.parent / "macros_2d").resolve()
-        protected = [args.workbook, args.parts_db, config.path, query_catalog.DEFAULT_CATALOG, query_catalog.STARTER_BOM]
+        protected = [args.workbook, *args.parts_db, config.path, query_catalog.DEFAULT_CATALOG, query_catalog.STARTER_BOM]
         if (report_file.suffix.lower() != ".json" or args.output.is_symlink() or report_file == directory or
                 any(p is not None and report_file == p.resolve() for p in protected)):
             raise ValueError("Choose a distinct .json output file")
@@ -821,7 +1241,7 @@ def main(argv=None):
             rows = [{"requestedModel": q.strip(), "manufacturer": ""} for q in args.query]
             if any(not _identifier(row["requestedModel"]) for row in rows):
                 raise ValueError("Empty query")
-        local, roots, diagnostics = load_local(config, args.parts_db, [r["requestedModel"] for r in rows])
+        local, roots, diagnostics = load_local(config, args.parts_db or None, [r["requestedModel"] for r in rows])
         warnings.extend(diagnostics)
         records, roles = public_index()
         catalog = None if args.no_online else PortalCatalog(region, 12, ca_bundle=config.path_for("caBundle"))
@@ -840,11 +1260,13 @@ def main(argv=None):
                 "partNumber": i["partNumber"],
                 "brand": i["brand"],
                 "localMacroHealth": i["localMacroHealth"],
+                "localFuzzyCandidates": i["localFuzzyCandidates"],
                 "notes": i["notes"],
             }
             for i in items if i["source"] == "needs_user_decision"
         ]
         report = {"schemaVersion": 1, "summary": summary,
+                  "fuzzySearchPerformed": True,
                   "requiresUserDecision": summary["needsUserDecision"] > 0,
                   "missingPartsForUserDecision": missing_for_user,
                   "items": items, "region": region,
@@ -924,10 +1346,51 @@ def snapshot_native_matches(db, queries, config):
     runtime = configured_runtime or SKILL_ROOT / "runtime" / "local-bin"
     launcher = runtime / "NativeLauncher.exe"
     required = (launcher, runtime / "ProductionMergeWorker.dll", runtime / "Eplan.EplApi.Starteru.dll")
+    has_local_runtime = all(path.is_file() for path in required)
+
+    bins = [config.path_for("eplanPlatformBin", env="EPLAN_PLATFORM_BIN"),
+            config.path_for("eplanVariantBin", env="EPLAN_VARIANT_BIN")]
+    paths_file = runtime / "eplan-runtime.paths"
+    runtime_version = None
+    if has_local_runtime and paths_file.is_file():
+        paths = paths_file.read_text(encoding="utf-8-sig").splitlines()
+        if len(paths) != 3 or not preflight_env.VERSION_PATTERN.fullmatch(paths[0]):
+            raise ValueError("The installed native snapshot runtime does not identify a valid EPLAN version.")
+        runtime_version = paths[0]
+        for index in range(2):
+            if bins[index] is None:
+                bins[index] = Path(paths[index + 1])
+
+    requested = os.environ.get("EPLAN_VERSION") or config.values.get("eplanVersion", "auto")
+    detected_build = bins[0].parent.name if bins[0] and bins[0].parent else None
+    version_hint = (
+        detected_build
+        if (detected_build and preflight_env.VERSION_PATTERN.fullmatch(detected_build))
+        else (runtime_version or (str(requested) if requested != "auto" else None))
+    )
+    version_family = (
+        version_hint.split(".")[0]
+        if version_hint and preflight_env.VERSION_PATTERN.fullmatch(version_hint)
+        else None
+    )
+    xml_guidance = (
+        "Export the parts library from EPLAN (Master data -> Parts -> Management -> Extras -> Export -> XML) "
+        "and pass --parts-db <exported-parts.xml>, or compile a local runtime with "
+        "scripts/bootstrap_runtime.py --rebuild."
+    )
+
     stage_assets = {}
-    if not all(path.is_file() for path in required):
+    if not has_local_runtime:
         if configured_runtime is not None:
-            raise ValueError("The configured bridgeRoot lacks the EPLAN 2027 NativeLauncher, snapshot worker or Starter assembly.")
+            raise ValueError(
+                f"The configured bridgeRoot lacks NativeLauncher, snapshot worker or Starter assembly "
+                f"for EPLAN {version_hint or 'unknown'}. {xml_guidance}"
+            )
+        if version_family and version_family != "2027":
+            raise ValueError(
+                f"No native snapshot worker is installed for EPLAN {version_hint} "
+                f"(shipped prebuilt binaries target EPLAN 2027 only). {xml_guidance}"
+            )
         if __package__:
             from .privacy_audit import verified_prebuilt
         else:
@@ -935,24 +1398,21 @@ def snapshot_native_matches(db, queries, config):
         verified = verified_prebuilt(SKILL_ROOT / "runtime" / "prebuilt" / "eplan2027", require_complete=True)
         for name in ("NativeLauncher.exe", "NativeLauncher.exe.config", "ProductionMergeWorker.dll"):
             stage_assets[name] = verified[name]
-    bins = [config.path_for("eplanPlatformBin", env="EPLAN_PLATFORM_BIN"),
-            config.path_for("eplanVariantBin", env="EPLAN_VARIANT_BIN")]
-    paths_file = runtime / "eplan-runtime.paths"
-    if not stage_assets and paths_file.is_file():
-        paths = paths_file.read_text(encoding="utf-8-sig").splitlines()
-        if len(paths) != 3 or not re.fullmatch(r"2027(?:\.\d+)*", paths[0]):
-            raise ValueError("The installed native snapshot runtime does not identify EPLAN 2027.")
-        for index in range(2):
-            if bins[index] is None:
-                bins[index] = Path(paths[index + 1])
     if not all(path and path.is_absolute() and path.is_dir() for path in bins):
-        raise ValueError("The EPLAN 2027 Platform and Electric P8 Bin pair is missing. Check the runtime setup.")
+        label = f"EPLAN {version_hint}" if version_hint else "EPLAN"
+        raise ValueError(f"The {label} Platform and Electric P8 Bin pair is missing. Check the runtime setup.")
     platform, variant = bins
     build = platform.parent.name
-    requested = os.environ.get("EPLAN_VERSION") or config.values.get("eplanVersion", "auto")
-    if (not re.fullmatch(r"2027(?:\.\d+)*", build) or build != variant.parent.name or
+    if (not preflight_env.VERSION_PATTERN.fullmatch(build) or build != variant.parent.name or
+            (runtime_version and build != runtime_version and not build.startswith(runtime_version + ".")) or
+            (stage_assets and not build.startswith("2027")) or
             (requested != "auto" and not (build == requested or build.startswith(str(requested) + ".")))):
-        raise ValueError("The snapshot worker requires matching EPLAN 2027 Platform and Electric P8 versions.")
+        if stage_assets and preflight_env.VERSION_PATTERN.fullmatch(build) and not build.startswith("2027"):
+            raise ValueError(
+                f"No native snapshot worker is installed for EPLAN {build} "
+                f"(shipped prebuilt binaries target EPLAN 2027 only). {xml_guidance}"
+            )
+        raise ValueError(f"The snapshot worker requires matching EPLAN Platform and Electric P8 versions (found {build}).")
     starter = platform / "Eplan.EplApi.Starteru.dll"
     if not starter.is_file():
         raise ValueError("The selected Platform Bin is missing the EPLAN Starter assembly.")
@@ -1031,11 +1491,11 @@ def snapshot_native_matches(db, queries, config):
                                      stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=240, check=False,
                                      creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         except (OSError, subprocess.TimeoutExpired) as error:
-            raise ValueError("Could not complete the EPLAN 2027 snapshot host: " + str(error)) from error
+            raise ValueError(f"Could not complete the EPLAN {build} snapshot host: " + str(error)) from error
         report_path = job / "native-result.xml"
         if not report_path.is_file():
             diagnostic = (process.stderr or b"").decode("utf-8", errors="replace").strip()[:400]
-            raise ValueError(f"EPLAN 2027 snapshot host returned no report (exit {process.returncode}): {diagnostic}")
+            raise ValueError(f"EPLAN {build} snapshot host returned no report (exit {process.returncode}): {diagnostic}")
         try:
             report = ET.parse(report_path).getroot()
         except ET.ParseError as error:
@@ -1047,7 +1507,7 @@ def snapshot_native_matches(db, queries, config):
                 report.findtext("selectedDatabaseAtStart") != report.findtext("selectedDatabaseAtEnd")):
             stage = report.find("error")
             reason = (stage.get("stage", "") + ": " + stage.get("diagnostic", "")) if stage is not None else "invalid snapshot receipt"
-            raise ValueError("EPLAN 2027 did not verify the private parts snapshot: " + reason)
+            raise ValueError(f"EPLAN {build} did not verify the private parts snapshot: " + reason)
         export = job / "all-items.xml"
         # Only the snapshot header is needed, even for very large libraries.
         try:

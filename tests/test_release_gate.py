@@ -72,6 +72,7 @@ class ReleaseGateTests(unittest.TestCase):
         self.assertNotIn("--no-jump-check", flags)
         self.assertEqual(flags[flags.index("--jump-pages") + 1], "2")
         self.assertEqual(flags[flags.index("--reference-pages") + 1], "1")
+        self.assertEqual(Path(flags[flags.index("--redline-dir") + 1]).name, "redlines")
         self.assertTrue((self.args.output_dir / "release.zip").exists())
 
     def test_release_copy_receives_explicit_author_and_editor(self):
@@ -118,3 +119,108 @@ class ReleaseGateTests(unittest.TestCase):
             self.assertFalse(closed_database_marker(marker))
         marker.write_bytes(b"unknown")
         self.assertFalse(closed_database_marker(marker))
+
+    def test_failed_diagnostics_are_preserved_when_visual_gate_fails(self):
+        def failing_visual(command, **kwargs):
+            if Path(command[0]).name != "launcher.exe" and Path(command[2]).name == "qa_pdf_visual.py":
+                output = Path(command[command.index("--output") + 1])
+                redline_dir = Path(command[command.index("--redline-dir") + 1])
+                render_dir = Path(command[command.index("--render-dir") + 1])
+                redline_dir.mkdir(parents=True, exist_ok=True)
+                render_dir.mkdir(parents=True, exist_ok=True)
+                (redline_dir / "page-001-redline.png").write_bytes(b"png-redline")
+                (render_dir / "page-0001.png").write_bytes(b"png-review")
+                output.write_text(json.dumps({"passed": False, "issues": {"overlaps": 1}}), encoding="utf-8")
+                return CompletedProcess(command, 2, "", "Visual QA failed")
+            return self.native(command, **kwargs)
+
+        with patch("scripts.release_gate.subprocess.run", side_effect=failing_visual):
+            report = gate(self.args)
+        self.assertFalse(report["passed"])
+        diag = self.args.output_dir / "failed-diagnostics"
+        self.assertTrue(diag.is_dir())
+        self.assertEqual(Path(report["failedDiagnosticsDir"]), diag)
+        for name in ("project.pdf", "visual.json", "audit.json", "inspect.json"):
+            self.assertTrue((diag / name).is_file(), name)
+        self.assertTrue((diag / "redlines" / "page-001-redline.png").is_file())
+        self.assertTrue((diag / "png-review" / "page-0001.png").is_file())
+
+    def test_duplicate_tag_with_conflicting_parts_blocks_release(self):
+        def conflicting_inspect(command, **kwargs):
+            res = self.native(command, **kwargs)
+            if Path(command[0]).name == "launcher.exe" and command[1] == "verify-all":
+                target = Path(command[3])
+                inspect_payload = {
+                    "result": {
+                        "passed": True,
+                        "reportQuality": {"passed": True, "issues": [], "quantities": [{"page": "/910", "objectId": "18", "quantity": 2}]},
+                        "pages": [
+                            {"page": "=EQ01+c01/24", "devices": [
+                                {"objectId": "10", "name": "=EQ01+c01-25QF1", "symbol": "FA1", "placed": True, "articlePartNr": "SE.A9F74106"},
+                                {"objectId": "11", "name": "=EQ01+c01-50KA1", "symbol": "K", "placed": True, "articlePartNr": "SE.RXG12BD"},
+                            ]},
+                            {"page": "=EQ01+c01/25", "devices": [
+                                {"objectId": "20", "name": "=EQ01+c01-25qf1", "symbol": "FA1", "placed": True, "articlePartNr": "SE.A9F74216"},
+                                {"objectId": "21", "name": "=EQ01+c01-50KA1", "symbol": "S", "placed": True, "articlePartNr": ""},
+                            ]},
+                        ],
+                    }
+                }
+                (target / "inspect.json").write_text(json.dumps(inspect_payload), encoding="utf-8")
+            return res
+
+        with patch("scripts.release_gate.subprocess.run", side_effect=conflicting_inspect):
+            report = gate(self.args)
+        self.assertFalse(report["passed"])
+        self.assertIn("Duplicate device tag with conflicting part numbers", report["error"])
+        step = next(row for row in report["steps"] if row["step"] == "duplicate-tag-conflicting-part")
+        self.assertEqual(len(step["evidence"]["conflicts"]), 1)
+        conflict = step["evidence"]["conflicts"][0]
+        self.assertEqual(conflict["code"], "duplicateTagConflictingPart")
+        self.assertEqual(conflict["deviceTag"], "=EQ01+C01-25QF1")
+        self.assertEqual(conflict["partNumbers"], ["SE.A9F74106", "SE.A9F74216"])
+
+    def test_full_release_requires_workbook_unless_json_bom_or_allow_no_workbook_is_explicit(self):
+        # Default without workbook still fails
+        self.args.workbook = None
+        with patch("scripts.release_gate.subprocess.run", side_effect=self.native):
+            rejected = gate(self.args)
+        self.assertFalse(rejected["passed"])
+        self.assertIn("R01 workbook", rejected["error"])
+
+        # Explicit --bom-json succeeds when reconciled against inspect.json
+        bom_json = self.root / "bom.json"
+        bom_json.write_text(json.dumps({"bom": [{"partNumber": "SE.A9F74106", "quantity": 2}]}), encoding="utf-8")
+
+        def matching_inspect(command, **kwargs):
+            res = self.native(command, **kwargs)
+            if Path(command[0]).name == "launcher.exe" and command[1] == "verify-all":
+                target = Path(command[3])
+                payload = {
+                    "result": {
+                        "passed": True,
+                        "reportQuality": {"passed": True, "issues": [], "quantities": [{"page": "/910", "objectId": "18", "quantity": 2}]},
+                        "pages": [{"page": "=EQ01+c01/20", "devices": [
+                            {"objectId": "1", "name": "=EQ01+c01-20QF1", "symbol": "FA1", "main": True, "placed": True, "articlePartNr": "SE.A9F74106"},
+                            {"objectId": "2", "name": "=EQ01+c01-20QF2", "symbol": "FA1", "main": True, "placed": True, "articlePartNr": "SE.A9F74106"},
+                        ]}],
+                        "articles": [],
+                    }
+                }
+                (target / "inspect.json").write_text(json.dumps(payload), encoding="utf-8")
+            return res
+
+        args_bom = argparse.Namespace(**vars(self.args), bom_json=bom_json, allow_no_workbook=False)
+        args_bom.output_dir = self.root / "out-bom-json"
+        with patch("scripts.release_gate.subprocess.run", side_effect=matching_inspect):
+            passed_bom = gate(args_bom)
+        self.assertTrue(passed_bom["passed"], passed_bom)
+        self.assertTrue((args_bom.output_dir / "deliverables" / "bom-diff.json").is_file())
+
+        # Explicit --allow-no-workbook falls back to --plan
+        args_plan = argparse.Namespace(**vars(self.args), bom_json=None, allow_no_workbook=True)
+        args_plan.output_dir = self.root / "out-plan-fallback"
+        with patch("scripts.release_gate.subprocess.run", side_effect=self.native):
+            passed_plan = gate(args_plan)
+        self.assertTrue(passed_plan["passed"], passed_plan)
+        self.assertTrue((args_plan.output_dir / "deliverables" / "bom-diff.json").is_file())

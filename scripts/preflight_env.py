@@ -31,14 +31,18 @@ PLATFORM_FILES = (
 )
 VARIANT_PRODUCTS = ("Electric P8", "CPM")
 MASTER_DATA_NAMES = {
-    "parts": ("部件", "Parts", "Artikel"),
-    "macros": ("宏", "Macros", "Makros"),
-    "forms": ("表格", "Forms", "Formulare"),
-    "frames": ("图框", "PlotFrames", "Normblätter"),
-    "projects": ("项目", "Projects", "Projekte"),
-    "symbols": ("符号", "Symbols", "Symbole"),
+    "parts": ("部件", "Parts", "Artikel", "零件", "部品", "Articles"),
+    "macros": ("宏", "Macros", "Makros", "巨集", "マクロ"),
+    "forms": ("表格", "Forms", "Formulare", "表單", "フォーム", "Formulaires"),
+    "frames": ("图框", "PlotFrames", "Plot frames", "Normblätter", "圖框", "図枠", "Cartouches"),
+    "projects": ("项目", "Projects", "Projekte", "專案", "プロジェクト", "Projets"),
+    "symbols": ("符号", "Symbols", "Symbole", "符號", "シンボル", "Symboles"),
+    "templates": ("模板", "Templates", "Vorlagen", "範本", "テンプレート", "Modèles"),
+    "images": ("图片", "图像", "Images", "Bilder", "圖片", "画像"),
 }
 SYMBOL_LIBRARIES = ("IEC_symbol", "SPECIAL")
+_EXCLUDED_AUTO_DIR = re.compile(r"backup|demo|sample|备份|示例|演示", re.IGNORECASE)
+_SKIP_WALK_SUFFIXES = {".adb", ".edb", ".sdb"}
 
 
 @dataclass
@@ -249,6 +253,22 @@ def find_variants(detected: str, hints: RegistryPaths, roots: list[Path]) -> lis
     return list(dict.fromkeys(found))
 
 
+def score_data_root(path: Path) -> tuple[int, int, int]:
+    """Score a candidate EPLAN data root by existence and populated master-data subdirectories."""
+    if not path.is_dir():
+        return (0, 0, 0)
+    contents = {entry.name.casefold(): entry for entry in children(path) if entry.is_dir()}
+    present = 0
+    populated = 0
+    for aliases in MASTER_DATA_NAMES.values():
+        match = next((contents[name.casefold()] for name in aliases if name.casefold() in contents), None)
+        if match is not None:
+            present += 1
+            if any(children(match)):
+                populated += 1
+    return (1, populated, present)
+
+
 def data_root_candidates(detected: str | None, hints: RegistryPaths, roots: list[Path]) -> list[Path]:
     candidates = [path for version, path in hints.data_roots if version == detected]
     other_registered = sorted(
@@ -262,7 +282,57 @@ def data_root_candidates(detected: str | None, hints: RegistryPaths, roots: list
             candidates.append(Path(root) / "EPLAN" / "Data")
     candidates.extend(drive / "Users" / "Public" / "EPLAN" / "Data" for drive in fixed_drive_roots())
     candidates.extend(root / "Data" for root in roots)
-    return list(dict.fromkeys(candidates))
+    unique = list(dict.fromkeys(candidates))
+    return sorted(unique, key=score_data_root, reverse=True)
+
+
+def _walk_master_subdirs(root: Path, *, max_depth: int = 2, exclude_auto: bool = True) -> list[Path]:
+    """Return root plus subdirectories up to max_depth, allowing dotted company names."""
+    if not root.is_dir():
+        return []
+    found = [root]
+    frontier = [root]
+    for _ in range(max_depth):
+        next_frontier = []
+        for current in frontier:
+            for entry in children(current):
+                if not entry.is_dir():
+                    continue
+                if entry.name in {".git", "__pycache__"} or entry.suffix.casefold() in _SKIP_WALK_SUFFIXES:
+                    continue
+                if exclude_auto and _EXCLUDED_AUTO_DIR.search(entry.name):
+                    continue
+                found.append(entry)
+                next_frontier.append(entry)
+        frontier = next_frontier
+        if not frontier:
+            break
+    return found
+
+
+def discover_parts_databases(parts_root: Path | None, company: Path | None = None, *, max_depth: int = 2) -> list[dict]:
+    """Inventory .alk parts databases under a localized Parts directory."""
+    if parts_root is None or not parts_root.is_dir():
+        return []
+    if company is not None:
+        locations = _walk_master_subdirs(parts_root / company, max_depth=max(0, max_depth - 1), exclude_auto=True)
+    else:
+        locations = _walk_master_subdirs(parts_root, max_depth=max_depth, exclude_auto=True)
+    found: dict[Path, dict] = {}
+    for folder in locations:
+        for entry in children(folder):
+            if entry.is_file() and entry.suffix.casefold() == ".alk":
+                resolved = entry.resolve()
+                if resolved in found:
+                    continue
+                companion = resolved.with_suffix(".adb")
+                found[resolved] = {
+                    "path": str(resolved),
+                    "filePresent": file_present(resolved),
+                    "companionPath": str(companion),
+                    "companionPresent": companion.is_dir(),
+                }
+    return [found[key] for key in sorted(found, key=lambda item: str(item).casefold())]
 
 
 def inspect_master_data(root: Path | None, overrides: dict, company: Path | None, project: Path) -> dict:
@@ -298,12 +368,14 @@ def inspect_master_data(root: Path | None, overrides: dict, company: Path | None
             if path.name.casefold() == (name + ".sdb").casefold() and (path.is_file() or path.is_dir())
         }
         libraries[name] = [str(path) for path in sorted(candidates)]
+    parts_databases = discover_parts_databases(paths["parts"], company)
     return {
         "root": str(root) if root else None,
         "rootPresent": root is not None and root.is_dir(),
         "companySubdir": str(company) if company else None,
         "directories": directories,
         "symbolLibraries": libraries,
+        "partsDatabases": parts_databases,
     }
 
 
@@ -601,6 +673,18 @@ def inspect(args: argparse.Namespace) -> dict:
         "compiler": compiler,
     }
     database = config.path_for("partsDatabase", args.database, "EPLAN_PARTS_DB")
+    discovered_dbs = data.get("partsDatabases", [])
+    if len(discovered_dbs) > 1:
+        if database is None:
+            advisories.append(
+                f"Multiple .alk parts databases were discovered ({len(discovered_dbs)}); "
+                "set partsDatabase or --database explicitly to select the authoritative library."
+            )
+        else:
+            advisories.append(
+                f"Multiple .alk parts databases exist under master data ({len(discovered_dbs)}); "
+                "the explicitly configured partsDatabase takes precedence."
+            )
     if database:
         companion = database.with_suffix(".adb")
         present = file_present(database)

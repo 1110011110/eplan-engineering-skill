@@ -112,16 +112,19 @@ public static class FieldAndDriveExample
 
 ```powershell
 python scripts/compile_r01_to_blueprint.py --workbook intake.xlsx --output project-blueprint.json
-EplanApiLauncher.exe build-project-dsl project-blueprint.json working.elk blueprint-report.json
+python scripts/check_blueprint.py --spec project-blueprint.json
+EplanApiLauncher.exe build-project-dsl project-blueprint.json working.elk blueprint-report.json --resolved-parts resolved-parts.json --macro-dir macros_2d
 EplanApiLauncher.exe verify-all working.elk verification
 python scripts/qa_pdf_visual.py verification/project.pdf --workers auto --redline-dir verification/redlines --output verification/visual.json
 ```
+
+- **蓝图预检与 `RT=1`/`RT=6` 宏接线字段**：`scripts/check_blueprint.py` 同时支持 `project-blueprint.json` 与 `project-spec.json`。编排器优先采用 CLI `--resolved-parts` / `--macro-dir`（缺省回退蓝图 `project.resolvedPartsPath` / `hydrate.resolvedPartsPath` 与 `project.macroDirectory` / `hydrate.macroDirectory`）自动绑定已解析部件与 `RT=6`/`RT=1` 宏；原理图 `RT=1` 实物宏也可在分节显式指定：`dcPowerTree.supplies[].comb.supplyMacroPath`（电源 `RT=1` 宏）、`drives.entries[].vfd.driveMacroPath` / `drives.entries[].servo.driveMacroPath`（变频/伺服 `RT=1` 宏）、`network.fallbackMacroPath` / `network.fallbackAnchorsJsonPath`（交换机 `RT=1` 面板宏与端口锚点 JSON，单柜或多柜 `network.cabinets[]` 均支持）。
 
 单事务固定调度：`HydrateFromResolvedParts` → `/1–/2` → `/10–/19` → `/20–/49` → `/50–/99` → `/100–/104` → `/105–/149` → `/150–/199` → `/200–/599` → `/600–/699` → `/700–/749` & `/805` → `BuildCabinetPanels` → `FinishProject`（自动星源平衡）→ `EnsureStandardReports`。
 
 ## v2.6.0 默认 R05 工业标杆视觉对齐与缺宏硬阻断
 
-1. **严禁静默程序化降级**：`HydrateFromResolvedParts`、`BuildCabinetPanels`、`AddEthernetSwitchTopology` 等构造器默认禁用静默手绘回退。当本机库与官方 Data Portal 均无干净官方 `RT=6`/`RT=1` 宏时，直接抛出 `MISSING_VENDOR_MACRO_USER_DECISION_REQUIRED`（上游 `resolve_parts.py` 退出码 `3` / `needs_user_decision`）。AI 必须停下询问用户：提供官方 `.ema` 或更换库内型号、明确授权查手册后纯矢量手绘（同意后才允许传 `--user-approved-procedural` / `--allow-procedural-fallback`）、或暂缓处理。
+1. **严禁静默程序化降级**：`HydrateFromResolvedParts`、`BuildCabinetPanels`、`AddEthernetSwitchTopology` 等构造器默认禁用静默手绘回退。当本机库与官方 Data Portal 均无干净官方 `RT=6`/`RT=1` 宏时，直接抛出 `MISSING_VENDOR_MACRO_USER_DECISION_REQUIRED`（上游 `resolve_parts.py` 退出码 `3` / `needs_user_decision`）。AI 必须停下询问用户：提供官方 `.ema` 或更换库内型号、明确授权查手册后纯矢量手绘（同意后分别在 `resolve_parts.py` 传 `--user-approved-procedural` / 兼容别名 `--allow-procedural-fallback`，在 `build-project-dsl` 传 `--allow-procedural-fallback`）、或暂缓处理。
 2. **默认 R05 工业标杆出力**（对照[九张参考标杆图](../examples/r05-reference/README.md)）：
    - `/2`：防重叠正交动力/弱电走线总览 + 图例与汇总表框；
    - `/10`：自下而上总进线 + 左侧高压警示框；

@@ -4,11 +4,12 @@
 
 把工业自动化电气图从资料收集推进到原生 EPLAN 工程验收。内置默认 A4 制图标准、R01 Excel 模板、三级部件解析与 Data Portal 精确查号、原生 API 构造器与 PDF 视觉门禁。[Full English guide](README_EN.md)
 
-## 工作流与 v2.6.0 更新摘要
+## 工作流与 v2.7.0 / v2.6.0 更新摘要
 
+- **通用泛化与跨机便携（`v2.7.0`）**：全链路去硬编码（支持任意 12/24/48/110 V 直流电压、IEC 81346 多类保护前缀、自定义箱柜与现场代号、`project-blueprint.json` 与 `project-spec.json` 双格式 `check_blueprint.py` 预检、非 R01 JSON BOM 发布核验），`resolve_parts.py` 内置多级本机模糊检索与 `localFuzzyCandidates` 提示，Windows 安装与运行初始化加固（过滤 WindowsApps Python 存根、兼容 OneDrive 重定向用户目录、PS 5.1 stderr 安全与离线工厂机容错），并在 `SKILL.md` 新增**反早停闭环**与实查 PNG 签核回执要求。
 - **默认输出对齐 R05 工业标杆**：全链路通用构造器默认按[九张参考标杆图](examples/r05-reference/README.md)排版（`/2` 防重叠走线+汇总框、`/10` 下进线+高压警示框、`/20` 左 AC 空开+原厂 `RT=1` PSU+双序梳斜杠线规+右说明、`/50` 分区伺服+双束线+现场盒+线束核对+复合电缆芯号保护、`/105` 原厂 `RT=1` 丝印去重叠+粗框卡、`/150` 双区 I/O+右电源针、`/200` 现场回路+右说明、`/600` 紧凑安全继电器+顶 24V+右竖 STO、`/800` 原厂 PXF 1.23 / 嵌套 Group `RT=6`+40×60 斜叉线槽+导轨+交错项号、`/805` 柜门 DXF+装配说明）。
-- **缺件严禁静默降级手绘**：`resolve_parts.py`（退出码 `3`、`0` 宏落盘）与 `build-project-dsl`（建页前预检 + 原子回滚 `0` 页残留）默认禁用程序化降级，缺件必须暂停询问用户决策；仅获明确授权传入 `--user-approved-procedural` / `--allow-procedural-fallback` 才允许按手册纯矢量绘制。
-- **SKILL 大幅精简与实机验收**：[SKILL.md](SKILL.md) 精简至 **66 行 / 8.45 KB（-55%）**；预编译 `v2.6.0` 运行时通过 EPLAN 2027/2025 5 路零警告确定性编译、460 项单测与 7/7 独立实机 QA 门禁（完整记录见 [CHANGELOG.md](CHANGELOG.md) 与 [BUILD_PROVENANCE.md](runtime/prebuilt/eplan2027/BUILD_PROVENANCE.md)）。
+- **缺件严禁静默降级手绘**：`resolve_parts.py`（退出码 `3`、`0` 宏落盘）与 `build-project-dsl`（建页前预检 + 原子回滚 `0` 页残留）默认禁用程序化降级，缺件必须暂停询问用户决策；仅获明确授权后方可在 `resolve_parts.py` 传 `--user-approved-procedural`（兼容 `--allow-procedural-fallback` 别名）或在 `build-project-dsl` 传 `--allow-procedural-fallback`。
+- **精简 `SKILL.md` 与确定性运行时**：[SKILL.md](SKILL.md) 保持在 **67 行 / 9.0 KB** 以内；完整版本与编译记录见 [CHANGELOG.md](CHANGELOG.md) 与 [BUILD_PROVENANCE.md](runtime/prebuilt/eplan2027/BUILD_PROVENANCE.md)。
 
 旧图重绘先用 `extract_legacy_pdf.py` 建源图清单；全新设计从 R01 起步。通用或纯文本模型首选免 C# 蓝图总编排（`compile_r01_to_blueprint.py` + `build-project-dsl`），也可用规格批量生成（`generate-pages`）或 C# 5 定制（`run-builder`），共用同一发布门禁。
 
@@ -38,6 +39,9 @@ flowchart LR
 ~~~powershell
 .\install-skill.ps1 -Clients all -DryRun
 .\install-skill.ps1 -Clients all -RunSetup
+# Windows 默认 ExecutionPolicy 为 Restricted 时，使用进程级 Bypass 运行：
+powershell -NoProfile -ExecutionPolicy Bypass -File .\install-skill.ps1 -Clients all -DryRun
+powershell -NoProfile -ExecutionPolicy Bypass -File .\install-skill.ps1 -Clients all -RunSetup
 ~~~
 
 | 客户端 | `-Clients` | 默认技能目录 |
@@ -49,8 +53,8 @@ flowchart LR
 `-RunSetup` 探测本机 EPLAN 2025/2026/2027（2027 默认部署 SHA256 核验预编译组件，2025/2026 按本机编译；见 [setup.ps1](setup.ps1) · [构建来源](runtime/prebuilt/eplan2027/BUILD_PROVENANCE.md)）。企业母版（`.zw1`/`.zw9`）、图框（`.fn1`）与部件库（`.alk`/`.adb`）用[本机配置工具](scripts/init_local_config.py)指定（见[配置与多代理同步](references/06-config-and-sync.md)）：
 
 ~~~powershell
-python scripts/init_local_config.py --auto --template $companyMaster --frame $companyFrame --parts-database $companyParts --output "$PWD/engineering-config.local.json"
-python scripts/preflight_env.py --config "$PWD/engineering-config.local.json"
+python scripts/init_local_config.py --auto --template $companyMaster --frame $companyFrame --parts-database $companyParts --output "$PWD/.eplan-skill.local.json"
+python scripts/preflight_env.py --config "$PWD/.eplan-skill.local.json"
 ~~~
 
 **新电脑零依赖冷启动**：① `create-seed --from-eplan-base` 加 `--frame templates/frames/STANDARD_IEC_A4_LANDSCAPE.fn1 --apply-frame` 与 `--forms templates/forms/STANDARD_PANEL_4COL.f18`；② 运行 `resolve_parts.py` 闭合 `resolved-parts.json`（遇退出码 `3` / `needs_user_decision` 立即询问用户，**仅用户明确授权手绘后才可传 `--user-approved-procedural` / `--allow-procedural-fallback` 或调用 `create-2d-macro`**），用 `sync-articles` 绑定部件并核对 `/800` 第 4 列；③ 代表页通过后扩展全套并做回读与 PDF 验收。[完整冷启动与验收](references/04-native-workflow-and-qa.md)
@@ -61,15 +65,16 @@ python scripts/preflight_env.py --config "$PWD/engineering-config.local.json"
 python scripts/extract_legacy_pdf.py legacy.pdf --output-dir extracted
 python scripts/generate_intake_template.py --output intake.xlsx
 python scripts/resolve_parts.py --workbook intake.xlsx --output resolved-parts.json --region cn --macro-out-dir macros_2d
-# 仅在用户明确授权查手册纯矢量手绘后才允许追加 --user-approved-procedural
+# 仅在用户明确授权查手册纯矢量手绘后才允许追加 --user-approved-procedural（兼容 --allow-procedural-fallback 别名）
 python scripts/partscheck_match.py --model NDR-120-24 --brand MW --check-2d --concurrency 6 --cache-file ../part-metadata.local.json --cache-ttl-hours 24
 python scripts/query_catalog.py --brand INO --category harness
 python scripts/inspect_intake.py --workbook intake.xlsx --check-refs --strict
 python scripts/compile_intake_to_spec.py --workbook intake.xlsx --output project-spec.json
 python scripts/compile_r01_to_blueprint.py --workbook intake.xlsx --output project-blueprint.json
+python scripts/check_blueprint.py --spec project-blueprint.json
 .\runtime\local-bin\EplanApiLauncher.exe create-seed approved-master.zw1 working --keep-pages '=DEMO+c01/1'
 .\runtime\local-bin\EplanApiLauncher.exe probe-geometry working/approved-master.elk geometry.json
-.\runtime\local-bin\EplanApiLauncher.exe build-project-dsl project-blueprint.json working/approved-master.elk blueprint-report.json
+.\runtime\local-bin\EplanApiLauncher.exe build-project-dsl project-blueprint.json working/approved-master.elk blueprint-report.json --resolved-parts resolved-parts.json --macro-dir macros_2d
 .\runtime\local-bin\EplanApiLauncher.exe generate-pages working/approved-master.elk project-spec.json generation.json --pages '=DEMO+c01/20'
 .\runtime\local-bin\EplanApiLauncher.exe verify-all working/approved-master.elk verification
 .\runtime\local-bin\EplanApiLauncher.exe verify-panel-form working/approved-master.elk panel-form.json
@@ -78,7 +83,7 @@ python scripts/compile_r01_to_blueprint.py --workbook intake.xlsx --output proje
 python scripts/normalize_2d_macro.py --check device.ema
 python scripts/diff_bom_procurement.py --inspect verification/inspect.json --workbook intake.xlsx --output procurement.json
 .\runtime\local-bin\EplanApiLauncher.exe build-reports working/approved-master.elk release --backup-zw1 --verify-restore --export-pdf
-python scripts/release_gate.py --project working/approved-master.elk --plan project-spec.json --launcher runtime/local-bin/EplanApiLauncher.exe --output-dir delivery --delivery-mode full-release --workbook intake.xlsx
+python scripts/release_gate.py --project working/approved-master.elk --plan project-spec.json --launcher runtime/local-bin/EplanApiLauncher.exe --output-dir delivery --delivery-mode full-release --workbook intake.xlsx --eplan-check eplan-check.json
 python scripts/qa_pdf_visual.py verification/project.pdf --workers auto --redline-dir verification/redlines --output verification/visual.json
 python scripts/package_release.py --release-dir release --output-zip release.zip
 python scripts/inspect_release.py --release-dir delivery/deliverables --archive delivery/release.zip --delivery-mode full-release

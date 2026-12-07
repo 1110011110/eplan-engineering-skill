@@ -114,8 +114,7 @@ namespace EplanEngineering.Runtime
                  definition.Group == 4 && definition.Id == 1); // Native BusTerminal definition.
             if (bus && pins.Length == 1) return true;
             const RegexOptions options = RegexOptions.IgnoreCase | RegexOptions.CultureInvariant;
-            bool protocolPin = Regex.IsMatch(pin,
-                @"\b(PROFINET|PROFIBUS|ETHERNET|ETHERCAT|ETH|LAN|RJ45|BUS|CAN|RS[- ]?485|PN|DP)\b", options);
+            bool protocolPin = R05GateRules.IsNetworkProtocolPin(pin);
             if (bus) return protocolPin || Regex.IsMatch(pin, @"\bP\d+\b", options);
             if (!(function is PLC || function is BoxedDevice || symbol == "PLCCP" ||
                 ((symbol == "DCP" || symbol == "DCPP3") && (function.ParentFunction is PLC || function.ParentFunction is BoxedDevice))))
@@ -183,7 +182,9 @@ namespace EplanEngineering.Runtime
 
         private static object[] ZeroConnectionTerminalsGate(IEnumerable<Function> functions)
         {
-            return functions.OfType<Terminal>().Where(IsNativePlacedFunction)
+            return functions.OfType<Terminal>()
+                .Where(t => IsNativePlacedFunction(t) &&
+                    (t.Page == null || t.Page.PageType == DocumentType.Circuit || t.Page.PageType == DocumentType.Overview))
                 .Select(ReadTerminalConnectionEvidence)
                 .Where(row => !row.Spare && Symbol(row.Terminal) == "NWB1CPPO" && row.Terminal.Pins.Length == 1
                     ? !HasCabledNetworkRepresentation(row.Terminal)
@@ -497,7 +498,9 @@ namespace EplanEngineering.Runtime
                         (devices.Any(f => IsElectricalIecFunction(f) && Read(() => f.FunctionCategory) == "Motor" &&
                             String.Equals(f.Name, box.Name, StringComparison.OrdinalIgnoreCase)) ||
                          Read(() => box.Properties.FUNC_TEXT).IndexOf("编码器", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                         Read(() => box.Properties.FUNC_TEXT).IndexOf("encoder", StringComparison.OrdinalIgnoreCase) >= 0);
+                         Read(() => box.Properties.FUNC_TEXT).IndexOf("encoder", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                         Read(() => box.Properties.FUNC_TEXT).IndexOf("geber", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                         Read(() => box.Properties.FUNC_TEXT).IndexOf("エンコーダ", StringComparison.OrdinalIgnoreCase) >= 0);
                     bool verifiedInterface = reviewedModule || servoEncoderInterface;
                     bool reference = legacyInterfaces && R05GateRules.MatchesReferenceInterface(page.Name, box.Name, part,
                         edges.Select(row => row.Local + " > " + row.Peer));
@@ -633,7 +636,10 @@ namespace EplanEngineering.Runtime
             var excluded = PlannedDeviceTags(plannedDevices, false);
             var installed = PlannedDeviceTags(plannedDevices, true);
             cabinets.UnionWith(installed.Select(NativeCabinet).Where(c => c.Length != 0));
-            var doorTags = new HashSet<string>(functions.Where(item => ReadMainPageNumber(item.Page) == 805 &&
+            var doorTags = new HashSet<string>(functions.Where(item =>
+                item.Page != null &&
+                R05GateRules.IsDoorPanelPage(ReadMainPageNumber(item.Page), item.Page.Name,
+                    Read(() => item.Page.Properties.PAGE_NOMINATIOMN)) &&
                 IsNativePanelDevice(item)).Select(item => item.Name), comparer);
             var mains = functions.Where(IsSchematicCabinetDevice).ToArray();
             var additionalCabinets = mains.Where(f => !doorTags.Contains(f.Name) && !excluded.Contains(f.Name) &&

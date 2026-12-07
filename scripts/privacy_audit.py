@@ -112,8 +112,10 @@ def validate_public_panel_form(content: str | None) -> ElementTree.Element:
     if (form.get("A902") != name or form.get("A901") != "29" or len(settings) != 1
             or settings[0].get("P18061") != "4"
             or any(settings[0].get(key) != "EPL" for key in ("P14020", "P14022"))
-            or placeholders != [("20450", "20000", "0"), ("20008", "20063", "0"),
-                                ("20011", "20063", "0"), ("22002", "117", "0")]
+            or tuple(placeholders) not in {
+                (("20450", "20000", "0"), ("20008", "20063", "0"), ("20011", "20000", "0"), ("22002", "117", "0")),
+                (("20450", "20000", "0"), ("20008", "20063", "0"), ("20011", "20063", "0"), ("22002", "117", "0")),
+            }
             or any(node.tag not in {"P11", "O30", "O31", "O52", "O53", "O128"} for node in form)
             or any([child.tag for child in node] != (["S54x505"] if node.tag in {"O30", "O52", "O53"} else [])
                    for node in form)

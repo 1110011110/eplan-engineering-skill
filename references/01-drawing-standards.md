@@ -29,7 +29,7 @@
 
 ## 器件、端子与部件号
 
-- 常规原理图器件必须使用 `EplanSchematicDsl` 标准 IEC 符号封装：`AddMotor3Phase`、`AddSolenoidValve`、`AddCoil`、`AddContactNO`、`AddContactNC`、`AddPushButton`、`AddEmergencyStop`、`AddPilotLamp`、`AddSensor3Wire`。严禁用 `AddDeviceBox` 空白方框替代标准符号。公版公开尺寸与针脚见[公版器件目录](../catalog/verified-parts.json) · [目录查询](../scripts/query_catalog.py)。
+- 常规原理图器件必须使用 `EplanSchematicDsl` 标准 IEC 符号封装：`AddBreaker`、`AddMotor3Phase`、`AddSolenoidValve`、`AddCoil`、`AddContactNO`、`AddContactNC`、`AddPushButton`、`AddEmergencyStop`、`AddPilotLamp`、`AddSensor3Wire`。严禁用 `AddDeviceBox` 空白方框替代标准符号。公版公开尺寸与针脚见[公版器件目录](../catalog/verified-parts.json) · [目录查询](../scripts/query_catalog.py)。
 - 器件短号 `<整数主页><字母><序号>`（如 `50KM1`、`200SQ2`），图面显示 `+实际位置-器件号`（如 `+c01-14QF1`）；端子排以首次主页命名（`200XT1`）且续页沿用；控制线号 `<整数主页>-<两位流水号>`（`200-01`），与电位、PLC 地址、针号、芯号、端子号分别维护。左侧标注 `TopRight` 向左延伸。
 - 主要实装器件与成品电缆以动态属性 `FUNC_ARTICLE_PARTNR[1]`（`20100[1]`）显式显示真实部件号；旧图重绘缺订货号或尺寸时仅在说明属性标 `待核：订货号` 并入缺口清单，原生部件号只存已证实型号。
 
@@ -50,7 +50,7 @@
 1. 唯一入口 [`scripts/resolve_parts.py`](../scripts/resolve_parts.py) 先只读模糊检索本机 `.alk`/`.adb`（排查断链 JPG），再查官方 Data Portal（`--check-2d`）。严禁猜 `PartNr` 前缀撞 `LoadFromMasterdata()` 或放断链 JPG 贴图宏。
 2. **两处均无干净官方部件/宏时**，`resolve_parts.py` 返回退出码 `3`（`needs_user_decision`），构造器抛出 `MISSING_VENDOR_MACRO_USER_DECISION_REQUIRED`。**AI 必须立即停下并主动询问用户**：
    - 选项 1：用户提供本机部件库 / 官方 `.ema` 宏，或更换为库内已有型号；
-   - 选项 2：用户明确授权 AI 查官方手册尺寸后纯矢量手绘 `RT=6` `.ema`（用户同意后才允许传 `--user-approved-procedural` / `--allow-procedural-fallback`）；
+   - 选项 2：用户明确授权 AI 查官方手册尺寸后纯矢量手绘 `RT=6` `.ema`（用户同意后才允许在 `resolve_parts.py` 传 `--user-approved-procedural` / 别名 `--allow-procedural-fallback`，在 `build-project-dsl` 传 `--allow-procedural-fallback`）；
    - 选项 3：暂缓该部件或按用户指定方案处理。
 3. **严禁 AI 擅自静默降级手绘，严禁不经用户确认放程序化简框或空白方框。** 仅获用户明确授权后，按原厂手册毫米尺寸与细节用 `create-2d-macro --style detailed` 出图并用 `normalize_2d_macro.py --check` 质检，保留原部件号、厂商与订货号；跨项目入库前须备份 `.zw6` 并回读验证。接插件按原厂手册核对公母、编码、针号、NC、屏蔽与极性（无极性抱闸不臆造 `+/-`）。见[部件库同步](03-dataportal-sync.md)与[API 实战手册](05-eplan-api-playbook.md)。
 

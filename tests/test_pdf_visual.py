@@ -283,3 +283,187 @@ class PdfVisualTests(unittest.TestCase):
             self.assertEqual([row["page"] for row in parallel["pages"]], [1, 2, 3, 4])
             self.assertEqual(sorted(path.name for path in renders.iterdir()),
                              [f"page-{number:04d}.png" for number in range(1, 5)])
+
+    def test_hollow_large_box_marks_only_perimeter_in_content_coverage(self):
+        area = self.pdf.Rect(20, 20, 822, 575)
+        giant_box = self.pdf.Rect(60, 60, 760, 520)
+        ratio = qa.occupied_content_ratio([giant_box], area)
+        # Perimeter of a 14x10 region in a 16x12 grid is at most ~44/192 (~23%), never >50%
+        self.assertLess(ratio, 0.30)
+        self.assertGreater(ratio, 0.15)
+        # Small box inside the threshold still fills its occupied cell(s)
+        small_box = self.pdf.Rect(300, 250, 350, 290)
+        self.assertGreater(qa.occupied_content_ratio([small_box], area), 0)
+
+    def test_right_side_vertical_title_block_is_stripped_without_false_out_of_frame(self):
+        page = self.doc.new_page(width=842, height=595)
+        page.draw_rect(self.pdf.Rect(10, 10, 832, 585), width=.5)
+        page.draw_line((730, 10), (730, 585), width=.5)
+        page.draw_line((730, 300), (832, 300), width=.5)
+        page.insert_text((740, 200), "Blatt 1", fontsize=8)
+        page.insert_text((740, 340), "Geprüft", fontsize=8)
+        page.insert_text((350, 295), "DEVICE", fontsize=12)
+        page.draw_line((340, 308), (410, 308), width=.5)
+        report = qa.evaluate(self.pdf, self.doc, self.policy, jump_check=False)
+        self.assertTrue(report["passed"], report)
+        self.assertEqual(report["pages"][0]["contentAreaPt"], [10, 10, 730, 585])
+        self.assertEqual(report["outOfFrameItems"], 0)
+        # Crossing the right divider from inside the drawing area is still flagged
+        page.draw_line((700, 250), (760, 250), width=.5)
+        bad = qa.evaluate(self.pdf, self.doc, self.policy, jump_check=False)
+        self.assertFalse(bad["passed"])
+        self.assertEqual(bad["issues"]["outOfFramePlacements"], 1)
+
+    def test_german_and_japanese_title_block_captions_are_recognized(self):
+        for captions in (("Blatt", "Geprüft", "Datum"), ("図番", "Erstellt")):
+            with self.subTest(captions=captions):
+                doc = self.pdf.open()
+                self.addCleanup(doc.close)
+                page = doc.new_page(width=842, height=595)
+                page.draw_rect((10, 10, 832, 585), width=.5)
+                page.draw_rect((580, 545, 832, 585), width=.5)
+                page.draw_line((720, 545), (720, 585), width=.5)
+                page.insert_text((584, 558), captions[0], fontname="china-s", fontsize=8)
+                page.insert_text((724, 558), captions[1], fontname="china-s", fontsize=8)
+                page.insert_text((700, 578), "ADMINISTRATOR", fontsize=8)
+                page.draw_line((380, 280), (460, 280), width=.5)
+                report = qa.evaluate(self.pdf, doc, self.policy, jump_check=False)
+                self.assertIn("titleBlockCellOverflow", report["issues"], report)
+
+    def test_panel_tiny_legend_text_between_045mm_and_075mm_detects_overlap(self):
+        page = self.page()
+        # Embedded legend table on the right side (with standard header + ruled rows)
+        for y in (120, 130, 138, 146, 154):
+            page.draw_line((480, y), (780, y), width=.5)
+        page.insert_text((488, 128), "Item", fontsize=6)
+        page.insert_text((530, 128), "DT", fontsize=6)
+        page.insert_text((610, 128), "Description", fontsize=6)
+        page.insert_text((710, 128), "Type", fontsize=6)
+        # 0.58 mm tall text (Helvetica fontsize=1.2 -> bbox ~1.65 pt = 0.58 mm) inside the legend table MUST detect overlap
+        page.insert_text((610, 136), "ITEM01", fontsize=1.2)
+        page.insert_text((611, 136.2), "ITEM02", fontsize=1.2)
+        page.draw_line((100, 310), (350, 310), width=.5)
+        report = qa.evaluate(self.pdf, self.doc, self.policy, panels={1}, jump_check=False)
+        self.assertFalse(report["passed"])
+        self.assertIn("overlaps", report["issues"], report)
+
+    def test_panel_exempts_vendor_cad_micro_silkscreen_while_catching_legend_and_callout_overlaps(self):
+        # 1) Official vendor RT=6 CAD silkscreen (< 0.75 mm) inside the mounting plate is exempted,
+        #    while clean legend table and item callouts pass with 0 overlaps.
+        page = self.page()
+        # Mounting plate + DIN rails on the left half
+        page.draw_rect(self.pdf.Rect(90, 110, 420, 460), width=.5)
+        for y in (160, 166, 260, 266, 360, 366):
+            page.draw_line((100, y), (410, y), width=.5)
+        # Vendor Siemens XB008 micro-silkscreen (bbox height 0.58 mm & 0.50/0.45 mm) overlapping inside switch face
+        page.insert_text((155, 230), "SCALANCE", fontsize=1.2)
+        page.insert_text((157, 230.9), "XB008", fontsize=1.2)
+        page.insert_text((155, 275), "L", fontsize=1.04)
+        page.insert_text((155.2, 274.3), "M", fontsize=0.93)
+        # Normal item callout number (>= 1.5 mm)
+        page.insert_text((155, 210), "1", fontsize=4.5)
+        # Clean legend table on the right half
+        for y in (110, 120, 128, 136, 144, 152):
+            page.draw_line((490, y), (795, y), width=.5)
+        page.insert_text((496, 118), "项号", fontname="china-s", fontsize=5.7)
+        page.insert_text((525, 118), "设备标识符", fontname="china-s", fontsize=5.7)
+        page.insert_text((590, 118), "部件说明", fontname="china-s", fontsize=5.7)
+        page.insert_text((710, 118), "类型号", fontname="china-s", fontsize=5.7)
+        page.insert_text((500, 126), "1", fontsize=5.0)
+        page.insert_text((525, 126), "105SW1", fontsize=5.0)
+        page.insert_text((590, 126), "Ethernet switch", fontsize=5.0)
+        page.insert_text((710, 126), "SCALANCE XB008", fontsize=5.0)
+
+        clean = qa.evaluate(self.pdf, self.doc, self.policy, panels={1}, jump_check=False)
+        self.assertTrue(clean["passed"], clean)
+        self.assertEqual(clean["pages"][0]["overlaps"], 0, clean)
+
+        # 2) Real legend row overflow (Description crashing into Type column at 1.75 mm) is caught
+        page.insert_text((590, 134), "Very long panel component description crashing right across column", fontsize=5.0)
+        page.insert_text((710, 134), "6GK5008-0BA10-1AB2", fontsize=5.0)
+        bad_legend = qa.evaluate(self.pdf, self.doc, self.policy, panels={1}, jump_check=False)
+        self.assertFalse(bad_legend["passed"], bad_legend)
+        self.assertIn("overlaps", bad_legend["issues"], bad_legend)
+        self.assertEqual(bad_legend["pages"][0]["overlaps"], 1, bad_legend)
+
+        # 3) Door cutout label (~1.1 mm) colliding with item callout number (~1.5 mm) is also caught
+        door = self.page()
+        door.draw_rect(self.pdf.Rect(100, 100, 420, 460), width=.5)
+        door.insert_text((240, 200), "Cutout 197x141 mm", fontsize=3.2)
+        door.insert_text((256, 199), "3", fontsize=4.5)
+        bad_door = qa.evaluate(self.pdf, self.doc, self.policy, pages={2}, panels={2}, jump_check=False)
+        self.assertFalse(bad_door["passed"], bad_door)
+        self.assertIn("overlaps", bad_door["issues"], bad_door)
+
+    def test_single_circuit_page_does_not_falsely_fail_jump_coverage(self):
+        page = self.page()
+        page.insert_text((394, 297), "DEVICE", fontsize=12)
+        page.draw_line((390, 307), (447, 307), width=.5)
+        report = qa.evaluate(self.pdf, self.doc, self.policy, jump_check=True)
+        self.assertTrue(report["passed"], report)
+        self.assertTrue(report["jumpCoverage"]["passed"])
+        self.assertNotIn("missingClickableJump", {h["code"] for h in report["repairHints"]})
+
+    def test_report_body_audit_catches_overlap_and_zero_quantity_bom_rows(self):
+        import json
+
+        # Page 1: valid design circuit
+        design = self.page()
+        design.insert_text((394, 297), "DEVICE", fontsize=12)
+        design.draw_line((390, 307), (447, 307), width=.5)
+        # Page 2: valid PartsSumList with price 0.00 (must pass!)
+        clean_bom = self.page()
+        clean_bom.draw_line((20, 520), (822, 520), width=.5)
+        clean_bom.insert_text((40, 50), "部件汇总表", fontname="china-s", fontsize=11)
+        clean_bom.insert_text((40, 80), "序号", fontname="china-s", fontsize=8)
+        clean_bom.insert_text((100, 80), "部件编号", fontname="china-s", fontsize=8)
+        clean_bom.insert_text((360, 80), "数量", fontname="china-s", fontsize=8)
+        clean_bom.insert_text((460, 80), "总价", fontname="china-s", fontsize=8)
+        clean_bom.insert_text((40, 105), "1", fontsize=8)
+        clean_bom.insert_text((100, 105), "SE.A9F74106", fontsize=8)
+        clean_bom.insert_text((365, 105), "3", fontsize=8)
+        clean_bom.insert_text((465, 105), "0.00", fontsize=8)
+        # Page 3: BOM with zero quantity row and body text overlap
+        bad_bom = self.page()
+        bad_bom.draw_line((20, 520), (822, 520), width=.5)
+        bad_bom.insert_text((40, 50), "Parts List", fontsize=11)
+        bad_bom.insert_text((40, 80), "Pos", fontsize=8)
+        bad_bom.insert_text((100, 80), "Part number", fontsize=8)
+        bad_bom.insert_text((360, 80), "Qty", fontsize=8)
+        bad_bom.insert_text((460, 80), "Total", fontsize=8)
+        bad_bom.insert_text((40, 105), "1", fontsize=8)
+        bad_bom.insert_text((100, 105), "Long description crashing", fontsize=8)
+        bad_bom.insert_text((140, 105), "into adjacent column", fontsize=8)
+        bad_bom.insert_text((365, 105), "0", fontsize=8)
+        bad_bom.insert_text((465, 105), "0.00", fontsize=8)
+        # Page 4: headerless BOM with ghost 0-quantity row
+        headerless_bom = self.page()
+        headerless_bom.draw_line((20, 520), (822, 520), width=.5)
+        headerless_bom.insert_text((40, 50), "PartsSumList", fontsize=11)
+        headerless_bom.insert_text((40, 105), "1", fontsize=8)
+        headerless_bom.insert_text((100, 105), "SIE.3RT2015", fontsize=8)
+        headerless_bom.insert_text((365, 105), "2", fontsize=8)
+        headerless_bom.insert_text((40, 125), "2", fontsize=8)
+        headerless_bom.insert_text((365, 125), "0", fontsize=8)
+
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            pdf_path = root / "bom.pdf"
+            native = root / "audit.json"
+            out = root / "visual.json"
+            redlines = root / "redlines"
+            self.doc.save(pdf_path)
+            native.write_text(json.dumps({"designPages": [{"pdfPageIndex": 1, "type": "Circuit"}]}), encoding="utf-8")
+            status = qa.main([str(pdf_path), "--native-audit", str(native), "--no-jump-check",
+                              "--redline-dir", str(redlines), "--output", str(out)])
+            self.assertEqual(status, 2)
+            report = json.loads(out.read_text(encoding="utf-8"))
+        self.assertEqual(report["issues"].get("reportTextOverlap"), 1, report)
+        self.assertEqual(report["issues"].get("reportZeroQuantityBomRow"), 2, report)
+        pages_by_code = {}
+        for hint in report["repairHints"]:
+            pages_by_code.setdefault(hint["code"], []).append(hint["page"])
+        self.assertEqual(pages_by_code["reportTextOverlap"], [3])
+        self.assertEqual(pages_by_code["reportZeroQuantityBomRow"], [3, 4])
+        # Page 2 (clean BOM with 0.00 price) has zero findings
+        self.assertFalse(any(h["page"] == 2 for h in report["repairHints"]), report["repairHints"])

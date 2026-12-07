@@ -180,6 +180,64 @@ class ResolvePartsTests(unittest.TestCase):
         self.assertEqual((item["macroHealth"], item["resolvedMacroHealth"]), ("broken_image", "ok"))
         self.assert_vector_macro(item)
 
+    def test_per_representation_macro_health_ignores_broken_aux_rt4_but_refuses_broken_rt6(self):
+        # (a) Healthy vector RT=1 + RT=6 with broken-image RT=4 overview (like official Siemens XB008)
+        #     must resolve cleanly as "ok" and record brokenAuxVariants == ["4"].
+        siemens_like = self.macro("xb008-like.ema", representation=6)
+        tree = ET.parse(siemens_like)
+        root = tree.getroot()
+        rt1 = ET.SubElement(root, "MacroVariant", MacroFuncType="1", VariantId="0")
+        rt1_page = ET.SubElement(rt1, "O4")
+        ET.SubElement(rt1_page, "O89", A1651="0/0", A1652="45/100", **normalize_2d_macro.PEN)
+        rt4 = ET.SubElement(root, "MacroVariant", MacroFuncType="4", VariantId="0")
+        rt4_page = ET.SubElement(rt4, "O4")
+        ET.SubElement(rt4_page, "O91", A1671="$(IMG)\\sie-logo-petrol-rgb.png")
+        ET.SubElement(rt4_page, "O75", A1671="absent-overview-bitmap.bmp")
+        tree.write(siemens_like, encoding="utf-8", xml_declaration=True)
+        self.part(siemens_like, PartNr="SIE.6GK5008-0BA10-1AB2", OrderNr="6GK5008-0BA10-1AB2", TypeNr="SCALANCE XB008")
+
+        ok_data = self.resolve("6GK5008-0BA10-1AB2", expected_code=0)
+        self.assertEqual(ok_data["summary"]["localDb"], 1)
+        self.assertEqual(ok_data["summary"]["brokenLocalMacros"], 0)
+        ok_item, = ok_data["items"]
+        self.assertEqual(ok_item["source"], "local_db")
+        self.assertEqual((ok_item["macroHealth"], ok_item["resolvedMacroHealth"]), ("ok", "ok"))
+        self.assertEqual(ok_item["representations"], [1, 6])
+        self.assertTrue(ok_item["hasRt1"] and ok_item["hasRt6"])
+        self.assertEqual(ok_item["brokenAuxVariants"], ["4"])
+        self.assertEqual(Path(ok_item["macroPath"]).resolve(), siemens_like.resolve())
+        self.assertEqual(Path(ok_item["schematicMacroPath"]).resolve(), siemens_like.resolve())
+
+        # (b) Broken-image RT=6 (both O91 and O75) MUST STILL be rejected as broken_image
+        for tag_name, order in (("O91", "BROKEN-RT6-O91"), ("O75", "BROKEN-RT6-O75")):
+            with self.subTest(tag=tag_name):
+                bad_rt6 = self.macro(f"{order.lower()}.ema", representation=6)
+                bad_tree = ET.parse(bad_rt6)
+                rt6_page = bad_tree.getroot().find(".//MacroVariant[@MacroFuncType='6']/O4")
+                ET.SubElement(rt6_page, tag_name, A1671="missing-panel-photo.png")
+                bad_tree.write(bad_rt6, encoding="utf-8", xml_declaration=True)
+                self.part(bad_rt6, PartNr=f"SIE.{order}", OrderNr=order, TypeNr=order)
+                refused = self.resolve(order, expected_code=3)
+                self.assertEqual(refused["summary"]["brokenLocalMacros"], 1)
+                self.assertEqual(refused["summary"]["needsUserDecision"], 1)
+                bad_item, = refused["items"]
+                self.assertEqual(bad_item["source"], "needs_user_decision")
+                self.assertEqual(bad_item["macroHealth"], "broken_image")
+                self.assertEqual(bad_item["localMacroHealth"], "broken_image")
+                self.assertIsNone(bad_item["macroPath"])
+
+        # (c) File with ONLY broken RT=4 (no healthy RT=1/RT=6) MUST STILL report broken_image
+        aux_only = self.macros / "rt4-only-broken.ema"
+        aux_only.write_text(
+            '<EplanPxfRoot Type="WindowMacro"><MacroVariant MacroFuncType="4" VariantId="0">'
+            '<O4><O75 A1671="missing-overview.bmp"/></O4></MacroVariant></EplanPxfRoot>',
+            encoding="utf-8",
+        )
+        self.assertEqual(
+            resolve_parts.macro_health_detail(aux_only, {"MD_IMG": [], "MD_MACROS": [self.macros]}),
+            ("broken_image", [], ["4"]),
+        )
+
     def test_missing_bound_file_keeps_local_diagnosis_and_delivers_usable_macro(self):
         self.part(self.macros / "absent.ema")
         item, = self.resolve(MODEL, allow_procedural=True)["items"]
@@ -478,8 +536,8 @@ class ResolvePartsTests(unittest.TestCase):
         self.assertIsNone(default_data["items"][0]["macroPath"])
         self.assertFalse(self.generated.exists() and any(self.generated.rglob("*.ema")))
 
-        # Explicit --user-approved-procedural and backward-compatible --fallback-procedural both return 0.
-        for flag in ("--user-approved-procedural", "--fallback-procedural"):
+        # Explicit --user-approved-procedural, --allow-procedural-fallback, and --fallback-procedural all return 0.
+        for flag in ("--user-approved-procedural", "--allow-procedural-fallback", "--fallback-procedural"):
             with self.subTest(flag=flag):
                 proc = subprocess.run([sys.executable, "-B", str(ROOT / "scripts" / "resolve_parts.py"),
                                        *self.args("QA-EXPLICIT"), flag],
@@ -490,6 +548,193 @@ class ResolvePartsTests(unittest.TestCase):
                 item, = report_data["items"]
                 self.assertFalse(item["requiresUserDecision"])
                 self.assert_vector_macro(item)
+
+    def test_decimal_models_never_corrupt_prefix_and_normalize_decimal_comma(self):
+        terminal_macro = self.macro("st25.ema")
+        safety_macro = self.macro("pnoz.ema")
+        other_macro = self.macro("other.ema")
+        self.part(terminal_macro, PartNr="PXC.3031212", OrderNr="3031212", TypeNr="ST 2,5", Manufacturer="PXC")
+        self.part(safety_macro, PartNr="PILZ.777301", OrderNr="777301", TypeNr="PNOZ X2.8P", Manufacturer="PILZ")
+        self.part(other_macro, PartNr="SIE.5", OrderNr="5", TypeNr="8P", Manufacturer="SIE")
+        self.part(other_macro, PartNr="SIE.0", OrderNr="0", TypeNr="0", Manufacturer="SIE")
+
+        # ST 2.5 matches ST 2,5 (exact), PNOZ X2,8P matches PNOZ X2.8P (exact), and V2.0 must NOT match "0"!
+        data = self.resolve("ST 2.5", "PXC.ST 2.5", "PNOZ X2,8P", "V2.0", expected_code=3)
+        st_dot, st_prefixed, pnoz, ver = data["items"]
+        self.assertEqual((st_dot["source"], st_dot["partNumber"], st_dot["matchKind"]),
+                         ("local_db", "PXC.3031212", "exact"))
+        self.assertEqual((st_prefixed["source"], st_prefixed["partNumber"], st_prefixed["matchKind"]),
+                         ("local_db", "PXC.3031212", "manufacturer-prefix"))
+        self.assertEqual((pnoz["source"], pnoz["partNumber"], pnoz["matchKind"]),
+                         ("local_db", "PILZ.777301", "exact"))
+        self.assertEqual(ver["source"], "needs_user_decision")
+        self.assertIsNone(ver["partNumber"])
+
+    def test_tier3_bare_substring_and_tier4_fuzzy_candidates_never_auto_select(self):
+        panel_a = self.macro("a9f74416.ema")
+        panel_b = self.macro("a9f74316.ema")
+        panel_gv = self.macro("gv2me08.ema")
+        panel_lc = self.macro("lc1d12bd.ema")
+        panel_plc = self.macro("cpu1515.ema")
+        panel_sv = self.macro("sv660.ema")
+        panel_nxm = self.macro("nxm125s.ema")
+        self.part(panel_a, PartNr="SE.A9F74416", OrderNr="A9F74416", TypeNr="iC65N-4P-C16", Manufacturer="SE")
+        self.part(panel_b, PartNr="SE.A9F74316", OrderNr="A9F74316", TypeNr="iC65N-3P-C16", Manufacturer="SE")
+        self.part(panel_gv, PartNr="SE.GV2ME08", OrderNr="GV2ME08", TypeNr="GV2ME08", Manufacturer="SE")
+        self.part(panel_lc, PartNr="SE.LC1D12BD", OrderNr="LC1D12BD", TypeNr="LC1D12BD", Manufacturer="SE")
+        self.part(panel_plc, PartNr="SIE.6ES7515-2AM01-0AB0", OrderNr="6ES7515-2AM01-0AB0", TypeNr="CPU 1515-2 PN", Manufacturer="SIE")
+        self.part(panel_sv, PartNr="INO.SV660FS5R5I", OrderNr="SV660FS5R5I", TypeNr="SV660F", Manufacturer="INO")
+        self.part(panel_nxm, PartNr="CHINT.NXM-125S/3300-125A", OrderNr="NXM-125S/3300 125A", TypeNr="NXM-125S", Manufacturer="CHINT")
+
+        # Tier 3 bare substring: SE.LC1D12 matches SE.LC1D12BD via bare="lc1d12" (len >= 4).
+        tier3 = self.resolve("SE.LC1D12")
+        self.assertEqual((tier3["items"][0]["source"], tier3["items"][0]["partNumber"], tier3["items"][0]["matchKind"]),
+                         ("local_db", "SE.LC1D12BD", "substring"))
+
+        # Tier 4 series-fuzzy queries: MUST halt with exit code 3, never auto-select, and return scored fuzzy neighbors.
+        fuzzy_queries = [
+            ("A9F74410", "SE.A9F74416"),
+            ("GV2ME07", "SE.GV2ME08"),
+            ("LC1D09BD", "SE.LC1D12BD"),
+            ("6ES7515-2AM02-0AB0", "SIE.6ES7515-2AM01-0AB0"),
+            ("SV660FS5R5I-FS", "INO.SV660FS5R5I"),
+            ("NXM-125S/3300 100A", "CHINT.NXM-125S/3300-125A"),
+        ]
+        data = self.resolve(*(q for q, _ in fuzzy_queries), expected_code=3)
+        self.assertTrue(data["fuzzySearchPerformed"])
+        self.assertTrue(data["requiresUserDecision"])
+        self.assertEqual(data["summary"]["needsUserDecision"], len(fuzzy_queries))
+        self.assertEqual(data["summary"]["localDb"], 0)
+        self.assertFalse(self.generated.exists() and any(self.generated.rglob("*.ema")))
+
+        for item, missing_row, (query, expected_neighbor) in zip(
+                data["items"], data["missingPartsForUserDecision"], fuzzy_queries):
+            with self.subTest(query=query):
+                self.assertEqual(item["source"], "needs_user_decision")
+                self.assertIsNone(item["macroPath"])
+                neighbors = item["localFuzzyCandidates"]
+                self.assertTrue(1 <= len(neighbors) <= 5)
+                self.assertEqual(neighbors, missing_row["localFuzzyCandidates"])
+                top = neighbors[0]
+                self.assertEqual(top["partNumber"], expected_neighbor)
+                self.assertTrue(40 <= top["fuzzyScore"] <= 90)
+                self.assertTrue(top["matchedStem"])
+                self.assertEqual(top["macroHealth"], "ok")
+                self.assertEqual(top["representations"], [6])
+                self.assertLessEqual(
+                    {"partNumber", "orderNumber", "typeNumber", "brand", "dimensionsMm",
+                     "macroRefs", "macroHealth", "representations", "fuzzyScore", "matchedStem"},
+                    top.keys(),
+                )
+
+    def test_dual_rt1_and_rt6_macro_reporting_and_rt1_only_diagnostic(self):
+        panel = self.macro("dual-panel.ema", representation=6)
+        schematic = self.macro("dual-schem.ema", representation=1)
+        rt1_only = self.macro("only-schem.ema", representation=1)
+        self.part(panel, schematic, PartNr="SIE.DUAL-01", OrderNr="DUAL-01")
+        self.part(rt1_only, PartNr="SIE.RT1-ONLY", OrderNr="RT1-ONLY")
+
+        data = self.resolve("DUAL-01", "RT1-ONLY")
+        dual_item, rt1_item = data["items"]
+        self.assertEqual(dual_item["source"], "local_db")
+        self.assertEqual(Path(dual_item["macroPath"]).resolve(), panel.resolve())
+        self.assertEqual(Path(dual_item["schematicMacroPath"]).resolve(), schematic.resolve())
+        self.assertTrue(dual_item["hasRt1"])
+        self.assertTrue(dual_item["hasRt6"])
+        self.assertEqual(dual_item["representations"], [1, 6])
+
+        self.assertEqual(rt1_item["source"], "local_db")
+        self.assertEqual(Path(rt1_item["macroPath"]).resolve(), rt1_only.resolve())
+        self.assertEqual(Path(rt1_item["schematicMacroPath"]).resolve(), rt1_only.resolve())
+        self.assertTrue(rt1_item["hasRt1"])
+        self.assertFalse(rt1_item["hasRt6"])
+        self.assertEqual(rt1_item["representations"], [1])
+        self.assertIn(
+            "Local macro provides RT=1 only (missing RT=6 panel layout); verify panel macro before /800 placement",
+            rt1_item["notes"],
+        )
+
+    def test_config_option_repeatable_parts_db_and_multidrive_dotted_discovery(self):
+        # 1) Repeatable --parts-db + explicit --config option.
+        db2 = self.root / "second.alk"
+        with closing(sqlite3.connect(db2)) as conn:
+            conn.execute("CREATE TABLE tblPart (" + ", ".join(COLUMNS) + ")")
+            conn.execute("INSERT INTO tblPart VALUES (" + ",".join("?" for _ in COLUMNS) + ")",
+                         ["ABB.DB2-100", "DB2-100", "T2", "Second DB Part", "ABB", 45, 80, 60,
+                          str(self.macro("db2.ema")), "", "1"])
+            conn.commit()
+        self.part(self.macro("db1.ema"))
+        explicit_cfg = self.root / "explicit-cli-config.json"
+        explicit_cfg.write_text(json.dumps({"masterDataDirs": {"macros": str(self.macros)}}), encoding="utf-8")
+        with redirect_stdout(StringIO()):
+            rc = resolve_parts.main([
+                "--no-online", "--config", str(explicit_cfg),
+                "--parts-db", str(self.db), "--parts-db", str(db2),
+                "--query", MODEL, "DB2-100",
+                "--macro-out-dir", str(self.generated), "--output", str(self.report),
+            ])
+        self.assertEqual(rc, 0)
+        items = json.loads(self.report.read_text(encoding="utf-8-sig"))["items"]
+        self.assertEqual([i["partNumber"] for i in items], [LOCAL_PART, "ABB.DB2-100"])
+        self.assertTrue(all(i["source"] == "local_db" for i in items))
+
+        # 2) Auto-discovery via fixed_drive_roots(), depth-2 dotted company dir, backup/demo exclusion,
+        #    and $(EPLAN_DATA) / $(MD_SYMBOLS) variables.
+        alt_drive = self.root / "alt-drive"
+        data_root = alt_drive / "Users" / "Public" / "EPLAN" / "Data"
+        parts_dir = data_root / "Parts" / "ACME.Co" / "Prod"
+        parts_dir.mkdir(parents=True)
+        discovered_db = parts_dir / "master.alk"
+        # Excluded backup & demo dirs must be ignored during auto-discovery.
+        for skip in ("backup", "demo-data", "sample"):
+            bad_dir = data_root / "Parts" / skip
+            bad_dir.mkdir(parents=True)
+            (bad_dir / "ignore.alk").write_bytes(b"not-selected")
+        macro_file = data_root / "Macros" / "ACME.Co" / "Vendor" / "panel-v.ema"
+        macro_file.parent.mkdir(parents=True)
+        img_file = data_root / "Images" / "ACME.Co" / "Vendor" / "face.png"
+        img_file.parent.mkdir(parents=True)
+        img_file.write_bytes(b"png")
+        sym_file = data_root / "Symbols" / "ACME.Co" / "sym.ema"
+        sym_file.parent.mkdir(parents=True)
+        sym_file.write_text(
+            '<EplanPxfRoot Type="WindowMacro"><MacroVariant MacroFuncType="1" VariantId="0">'
+            '<O4><O89 A1651="0/0" A1652="10/10"/></O4></MacroVariant></EplanPxfRoot>',
+            encoding="utf-8",
+        )
+        macro_file.write_text(
+            '<EplanPxfRoot Type="WindowMacro"><MacroVariant MacroFuncType="6" VariantId="0">'
+            '<O4><O89 A1651="0/0" A1652="20/40"/><O91 A1671="$(MD_IMG)/Vendor/face.png"/></O4>'
+            '</MacroVariant></EplanPxfRoot>',
+            encoding="utf-8",
+        )
+        with closing(sqlite3.connect(discovered_db)) as conn:
+            conn.execute("CREATE TABLE tblPart (" + ", ".join(COLUMNS) + ")")
+            conn.execute(
+                "INSERT INTO tblPart VALUES (" + ",".join("?" for _ in COLUMNS) + ")",
+                ["ACME.AUTO-01", "AUTO-01", "A01", "Auto discovered", "SIE", 20, 40, 50,
+                 "$(EPLAN_DATA)/Macros/ACME.Co/Vendor/panel-v.ema", "$(MD_SYMBOLS)/sym.ema", "1"],
+            )
+            conn.commit()
+
+        empty_cfg = self.root / "empty-cfg.json"
+        empty_cfg.write_text("{}", encoding="utf-8")
+        clean_env = {"EPLAN_SKILL_CONFIG": str(empty_cfg), "EPLAN_PARTS_DB": "", "EPLAN_DATA_ROOT": "",
+                     "PUBLIC": "", "ProgramData": ""}
+        with patch.dict(os.environ, clean_env), \
+                patch.object(resolve_parts.preflight_env, "fixed_drive_roots", return_value=[alt_drive]), \
+                patch.object(resolve_parts.init_local_config, "detect_installation", return_value={}), \
+                redirect_stdout(StringIO()):
+            rc = resolve_parts.main([
+                "--no-online", "--query", "AUTO-01",
+                "--macro-out-dir", str(self.generated), "--output", str(self.report),
+            ])
+        self.assertEqual(rc, 0)
+        auto_item, = json.loads(self.report.read_text(encoding="utf-8-sig"))["items"]
+        self.assertEqual((auto_item["source"], auto_item["partNumber"]), ("local_db", "ACME.AUTO-01"))
+        self.assertEqual(Path(auto_item["macroPath"]).resolve(), macro_file.resolve())
+        self.assertEqual(Path(auto_item["schematicMacroPath"]).resolve(), sym_file.resolve())
+        self.assertTrue(auto_item["hasRt6"] and auto_item["hasRt1"])
 
 
 class OfficialPackageTests(unittest.TestCase):
@@ -685,6 +930,41 @@ class NativeSnapshotTests(unittest.TestCase):
             self.db.write_text("../other.adb\n4.0\n", encoding="utf-16")
             with self.assertRaises(ValueError):
                 resolve_parts.snapshot_native_matches(self.db, [MODEL], self.settings)
+
+    def test_snapshot_accepts_installed_2026_runtime_from_paths_file(self):
+        runtime = self.root / "runtime2026"
+        platform = self.root / "Platform" / "2026.0.4" / "Bin"
+        variant = self.root / "Electric P8" / "2026.0.4" / "Bin"
+        for directory in (platform, variant, runtime):
+            directory.mkdir(parents=True)
+        for name in ("NativeLauncher.exe", "ProductionMergeWorker.dll", "Eplan.EplApi.Starteru.dll"):
+            (runtime / name).touch()
+        (platform / "Eplan.EplApi.Starteru.dll").touch()
+        (runtime / "eplan-runtime.paths").write_text(f"2026.0.4\n{platform}\n{variant}\n", encoding="utf-8")
+        config = self.root / "config2026.json"
+        config.write_text(json.dumps({"bridgeRoot": str(runtime)}), encoding="utf-8")
+        self.settings = resolve_parts.load_config(explicit=config)
+        rows, roots = self.snapshot()
+        self.assertEqual([r["partNumber"] for r in rows[MODEL]], [LOCAL_PART])
+        self.assertEqual(roots, {"MD_MACROS": "fixture-macros"})
+
+    def test_snapshot_surfaces_xml_export_guidance_for_2025_or_2026_without_worker(self):
+        for ver in ("2025.0.3", "2026.0.4"):
+            with self.subTest(version=ver):
+                platform = self.root / "Platform" / ver / "Bin"
+                variant = self.root / "Electric P8" / ver / "Bin"
+                platform.mkdir(parents=True, exist_ok=True)
+                variant.mkdir(parents=True, exist_ok=True)
+                (platform / "Eplan.EplApi.Starteru.dll").touch()
+                cfg = self.root / f"cfg-{ver}.json"
+                cfg.write_text(json.dumps({
+                    "eplanPlatformBin": str(platform),
+                    "eplanVariantBin": str(variant),
+                }), encoding="utf-8")
+                settings = resolve_parts.load_config(explicit=cfg)
+                with patch.object(resolve_parts, "SKILL_ROOT", self.root / "no-local-bin"):
+                    with self.assertRaisesRegex(ValueError, r"Export -> XML.*--parts-db"):
+                        resolve_parts.snapshot_native_matches(self.db, [MODEL], settings)
 
 
 if __name__ == "__main__":

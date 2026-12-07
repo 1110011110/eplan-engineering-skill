@@ -35,15 +35,27 @@ function Test-SameOrChild([string]$Path, [string]$Parent) {
         $Path.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase)
 }
 
-function Assert-PlainTarget([string]$Path) {
+function Assert-PlainTarget([string]$Path, [string]$StopBeforeAncestor = $null) {
     if (Test-SameOrChild $source $Path) { throw "Target overlaps the source checkout: $Path" }
     if (Test-SameOrChild $Path $source) { throw "Target overlaps the source checkout: $Path" }
+    $checkReparse = $true
     for ($part = $Path; $part; $part = [IO.Path]::GetDirectoryName($part)) {
         if (Test-Path -LiteralPath $part) {
             $item = Get-Item -LiteralPath $part -Force
-            if (-not $item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
-                throw "Target or parent is a file or reparse point: $part"
+            if (-not $item.PSIsContainer) {
+                throw "Target or parent is a file: $part"
             }
+            if ($checkReparse -and ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+                throw "Target is a reparse point: $part"
+            }
+        }
+        if ($StopBeforeAncestor) {
+            if ($part.Equals($StopBeforeAncestor, [StringComparison]::OrdinalIgnoreCase)) {
+                $checkReparse = $false
+            }
+        } else {
+            # Check ReparsePoint only on $Path itself; allow OS-redirected ancestors ($HOME, %LOCALAPPDATA%, OneDrive).
+            $checkReparse = $false
         }
     }
 }
@@ -105,15 +117,23 @@ $prebuiltNames = @('EplanEngineering.DataPortalBridge.dll', 'EplanApiLauncher.ex
     'EplanApiRuntime.dll', 'NativeLauncher.exe', 'ProductionMergeWorker.dll',
     'MergeOperations.dll', 'BackupActionOperations.dll')
 
-$publicEngineeringAssets = @(
-    Get-AbsolutePath (Join-Path $source 'templates/frames/STANDARD_IEC_A4_LANDSCAPE.fn1')
-    Get-AbsolutePath (Join-Path $source 'templates/forms/STANDARD_PANEL_4COL.f18')
-)
+$publicFramesDir = Get-AbsolutePath (Join-Path $source 'templates/frames')
+$publicFormsDir = Get-AbsolutePath (Join-Path $source 'templates/forms')
+
+function Test-AllowedTemplateAsset([IO.FileSystemInfo]$Item) {
+    if ($Item.PSIsContainer) { return $false }
+    $parent = Get-AbsolutePath (Split-Path -Parent $Item.FullName)
+    if ($Item.Extension.Equals('.fn1', [StringComparison]::OrdinalIgnoreCase) -and
+        (Test-SameOrChild $parent $publicFramesDir)) { return $true }
+    if ($Item.Extension.Equals('.f18', [StringComparison]::OrdinalIgnoreCase) -and
+        (Test-SameOrChild $parent $publicFormsDir)) { return $true }
+    return $false
+}
 
 function Copy-DeliveryEntry([IO.FileSystemInfo]$Item, [string]$Destination) {
     if ($Item.Attributes -band [IO.FileAttributes]::ReparsePoint) { return }
     if ($Item.Name -in $excludedNames -or
-        ($Item.Extension -in $excludedExtensions -and $Item.FullName -notin $publicEngineeringAssets) -or
+        ($Item.Extension -in $excludedExtensions -and -not (Test-AllowedTemplateAsset $Item)) -or
         $Item.Name -like '*.local.*' -or $Item.Name -like '.env*' -or $Item.Name -like '.qa-*') { return }
     if ($Item.PSIsContainer) {
         [void][IO.Directory]::CreateDirectory($Destination)
@@ -134,12 +154,71 @@ function Test-InstalledSkill([string]$Directory) {
         ((Get-Content -LiteralPath $metadata -Raw -Encoding UTF8) -match '(?m)^name:[ \t]*eplan-engineering[ \t]*\r?$')
 }
 
+function Test-WindowsAppsPythonStub([string]$ExecutablePath) {
+    return $ExecutablePath -match '(?i)[\\/]Microsoft[\\/]WindowsApps[\\/]python[^\\/]*\.exe$'
+}
+
+function Test-PythonVersionOk([string]$ExecutablePath, [string[]]$PrefixArgs) {
+    $prevPref = $ErrorActionPreference
+    $prevNative = $PSNativeCommandUseErrorActionPreference
+    try {
+        $ErrorActionPreference = 'Continue'
+        $PSNativeCommandUseErrorActionPreference = $false
+        $probeArgs = @($PrefixArgs) + @('-c', 'import sys; raise SystemExit(0 if sys.version_info >= (3, 10) else 1)')
+        & $ExecutablePath @probeArgs *> $null
+        return ($LASTEXITCODE -eq 0)
+    } catch {
+        return $false
+    } finally {
+        $ErrorActionPreference = $prevPref
+        $PSNativeCommandUseErrorActionPreference = $prevNative
+    }
+}
+
 function Get-PythonCommand {
-    $python = Get-Command python -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
-    if ($python) { return @{ Path = $python.Source; Flags = @('-B') } }
-    $python = Get-Command py -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
-    if ($python) { return @{ Path = $python.Source; Flags = @('-3', '-B') } }
-    throw 'Install Python 3.10 or newer, then run the installer with -RunSetup.'
+    $specs = @(
+        @{ Name = 'python'; Prefix = @() }
+        @{ Name = 'python3'; Prefix = @() }
+        @{ Name = 'py'; Prefix = @('-3') }
+    )
+    foreach ($spec in $specs) {
+        $candidates = @(Get-Command $spec.Name -All -CommandType Application -ErrorAction SilentlyContinue)
+        foreach ($cmd in $candidates) {
+            $exe = $cmd.Source
+            if (-not $exe -or (Test-WindowsAppsPythonStub $exe)) { continue }
+            if (Test-PythonVersionOk $exe $spec.Prefix) {
+                return @{ Path = $exe; Flags = @($spec.Prefix) + @('-B') }
+            }
+        }
+    }
+    throw 'Install Python 3.10 or newer (not the Microsoft Store WindowsApps stub), then run the installer with -RunSetup.'
+}
+
+function Invoke-PythonScript([hashtable]$Python, [string[]]$ScriptArgs) {
+    $prevPref = $ErrorActionPreference
+    $prevNative = $PSNativeCommandUseErrorActionPreference
+    $stderrFile = [IO.Path]::GetTempFileName()
+    try {
+        $ErrorActionPreference = 'Continue'
+        $PSNativeCommandUseErrorActionPreference = $false
+        $allArgs = @($Python.Flags) + $ScriptArgs
+        $stdout = & $Python.Path @allArgs 2> $stderrFile
+        $code = $LASTEXITCODE
+        $stderr = if (Test-Path -LiteralPath $stderrFile) {
+            Get-Content -LiteralPath $stderrFile -Raw -Encoding UTF8 -ErrorAction SilentlyContinue
+        } else { '' }
+        return @{
+            ExitCode = $code
+            StdOut = @($stdout | ForEach-Object { "$_" })
+            StdErr = if ($stderr) { $stderr.Trim() } else { '' }
+        }
+    } finally {
+        $ErrorActionPreference = $prevPref
+        $PSNativeCommandUseErrorActionPreference = $prevNative
+        if (Test-Path -LiteralPath $stderrFile) {
+            Remove-Item -LiteralPath $stderrFile -Force -ErrorAction SilentlyContinue
+        }
+    }
 }
 
 $targets = @()
@@ -191,7 +270,6 @@ if (-not $DryRun) {
                 if ($entry.action -ne 'skip-existing') {
                     if ($RunSetup -and -not $python) {
                         $python = Get-PythonCommand
-                        $pythonFlags = $python.Flags
                     }
                     $parent = [IO.Path]::GetDirectoryName($entry.target)
                     $client = $entry.clients[0]
@@ -233,10 +311,10 @@ if (-not $DryRun) {
                         if (-not (Test-InstalledSkill $staged)) { throw 'Source is missing valid SKILL.md metadata.' }
                         if (Test-Path -LiteralPath $entry.configPath -PathType Leaf) {
                             $localFile = Get-Item -LiteralPath $entry.configPath -Force
-                            $localDir = Get-Item -LiteralPath $localFile.DirectoryName -Force
-                            if (($localFile.Attributes -bor $localDir.Attributes) -band [IO.FileAttributes]::ReparsePoint) {
+                            if ($localFile.Attributes -band [IO.FileAttributes]::ReparsePoint) {
                                 throw 'The existing local configuration or its parent is a reparse point.'
                             }
+                            Assert-PlainTarget $localFile.DirectoryName $entry.target
                             [IO.File]::Copy($localFile.FullName, (Join-Path $staged $configRelative))
                         }
 
@@ -296,9 +374,12 @@ if (-not $DryRun) {
                 if ($RunSetup -and $entry.action -ne 'skip-existing') {
                     if (-not $entry.configStatus) {
                         $init = Join-Path $entry.target 'scripts/init_local_config.py'
-                        $receipt = & $python.Path @pythonFlags $init --auto --output $entry.configPath
-                        if ($LASTEXITCODE -ne 0) { throw "Local configuration failed with exit code $LASTEXITCODE." }
-                        $config = ($receipt -join [Environment]::NewLine | ConvertFrom-Json).config
+                        $initResult = Invoke-PythonScript $python @($init, '--auto', '--output', $entry.configPath)
+                        if ($initResult.ExitCode -ne 0) {
+                            $detail = if ($initResult.StdErr) { " ($($initResult.StdErr))" } else { '' }
+                            throw "Local configuration failed with exit code $($initResult.ExitCode)$detail."
+                        }
+                        $config = ($initResult.StdOut -join [Environment]::NewLine | ConvertFrom-Json).config
                         $entry.configStatus = 'generated'
                     } else {
                         $config = Get-Content -LiteralPath $entry.configPath -Raw -Encoding UTF8 | ConvertFrom-Json
@@ -308,8 +389,11 @@ if (-not $DryRun) {
                         continue
                     }
                     $bootstrap = Join-Path $entry.target 'scripts/bootstrap_runtime.py'
-                    $receipt = & $python.Path @pythonFlags $bootstrap --config $entry.configPath --install-python-deps
-                    if ($LASTEXITCODE -ne 0) { throw "Runtime setup failed: $($receipt -join ' ')" }
+                    $bootResult = Invoke-PythonScript $python @($bootstrap, '--config', $entry.configPath, '--install-python-deps')
+                    if ($bootResult.ExitCode -ne 0) {
+                        $detail = ($bootResult.StdOut + @($bootResult.StdErr) | Where-Object { $_ }) -join ' '
+                        throw "Runtime setup failed: $detail"
+                    }
                     $entry.setupStatus = 'ready'
                 }
             } catch {

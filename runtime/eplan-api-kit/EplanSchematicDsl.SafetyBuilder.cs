@@ -105,6 +105,10 @@ namespace EplanEngineering.Runtime
             public string Contactor1Part;
             public string Contactor2Tag;
             public string Contactor2Part;
+            public string[] Contactor1ContactPins;
+            public string[] Contactor2ContactPins;
+            public string[] Contactor1CoilPins;
+            public string[] Contactor2CoilPins;
             public string CoilReturnNet;
         }
 
@@ -138,6 +142,10 @@ namespace EplanEngineering.Runtime
             public string ControllerDescription;
             public string ControllerMacroPath;
             public int ControllerMacroVariant = 0;
+            public string MacroDirectory;
+            public bool AllowMacroFallback = true;
+            public string[] RelayInputPins = new[] { "S11", "S12", "S21", "S22" };
+            public string ChainNetPrefix;
             public string NoteTitle;
             public string[] NoteLines;
             public bool UseR05CompactLayout = true;
@@ -264,12 +272,163 @@ namespace EplanEngineering.Runtime
                 public SafetyOutputZoneSpec[] OutputZones;
                 public SafetyPlcChannelSpec[] PlcChannels;
                 public List<PlannedPageDetail> Pages = new List<PlannedPageDetail>();
+                public string ChainNetPrefix;
                 public string ChainCh1FeedNet;
                 public string ChainCh2FeedNet;
                 public string ChainCh1ReturnNet;
                 public string ChainCh2ReturnNet;
+                public string EdmFallbackNet;
+                public string[] RelayInputPins;
                 public int DryChainPageCount;
                 public int StripPageCount;
+            }
+
+            private static double SafetyEstimateTextWidthMm(string text, double textHeight)
+            {
+                if (String.IsNullOrWhiteSpace(text)) return 0.0;
+                double maxW = 0.0;
+                string[] lines = text.Split(new[] { '\n' });
+                for (int l = 0; l < lines.Length; l++)
+                {
+                    string s = lines[l];
+                    double w = 0.0;
+                    for (int i = 0; i < s.Length; i++)
+                        w += s[i] > 0x7F ? textHeight * 1.38 : textHeight * 0.74;
+                    if (w > maxW) maxW = w;
+                }
+                return maxW;
+            }
+
+            private static string SafetyWrapTextToWidth(string text, double maxWidthMm, double textHeight, int maxLines, string continuationPrefix)
+            {
+                if (String.IsNullOrWhiteSpace(text)) return "";
+                string trimmed = text.Trim();
+                if (maxWidthMm <= 2.0 || SafetyEstimateTextWidthMm(trimmed, textHeight) <= maxWidthMm + Tolerance)
+                    return trimmed;
+                int limit = Math.Max(1, maxLines);
+                string contPrefix = continuationPrefix ?? "";
+                var lines = new List<string>();
+                string remaining = trimmed;
+                while (remaining.Length > 0 && lines.Count < limit)
+                {
+                    string prefix = lines.Count == 0 ? "" : contPrefix;
+                    double budget = Math.Max(4.0, maxWidthMm - SafetyEstimateTextWidthMm(prefix, textHeight));
+                    if (SafetyEstimateTextWidthMm(remaining, textHeight) <= budget + Tolerance)
+                    {
+                        lines.Add(prefix + remaining);
+                        remaining = "";
+                        break;
+                    }
+                    double acc = 0.0;
+                    int fitEnd = 0;
+                    int lastBreak = -1;
+                    for (int i = 0; i < remaining.Length; i++)
+                    {
+                        char ch = remaining[i];
+                        double cw = ch > 0x7F ? textHeight * 1.38 : textHeight * 0.74;
+                        if (acc + cw > budget + Tolerance) break;
+                        acc += cw;
+                        fitEnd = i + 1;
+                        if (ch == ' ' || ch == '/' || ch == '-' || ch == '·' || ch == '；' || ch == '，' || ch == ',' || ch == '、')
+                            lastBreak = i + 1;
+                        else if (ch > 0x7F)
+                            lastBreak = i + 1;
+                    }
+                    if (fitEnd <= 0) fitEnd = 1;
+                    if (lines.Count == limit - 1)
+                    {
+                        lines.Add(prefix + remaining.Substring(0, fitEnd).TrimEnd());
+                        remaining = "";
+                        break;
+                    }
+                    int splitAt = (lastBreak > 0 && lastBreak >= fitEnd / 2) ? lastBreak : fitEnd;
+                    string chunk = remaining.Substring(0, splitAt).Trim();
+                    if (chunk.Length == 0)
+                    {
+                        chunk = remaining.Substring(0, fitEnd).Trim();
+                        splitAt = fitEnd;
+                    }
+                    lines.Add(prefix + chunk);
+                    remaining = remaining.Substring(splitAt).TrimStart();
+                }
+                return String.Join("\n", lines.ToArray());
+            }
+
+            private static string[] ResolveRelayInputPins(SafetySystemConfig config)
+            {
+                if (config == null || config.RelayInputPins == null || config.RelayInputPins.Length == 0)
+                    return new[] { DefaultRelayCh1Send, DefaultRelayCh1Recv, DefaultRelayCh2Send, DefaultRelayCh2Recv };
+                if (config.RelayInputPins.Length != 4)
+                    throw new ArgumentException("RelayInputPins must specify exactly 4 pin designations (CH1 send, CH1 recv, CH2 send, CH2 recv).", "RelayInputPins");
+                var pins = new string[4];
+                for (int i = 0; i < 4; i++)
+                {
+                    if (String.IsNullOrWhiteSpace(config.RelayInputPins[i]))
+                        throw new ArgumentException("RelayInputPins cannot contain empty pin names.", "RelayInputPins");
+                    pins[i] = config.RelayInputPins[i].Trim();
+                }
+                RequireDistinct(pins, "RelayInputPins must contain 4 strictly distinct pin designations.");
+                return pins;
+            }
+
+            private static string SanitizeNetPrefixToken(string raw)
+            {
+                if (String.IsNullOrWhiteSpace(raw)) return "";
+                string trimmed = raw.Trim();
+                int dash = trimmed.LastIndexOf('-');
+                if (dash >= 0 && dash + 1 < trimmed.Length)
+                    trimmed = trimmed.Substring(dash + 1);
+                var sb = new System.Text.StringBuilder();
+                for (int i = 0; i < trimmed.Length; i++)
+                {
+                    char ch = trimmed[i];
+                    if (Char.IsLetterOrDigit(ch) || ch == '_')
+                        sb.Append(Char.ToUpperInvariant(ch));
+                }
+                return sb.ToString().Trim('_');
+            }
+
+            private static string ResolveChainNetPrefix(SafetySystemConfig config, bool forceUniqueFromController)
+            {
+                string raw = config == null ? "" : TrimOrEmpty(config.ChainNetPrefix);
+                if (raw.Length > 0)
+                {
+                    if (String.Equals(raw, "AUTO", StringComparison.OrdinalIgnoreCase))
+                    {
+                        string tok = SanitizeNetPrefixToken(config.ControllerTag);
+                        return tok.Length > 0 ? "SAFETY_" + tok : "SAFETY";
+                    }
+                    string cleaned = raw.TrimEnd('_');
+                    return cleaned.Length > 0 ? cleaned : "SAFETY";
+                }
+                if (forceUniqueFromController)
+                {
+                    string tok = SanitizeNetPrefixToken(config == null ? "" : config.ControllerTag);
+                    if (tok.Length > 0) return "SAFETY_" + tok;
+                }
+                return "SAFETY";
+            }
+
+            private static bool ProjectAlreadyHasDefaultSafetyChainNets(Project project)
+            {
+                if (project == null || project.Pages == null) return false;
+                foreach (var pg in project.Pages)
+                {
+                    if (pg == null) continue;
+                    var placements = pg.AllFirstLevelPlacements;
+                    if (placements == null) continue;
+                    foreach (var item in placements)
+                    {
+                        var ip = item as InterruptionPoint;
+                        if (ip == null || !ip.IsValid || String.IsNullOrWhiteSpace(ip.Name)) continue;
+                        string n = ip.Name.Trim();
+                        if (n.StartsWith("SAFETY_CH1_", StringComparison.OrdinalIgnoreCase) ||
+                            n.StartsWith("SAFETY_CH2_", StringComparison.OrdinalIgnoreCase) ||
+                            String.Equals(n, "SAFETY_EDM_FB", StringComparison.OrdinalIgnoreCase))
+                            return true;
+                    }
+                }
+                return false;
             }
 
             private static bool IsFinite(double value)
@@ -422,12 +581,75 @@ namespace EplanEngineering.Runtime
                 lowerWorld = WorldPin(function, downIndex);
             }
 
+            private static System.Reflection.PropertyInfo FindScalarPropertySafe(Type type, string name)
+            {
+                if (type == null || String.IsNullOrEmpty(name)) return null;
+                const System.Reflection.BindingFlags flags =
+                    System.Reflection.BindingFlags.Public |
+                    System.Reflection.BindingFlags.Instance |
+                    System.Reflection.BindingFlags.DeclaredOnly;
+                for (Type t = type; t != null; t = t.BaseType)
+                {
+                    var props = t.GetProperties(flags);
+                    for (int i = 0; i < props.Length; i++)
+                    {
+                        if (String.Equals(props[i].Name, name, StringComparison.Ordinal) &&
+                            props[i].GetIndexParameters().Length == 0)
+                            return props[i];
+                    }
+                }
+                var allProps = type.GetProperties(
+                    System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance);
+                for (int i = 0; i < allProps.Length; i++)
+                {
+                    if (String.Equals(allProps[i].Name, name, StringComparison.Ordinal) &&
+                        allProps[i].GetIndexParameters().Length == 0)
+                        return allProps[i];
+                }
+                return null;
+            }
+
+            private static System.Reflection.FieldInfo FindFieldSafe(Type type, string name)
+            {
+                if (type == null || String.IsNullOrEmpty(name)) return null;
+                const System.Reflection.BindingFlags flags =
+                    System.Reflection.BindingFlags.Public |
+                    System.Reflection.BindingFlags.Instance |
+                    System.Reflection.BindingFlags.DeclaredOnly;
+                for (Type t = type; t != null; t = t.BaseType)
+                {
+                    var fld = t.GetField(name, flags);
+                    if (fld != null) return fld;
+                }
+                return null;
+            }
+
+            private static System.Reflection.MethodInfo FindParameterlessMethodSafe(Type type, string name)
+            {
+                if (type == null || String.IsNullOrEmpty(name)) return null;
+                const System.Reflection.BindingFlags flags =
+                    System.Reflection.BindingFlags.Public |
+                    System.Reflection.BindingFlags.Instance |
+                    System.Reflection.BindingFlags.DeclaredOnly;
+                for (Type t = type; t != null; t = t.BaseType)
+                {
+                    var methods = t.GetMethods(flags);
+                    for (int i = 0; i < methods.Length; i++)
+                    {
+                        if (String.Equals(methods[i].Name, name, StringComparison.Ordinal) &&
+                            methods[i].GetParameters().Length == 0)
+                            return methods[i];
+                    }
+                }
+                return null;
+            }
+
             private static bool HasArticleReference(Function function, string part)
             {
                 if (function == null || String.IsNullOrWhiteSpace(part)) return false;
                 try
                 {
-                    var prop = function.GetType().GetProperty("ArticleReferences");
+                    var prop = FindScalarPropertySafe(function.GetType(), "ArticleReferences");
                     if (prop != null)
                     {
                         var refs = prop.GetValue(function, null) as Array;
@@ -437,7 +659,7 @@ namespace EplanEngineering.Runtime
                             {
                                 var r = refs.GetValue(i);
                                 if (r == null) continue;
-                                var pProp = r.GetType().GetProperty("PartNr");
+                                var pProp = FindScalarPropertySafe(r.GetType(), "PartNr");
                                 string existing = pProp != null ? pProp.GetValue(r, null) as string : null;
                                 if (!String.IsNullOrWhiteSpace(existing) &&
                                     String.Equals(existing.Trim(), part, StringComparison.OrdinalIgnoreCase))
@@ -447,6 +669,7 @@ namespace EplanEngineering.Runtime
                     }
                 }
                 catch (BaseException) { }
+                catch (System.Reflection.AmbiguousMatchException) { }
                 catch (System.Reflection.TargetInvocationException) { }
                 try
                 {
@@ -802,12 +1025,13 @@ namespace EplanEngineering.Runtime
                 var relayPins = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 foreach (string p in supplyPins) relayPins.Add(p);
 
+                string[] relayInputPins = ResolveRelayInputPins(config);
                 bool hasDryInputs = estops.Length > 0 || doors.Length > 0;
                 if (config.ControllerKind == SafetyControllerKind.SafetyRelay)
                 {
                     if (hasDryInputs)
                     {
-                        foreach (string p in new[] { DefaultRelayCh1Send, DefaultRelayCh1Recv, DefaultRelayCh2Send, DefaultRelayCh2Recv })
+                        foreach (string p in relayInputPins)
                             if (!relayPins.Add(p))
                                 throw new ArgumentException("Safety relay pin collision on input pin: " + p);
                     }
@@ -1059,6 +1283,14 @@ namespace EplanEngineering.Runtime
                         string coilRet = String.IsNullOrWhiteSpace(z.CoilReturnNet) ? zeroNet : z.CoilReturnNet.Trim();
                         RequireDistinct(new[] { sto1, sto2, coilRet },
                             "OutputZone '" + zoneName + "' CoilReturnNet must be distinct from Sto1Net and Sto2Net.");
+                        if (z.Contactor1ContactPins != null && z.Contactor1ContactPins.Length > 0)
+                            RequirePinPair(z.Contactor1ContactPins, zoneName + " Contactor1ContactPins");
+                        if (z.Contactor2ContactPins != null && z.Contactor2ContactPins.Length > 0)
+                            RequirePinPair(z.Contactor2ContactPins, zoneName + " Contactor2ContactPins");
+                        if (z.Contactor1CoilPins != null && z.Contactor1CoilPins.Length > 0)
+                            RequirePinPair(z.Contactor1CoilPins, zoneName + " Contactor1CoilPins");
+                        if (z.Contactor2CoilPins != null && z.Contactor2CoilPins.Length > 0)
+                            RequirePinPair(z.Contactor2CoilPins, zoneName + " Contactor2CoilPins");
                     }
 
                     // For SafetyRelay, reserve relay output contact pins whenever the relay directly switches the zone or drives contactors from a shared feed.
@@ -1147,11 +1379,17 @@ namespace EplanEngineering.Runtime
                     }
                 }
 
-                // Resolve cross-page chain net names cleanly without colliding with user nets.
-                string ch1Feed = DefaultChainCh1FeedNet;
-                string ch2Feed = DefaultChainCh2FeedNet;
-                string ch1Return = DefaultChainCh1ReturnNet;
-                string ch2Return = DefaultChainCh2ReturnNet;
+                // Resolve cross-page chain net names cleanly without colliding across multi-zone safety controllers.
+                string chainPrefix = ResolveChainNetPrefix(config, false);
+                string ch1Feed = String.Equals(chainPrefix, "SAFETY", StringComparison.Ordinal)
+                    ? DefaultChainCh1FeedNet : chainPrefix + "_CH1_S11";
+                string ch2Feed = String.Equals(chainPrefix, "SAFETY", StringComparison.Ordinal)
+                    ? DefaultChainCh2FeedNet : chainPrefix + "_CH2_S21";
+                string ch1Return = String.Equals(chainPrefix, "SAFETY", StringComparison.Ordinal)
+                    ? DefaultChainCh1ReturnNet : chainPrefix + "_CH1_IN";
+                string ch2Return = String.Equals(chainPrefix, "SAFETY", StringComparison.Ordinal)
+                    ? DefaultChainCh2ReturnNet : chainPrefix + "_CH2_IN";
+                string edmFallback = chainPrefix + "_EDM_FB";
                 if (config.ControllerKind == SafetyControllerKind.SafetyPlcModule)
                 {
                     var firstFdi = plcChannels.FirstOrDefault(c => !c.IsOutput);
@@ -1175,10 +1413,13 @@ namespace EplanEngineering.Runtime
                     EdmContacts = edms,
                     OutputZones = zones,
                     PlcChannels = plcChannels,
+                    ChainNetPrefix = chainPrefix,
                     ChainCh1FeedNet = ch1Feed,
                     ChainCh2FeedNet = ch2Feed,
                     ChainCh1ReturnNet = ch1Return,
-                    ChainCh2ReturnNet = ch2Return
+                    ChainCh2ReturnNet = ch2Return,
+                    EdmFallbackNet = edmFallback,
+                    RelayInputPins = relayInputPins
                 };
             }
 
@@ -1555,6 +1796,25 @@ namespace EplanEngineering.Runtime
             internal static SafetySystemResult Build(Project project, SafetySystemConfig config)
             {
                 var plan = BuildPlan(config);
+                // Prevent global cross-zone net shorts when a second safety controller is built on the same project
+                // without an explicit ChainNetPrefix.
+                if (String.IsNullOrWhiteSpace(config.ChainNetPrefix) && ProjectAlreadyHasDefaultSafetyChainNets(project))
+                {
+                    string scopedPrefix = ResolveChainNetPrefix(config, true);
+                    if (!String.Equals(scopedPrefix, plan.ChainNetPrefix, StringComparison.OrdinalIgnoreCase))
+                    {
+                        plan.ChainNetPrefix = scopedPrefix;
+                        plan.ChainCh1FeedNet = scopedPrefix + "_CH1_S11";
+                        plan.ChainCh2FeedNet = scopedPrefix + "_CH2_S21";
+                        if (config.ControllerKind != SafetyControllerKind.SafetyPlcModule ||
+                            !plan.PlcChannels.Any(c => !c.IsOutput))
+                        {
+                            plan.ChainCh1ReturnNet = scopedPrefix + "_CH1_IN";
+                            plan.ChainCh2ReturnNet = scopedPrefix + "_CH2_IN";
+                        }
+                        plan.EdmFallbackNet = scopedPrefix + "_EDM_FB";
+                    }
+                }
                 var pages = new List<Page>(plan.Pages.Count);
                 var blocks = new List<CircuitBlockResult>(plan.Pages.Count);
                 var strips = new List<TerminalStrip>();
@@ -1631,52 +1891,151 @@ namespace EplanEngineering.Runtime
                 text.Pen = new G.Pen(colorId, p.StyleId, 1.0, p.Width, p.LineEndType);
             }
 
-            private static string SafeArticleMacroPath(Article article)
+            private static string SafeArticleMacroProp(object propObj)
             {
-                if (article == null || !article.IsValid) return "";
+                if (propObj == null) return "";
                 try
                 {
-                    var pv = article.Properties.ARTICLE_MACRO;
-                    if (pv != null && !pv.IsEmpty)
+                    var isEmptyProp = FindScalarPropertySafe(propObj.GetType(), "IsEmpty");
+                    if (isEmptyProp != null && isEmptyProp.CanRead && isEmptyProp.PropertyType == typeof(bool) &&
+                        (bool)isEmptyProp.GetValue(propObj, null))
+                        return "";
+                    string raw = propObj.ToString();
+                    return String.IsNullOrWhiteSpace(raw) ? "" : raw.Trim();
+                }
+                catch (BaseException) { return ""; }
+                catch (NullReferenceException) { return ""; }
+                catch (System.Reflection.AmbiguousMatchException) { return ""; }
+                catch (System.Reflection.TargetInvocationException) { return ""; }
+            }
+
+            private static string[] SafeArticleMacroPaths(Article article)
+            {
+                var found = new List<string>();
+                if (article == null || !article.IsValid) return found.ToArray();
+                try
+                {
+                    string m1 = SafeArticleMacroProp(article.Properties.ARTICLE_MACRO);
+                    if (m1.Length > 0) found.Add(m1);
+                }
+                catch (BaseException) { }
+                catch (NullReferenceException) { }
+                catch (System.Reflection.AmbiguousMatchException) { }
+                try
+                {
+                    var props = article.Properties;
+                    if (props != null)
                     {
-                        string raw = pv.ToString();
-                        if (!String.IsNullOrWhiteSpace(raw)) return raw.Trim();
+                        var grpProp = FindScalarPropertySafe(props.GetType(), "ARTICLE_GROUPSYMBOLMACRO");
+                        object grpObj = grpProp != null && grpProp.CanRead ? grpProp.GetValue(props, null) : null;
+                        if (grpObj == null)
+                        {
+                            var grpField = FindFieldSafe(props.GetType(), "ARTICLE_GROUPSYMBOLMACRO");
+                            if (grpField != null) grpObj = grpField.GetValue(props);
+                        }
+                        string m2 = SafeArticleMacroProp(grpObj);
+                        if (m2.Length > 0 && !found.Contains(m2, StringComparer.OrdinalIgnoreCase))
+                            found.Add(m2);
                     }
                 }
                 catch (BaseException) { }
                 catch (NullReferenceException) { }
-                return "";
+                catch (System.Reflection.AmbiguousMatchException) { }
+                catch (System.Reflection.TargetInvocationException) { }
+                return found.ToArray();
             }
 
-            private static string ResolveSafetyMacroPath(Project project, SafetySystemConfig config)
+            private static string ResolveSingleSafetyMacroFile(string raw, string macroDirectory)
             {
+                if (String.IsNullOrWhiteSpace(raw)) return null;
+                try
+                {
+                    string trimmed = raw.Trim();
+                    string substituted = trimmed;
+                    try { substituted = PathMap.SubstitutePath(trimmed); }
+                    catch (BaseException) { substituted = trimmed; }
+                    if (String.IsNullOrWhiteSpace(substituted)) substituted = trimmed;
+
+                    if (Path.IsPathRooted(substituted))
+                    {
+                        string rooted = Path.GetFullPath(substituted);
+                        if (File.Exists(rooted)) return rooted;
+                    }
+                    else
+                    {
+                        string mdRoot = "$(MD_MACROS)";
+                        try { mdRoot = PathMap.SubstitutePath("$(MD_MACROS)"); }
+                        catch (BaseException) { mdRoot = "$(MD_MACROS)"; }
+                        if (!String.IsNullOrWhiteSpace(mdRoot) &&
+                            !String.Equals(mdRoot, "$(MD_MACROS)", StringComparison.OrdinalIgnoreCase))
+                        {
+                            string underMd = Path.GetFullPath(Path.Combine(mdRoot, substituted));
+                            if (File.Exists(underMd)) return underMd;
+                        }
+                    }
+
+                    if (!String.IsNullOrWhiteSpace(macroDirectory))
+                    {
+                        string dir = Path.GetFullPath(macroDirectory.Trim());
+                        if (Directory.Exists(dir))
+                        {
+                            string cleanRel = substituted;
+                            const string mdPrefix = "$(MD_MACROS)";
+                            if (cleanRel.StartsWith(mdPrefix, StringComparison.OrdinalIgnoreCase))
+                                cleanRel = cleanRel.Substring(mdPrefix.Length).TrimStart('\\', '/');
+                            if (!Path.IsPathRooted(cleanRel))
+                            {
+                                string underDir = Path.GetFullPath(Path.Combine(dir, cleanRel));
+                                if (File.Exists(underDir)) return underDir;
+                            }
+                            string fileName = Path.GetFileName(cleanRel);
+                            if (!String.IsNullOrWhiteSpace(fileName))
+                            {
+                                string flatCand = Path.GetFullPath(Path.Combine(dir, fileName));
+                                if (File.Exists(flatCand)) return flatCand;
+                                string[] recursive = Directory.GetFiles(dir, fileName, SearchOption.AllDirectories);
+                                if (recursive != null && recursive.Length > 0)
+                                    return Path.GetFullPath(recursive[0]);
+                            }
+                        }
+                    }
+
+                    if (File.Exists(trimmed))
+                        return Path.GetFullPath(trimmed);
+                }
+                catch (BaseException) { return null; }
+                catch (ArgumentException) { return null; }
+                catch (IOException) { return null; }
+                catch (UnauthorizedAccessException) { return null; }
+                return null;
+            }
+
+            private static string[] ResolveSafetyMacroCandidates(Project project, SafetySystemConfig config)
+            {
+                var paths = new List<string>();
                 if (!String.IsNullOrWhiteSpace(config.ControllerMacroPath))
                 {
-                    string raw = config.ControllerMacroPath.Trim();
-                    string substituted = raw;
-                    try { substituted = PathMap.SubstitutePath(raw); }
-                    catch (BaseException) { substituted = raw; }
-                    if (!String.IsNullOrWhiteSpace(substituted) && File.Exists(substituted))
-                        return Path.GetFullPath(substituted);
-                    if (File.Exists(raw))
-                        return Path.GetFullPath(raw);
+                    string explicitResolved = ResolveSingleSafetyMacroFile(config.ControllerMacroPath, config.MacroDirectory);
+                    if (!String.IsNullOrWhiteSpace(explicitResolved) && !paths.Contains(explicitResolved, StringComparer.OrdinalIgnoreCase))
+                        paths.Add(explicitResolved);
                 }
                 if (project != null && !String.IsNullOrWhiteSpace(config.ControllerPartNumber))
                 {
-                    var art = EplanProjectCli.SafeProjectArticles(project).FirstOrDefault(a =>
+                    var matchingArts = EplanProjectCli.SafeProjectArticles(project).Where(a =>
                         a != null && a.IsValid &&
-                        String.Equals(a.PartNr, config.ControllerPartNumber.Trim(), StringComparison.OrdinalIgnoreCase));
-                    string raw = SafeArticleMacroPath(art);
-                    if (raw.Length > 0)
+                        String.Equals(a.PartNr, config.ControllerPartNumber.Trim(), StringComparison.OrdinalIgnoreCase)).ToArray();
+                    for (int a = 0; a < matchingArts.Length; a++)
                     {
-                        string substituted = raw;
-                        try { substituted = PathMap.SubstitutePath(raw); }
-                        catch (BaseException) { substituted = raw; }
-                        if (!String.IsNullOrWhiteSpace(substituted) && File.Exists(substituted))
-                            return Path.GetFullPath(substituted);
+                        string[] raws = SafeArticleMacroPaths(matchingArts[a]);
+                        for (int r = 0; r < raws.Length; r++)
+                        {
+                            string resolved = ResolveSingleSafetyMacroFile(raws[r], config.MacroDirectory);
+                            if (!String.IsNullOrWhiteSpace(resolved) && !paths.Contains(resolved, StringComparer.OrdinalIgnoreCase))
+                                paths.Add(resolved);
+                        }
                     }
                 }
-                return null;
+                return paths.ToArray();
             }
 
             private sealed class InsertedSafetyMacroInfo
@@ -1686,6 +2045,8 @@ namespace EplanEngineering.Runtime
                 public double BodyBottom;
                 public double BodyRight;
                 public double BodyTop;
+                public HashSet<string> PriorIds;
+                public Function[] AddedFuncs;
                 public readonly Dictionary<string, PointD> PinCoords =
                     new Dictionary<string, PointD>(StringComparer.OrdinalIgnoreCase);
                 public readonly Dictionary<string, PinBase.Directions> PinDirs =
@@ -1699,8 +2060,8 @@ namespace EplanEngineering.Runtime
                 try
                 {
                     var pin = function.Pins[index];
-                    var nameProp = pin.GetType().GetProperty("Name");
-                    if (nameProp != null)
+                    var nameProp = FindScalarPropertySafe(pin.GetType(), "Name");
+                    if (nameProp != null && nameProp.CanRead)
                     {
                         var val = nameProp.GetValue(pin, null) as string;
                         if (!String.IsNullOrWhiteSpace(val)) return val.Trim();
@@ -1708,6 +2069,8 @@ namespace EplanEngineering.Runtime
                 }
                 catch (BaseException) { }
                 catch (NullReferenceException) { }
+                catch (System.Reflection.AmbiguousMatchException) { }
+                catch (System.Reflection.TargetInvocationException) { }
                 try
                 {
                     string des = function.Properties.FUNC_CONNECTIONDESIGNATION[index + 1];
@@ -1797,7 +2160,7 @@ namespace EplanEngineering.Runtime
                 {
                     if (p is G.TextBase) continue;
                     if (IsMacroMetadataPlacement(p)) continue;
-                    var bboxMethod = p.GetType().GetMethod("GetBoundingBox", Type.EmptyTypes);
+                    var bboxMethod = FindParameterlessMethodSafe(p.GetType(), "GetBoundingBox");
                     if (bboxMethod != null)
                     {
                         try
@@ -1815,6 +2178,7 @@ namespace EplanEngineering.Runtime
                             }
                         }
                         catch (BaseException) { }
+                        catch (System.Reflection.AmbiguousMatchException) { }
                         catch (System.Reflection.TargetInvocationException) { }
                     }
                 }
@@ -1898,90 +2262,157 @@ namespace EplanEngineering.Runtime
                 }
             }
 
+            private static void RollbackSafetyMacro(Page page, CircuitBlockResult result, InsertedSafetyMacroInfo info)
+            {
+                if (info == null) return;
+                if (page != null && info.PriorIds != null)
+                    RemoveAddedPlacements(page, info.PriorIds);
+                if (result != null && info.AddedFuncs != null)
+                {
+                    for (int i = 0; i < info.AddedFuncs.Length; i++)
+                        result.Functions.Remove(info.AddedFuncs[i]);
+                }
+            }
+
             private static InsertedSafetyMacroInfo TryInsertSafetyRelayMacro(Page page, CircuitBlockResult result,
                 SafetySystemConfig config, string ctrlTag, string ctrlDesc, PointD origin,
-                double targetTopY, double minPinX, double grid)
+                double targetTopY, double minPinX, double grid, double minFrameLeft,
+                Func<InsertedSafetyMacroInfo, bool> validator = null)
             {
-                string macroPath = ResolveSafetyMacroPath(page.Project, config);
-                if (String.IsNullOrWhiteSpace(macroPath)) return null;
+                string[] macroPaths = ResolveSafetyMacroCandidates(page.Project, config);
+                if (macroPaths.Length == 0) return null;
 
-                int variant = config.ControllerMacroVariant >= 0 ? config.ControllerMacroVariant : 0;
-                try
+                var variants = new List<int>();
+                if (config.ControllerMacroVariant >= 0)
+                    variants.Add(config.ControllerMacroVariant);
+                for (int v = 0; v < 16; v++)
+                    if (!variants.Contains(v)) variants.Add(v);
+
+                InsertedSafetyMacroInfo firstUnvalidated = null;
+                string firstUnvalidatedPath = null;
+                int firstUnvalidatedVariant = -1;
+
+                for (int mp = 0; mp < macroPaths.Length; mp++)
                 {
-                    using (var probe = new WindowMacro())
+                    string macroPath = macroPaths[mp];
+                    for (int vi = 0; vi < variants.Count; vi++)
                     {
-                        probe.Open(macroPath, page.Project, WindowMacro.Enums.RepresentationType.MultiLine, variant, false);
-                        if (probe.RepresentationType != WindowMacro.Enums.RepresentationType.MultiLine)
-                            return null;
-                    }
-                }
-                catch (BaseException) { return null; }
-                catch (ApplicationException) { return null; }
-                catch (IOException) { return null; }
-
-                var priorIds = new HashSet<string>(
-                    page.AllFirstLevelPlacements
-                        .Where(p => p != null && p.IsValid)
-                        .Select(p => p.ObjectIdentifier.ToString()),
-                    StringComparer.Ordinal);
-                var priorFuncIds = new HashSet<string>(
-                    page.Functions
-                        .Where(f => f != null && f.IsValid)
-                        .Select(f => f.ObjectIdentifier.ToString()),
-                    StringComparer.Ordinal);
-
-                PointD currentOrigin = origin;
-                Function host = null;
-                Function[] addedFuncs = null;
-                InsertedSafetyMacroInfo info = null;
-
-                for (int pass = 0; pass < 2; pass++)
-                {
-                    try
-                    {
-                        new Insert().WindowMacro(macroPath, WindowMacro.Enums.RepresentationType.MultiLine, variant,
-                            page, currentOrigin, Insert.MoveKind.Absolute, WindowMacro.Enums.NumerationMode.None);
-                        foreach (var grp in page.AllFirstLevelPlacements.OfType<Eplan.EplApi.DataModel.Group>()
-                            .Where(g => g != null && g.IsValid && !priorIds.Contains(g.ObjectIdentifier.ToString())).ToArray())
+                        int variant = variants[vi];
+                        try
                         {
-                            grp.DeepUnGroup();
+                            using (var probe = new WindowMacro())
+                            {
+                                probe.Open(macroPath, page.Project, WindowMacro.Enums.RepresentationType.MultiLine, variant, false);
+                                if (probe.RepresentationType != WindowMacro.Enums.RepresentationType.MultiLine)
+                                    continue;
+                            }
                         }
-                    }
-                    catch (BaseException)
-                    {
-                        RemoveAddedPlacements(page, priorIds);
-                        return null;
-                    }
+                        catch (BaseException) { continue; }
+                        catch (ApplicationException) { continue; }
+                        catch (IOException) { continue; }
 
-                    ScanAddedMacroPinsAndBounds(page, priorIds, priorFuncIds, out host, out addedFuncs, out info);
-                    if (addedFuncs.Length == 0 || host == null)
-                    {
-                        RemoveAddedPlacements(page, priorIds);
-                        return null;
-                    }
+                        var priorIds = new HashSet<string>(
+                            page.AllFirstLevelPlacements
+                                .Where(p => p != null && p.IsValid)
+                                .Select(p => p.ObjectIdentifier.ToString()),
+                            StringComparer.Ordinal);
+                        var priorFuncIds = new HashSet<string>(
+                            page.Functions
+                                .Where(f => f != null && f.IsValid)
+                                .Select(f => f.ObjectIdentifier.ToString()),
+                            StringComparer.Ordinal);
 
-                    if (pass == 0 && info.PinCoords.Count > 0)
-                    {
-                        PointD anchorPin;
-                        if (!info.PinCoords.TryGetValue(config.SupplyPins[0].Trim(), out anchorPin))
-                            anchorPin = info.PinCoords.Values.OrderBy(pt => pt.X).ThenByDescending(pt => pt.Y).First();
+                        PointD currentOrigin = origin;
+                        Function host = null;
+                        Function[] addedFuncs = null;
+                        InsertedSafetyMacroInfo info = null;
+                        bool insertOk = true;
 
-                        double maxUpY = info.PinCoords.Values.Max(pt => pt.Y);
-                        double desiredAnchorX = Snap(Math.Max(minPinX, anchorPin.X), grid);
-                        double desiredTopY = Snap(targetTopY, grid);
-                        double dx = desiredAnchorX - anchorPin.X;
-                        double dy = desiredTopY - maxUpY;
-
-                        if (Math.Abs(dx) > Tolerance || Math.Abs(dy) > Tolerance)
+                        for (int pass = 0; pass < 2; pass++)
                         {
+                            try
+                            {
+                                new Insert().WindowMacro(macroPath, WindowMacro.Enums.RepresentationType.MultiLine, variant,
+                                    page, currentOrigin, Insert.MoveKind.Absolute, WindowMacro.Enums.NumerationMode.None);
+                                foreach (var grp in page.AllFirstLevelPlacements.OfType<Eplan.EplApi.DataModel.Group>()
+                                    .Where(g => g != null && g.IsValid && !priorIds.Contains(g.ObjectIdentifier.ToString())).ToArray())
+                                {
+                                    grp.DeepUnGroup();
+                                }
+                            }
+                            catch (BaseException)
+                            {
+                                RemoveAddedPlacements(page, priorIds);
+                                insertOk = false;
+                                break;
+                            }
+
+                            ScanAddedMacroPinsAndBounds(page, priorIds, priorFuncIds, out host, out addedFuncs, out info);
+                            if (addedFuncs.Length == 0 || host == null)
+                            {
+                                RemoveAddedPlacements(page, priorIds);
+                                insertOk = false;
+                                break;
+                            }
+
+                            if (pass == 0 && info.PinCoords.Count > 0)
+                            {
+                                PointD anchorPin;
+                                if (!TryGetMacroPin(info, config.SupplyPins[0], out anchorPin))
+                                    anchorPin = info.PinCoords.Values.OrderBy(pt => pt.X).ThenByDescending(pt => pt.Y).First();
+
+                                double maxUpY = info.PinCoords.Values.Max(pt => pt.Y);
+                                double desiredAnchorX = Snap(Math.Max(minPinX, anchorPin.X), grid);
+                                double desiredTopY = Snap(targetTopY, grid);
+                                double dx = desiredAnchorX - anchorPin.X;
+                                double dy = desiredTopY - maxUpY;
+
+                                if (Math.Abs(dx) > Tolerance || Math.Abs(dy) > Tolerance)
+                                {
+                                    RemoveAddedPlacements(page, priorIds);
+                                    currentOrigin = new PointD(currentOrigin.X + dx, currentOrigin.Y + dy);
+                                    continue;
+                                }
+                            }
+                            break;
+                        }
+
+                        if (!insertOk || info == null || host == null) continue;
+                        info.PriorIds = priorIds;
+                        info.AddedFuncs = addedFuncs;
+
+                        if (validator != null && !validator(info))
+                        {
+                            if (firstUnvalidated == null)
+                            {
+                                firstUnvalidated = info;
+                                firstUnvalidatedPath = macroPath;
+                                firstUnvalidatedVariant = variant;
+                            }
                             RemoveAddedPlacements(page, priorIds);
-                            currentOrigin = new PointD(currentOrigin.X + dx, currentOrigin.Y + dy);
                             continue;
                         }
+
+                        FinalizeInsertedSafetyMacro(page, result, config, host, addedFuncs, info, ctrlTag, ctrlDesc, minFrameLeft);
+                        return info;
                     }
-                    break;
                 }
 
+                if (firstUnvalidated != null && !config.AllowMacroFallback)
+                {
+                    string foundPins = String.Join(", ", firstUnvalidated.PinCoords.Keys.OrderBy(k => k, StringComparer.OrdinalIgnoreCase).ToArray());
+                    throw new InvalidOperationException(
+                        "Safety controller macro '" + Path.GetFileName(firstUnvalidatedPath) + "' (variant " +
+                        firstUnvalidatedVariant.ToString(CultureInfo.InvariantCulture) +
+                        ") could not map required safety pins. Discovered macro pins: [" + foundPins + "].");
+                }
+                return null;
+            }
+
+            private static void FinalizeInsertedSafetyMacro(Page page, CircuitBlockResult result,
+                SafetySystemConfig config, Function host, Function[] addedFuncs, InsertedSafetyMacroInfo info,
+                string ctrlTag, string ctrlDesc, double minFrameLeft)
+            {
                 host.Name = ctrlTag;
                 string desiredHostVis = VisibleTag(ctrlTag);
                 if (!String.IsNullOrWhiteSpace(desiredHostVis))
@@ -1990,14 +2421,18 @@ namespace EplanEngineering.Runtime
                     if (host.Name != ctrlTag) host.Name = ctrlTag;
                 }
                 host.IsMainFunction = true;
-                if (!String.IsNullOrWhiteSpace(ctrlDesc))
-                    host.Properties.FUNC_TEXT = Localized(ctrlDesc);
+                double bodyLeft = info.BodyRight > info.BodyLeft ? info.BodyLeft : host.Location.X;
+                double bodyTop = info.BodyTop > info.BodyBottom ? info.BodyTop : host.Location.Y;
+                double availLeftW = Math.Max(12.0, (bodyLeft - 6.0) - (minFrameLeft + 4.0));
+                string safeDesc = String.IsNullOrWhiteSpace(ctrlDesc)
+                    ? ""
+                    : SafetyWrapTextToWidth(ctrlDesc, availLeftW, 1.8, 3, "");
+                if (!String.IsNullOrWhiteSpace(safeDesc))
+                    host.Properties.FUNC_TEXT = Localized(safeDesc);
                 if (!String.IsNullOrWhiteSpace(config.ControllerPartNumber))
                     AttachOptionalArticle(host, config.ControllerPartNumber, "1");
 
                 int hostDtPropId = (!String.IsNullOrWhiteSpace(host.VisibleName) && host.VisibleName != "=") ? 20010 : 20006;
-                double bodyLeft = info.BodyRight > info.BodyLeft ? info.BodyLeft : host.Location.X;
-                double bodyTop = info.BodyTop > info.BodyBottom ? info.BodyTop : host.Location.Y;
                 double labelRelX = bodyLeft - host.Location.X - 6.0;
                 double labelRelTopY = bodyTop - host.Location.Y;
                 host.SwitchLocalPropertyPlacements(true);
@@ -2036,7 +2471,6 @@ namespace EplanEngineering.Runtime
                     }
                     result.Functions.Add(child);
                 }
-                return info;
             }
 
             private static void ArrangeRightLabels(Function function, double rightOffset, double topOffset,
@@ -2087,7 +2521,55 @@ namespace EplanEngineering.Runtime
             {
                 coord = new PointD(0, 0);
                 if (info == null || String.IsNullOrWhiteSpace(pinName)) return false;
-                return info.PinCoords.TryGetValue(pinName.Trim(), out coord);
+                string req = pinName.Trim();
+                if (info.PinCoords.TryGetValue(req, out coord)) return true;
+                foreach (var kv in info.PinCoords)
+                {
+                    int colon = kv.Key.LastIndexOf(':');
+                    if (colon >= 0 && colon + 1 < kv.Key.Length &&
+                        String.Equals(kv.Key.Substring(colon + 1).Trim(), req, StringComparison.OrdinalIgnoreCase))
+                    {
+                        coord = kv.Value;
+                        return true;
+                    }
+                }
+                return false;
+            }
+
+            private static bool TryResolveMacroInputPins(InsertedSafetyMacroInfo info, string[] configuredPins,
+                out PointD pCh1Send, out PointD pCh1Recv, out PointD pCh2Send, out PointD pCh2Recv)
+            {
+                pCh1Send = new PointD(0, 0);
+                pCh1Recv = new PointD(0, 0);
+                pCh2Send = new PointD(0, 0);
+                pCh2Recv = new PointD(0, 0);
+                if (info == null || info.PinCoords.Count == 0) return false;
+
+                var candidateSets = new List<string[]>();
+                if (configuredPins != null && configuredPins.Length == 4)
+                    candidateSets.Add(configuredPins);
+                // Multi-vendor dual-channel safety relay input pin conventions:
+                candidateSets.Add(new[] { "S11", "S12", "S21", "S22" });
+                candidateSets.Add(new[] { "T11", "T12", "T21", "T22" });
+                candidateSets.Add(new[] { "T1", "IN1", "T2", "IN2" });
+                candidateSets.Add(new[] { "IN1", "T1", "IN2", "T2" });
+                candidateSets.Add(new[] { "T11", "IN1", "T21", "IN2" });
+                candidateSets.Add(new[] { "S11", "IN1", "S21", "IN2" });
+                candidateSets.Add(new[] { "S11", "Y1", "S21", "Y2" });
+                candidateSets.Add(new[] { "T1", "Y1", "T2", "Y2" });
+                candidateSets.Add(new[] { "S11", "S12", "Y1", "Y2" });
+                candidateSets.Add(new[] { "Y1", "Y2", "S21", "S22" });
+
+                for (int i = 0; i < candidateSets.Count; i++)
+                {
+                    var s = candidateSets[i];
+                    if (TryGetMacroPin(info, s[0], out pCh1Send) &&
+                        TryGetMacroPin(info, s[1], out pCh1Recv) &&
+                        TryGetMacroPin(info, s[2], out pCh2Send) &&
+                        TryGetMacroPin(info, s[3], out pCh2Recv))
+                        return true;
+                }
+                return false;
             }
 
             private static void ResolveMacroResetPins(InsertedSafetyMacroInfo info, SafetySystemConfig config,
@@ -2110,12 +2592,25 @@ namespace EplanEngineering.Runtime
                     return;
                 }
 
-                if (TryGetMacroPin(info, "S34", out p1) && TryGetMacroPin(info, "S52", out p2))
+                string[][] resetAliases = new[]
                 {
-                    feedX = Math.Min(p1.X, p2.X);
-                    retX = Math.Max(p1.X, p2.X);
-                    bottomPinY = Math.Min(p1.Y, p2.Y);
-                    return;
+                    new[] { "S34", "S52" },
+                    new[] { "S33", "S34" },
+                    new[] { "Y1", "Y2" },
+                    new[] { "S33", "Y2" },
+                    new[] { "S11", "S34" },
+                    new[] { "R1", "R2" }
+                };
+                for (int i = 0; i < resetAliases.Length; i++)
+                {
+                    if (TryGetMacroPin(info, resetAliases[i][0], out p1) &&
+                        TryGetMacroPin(info, resetAliases[i][1], out p2))
+                    {
+                        feedX = Math.Min(p1.X, p2.X);
+                        retX = Math.Max(p1.X, p2.X);
+                        bottomPinY = Math.Min(p1.Y, p2.Y);
+                        return;
+                    }
                 }
 
                 string zeroPin = config.SupplyPins != null && config.SupplyPins.Length > 1 ? config.SupplyPins[1].Trim() : "A2";
@@ -2136,10 +2631,19 @@ namespace EplanEngineering.Runtime
 
             private static void PlaceCompactIndustrialSafetyRelay(Page page, CircuitBlockResult result,
                 SafetySystemConfig config, string ctrlTag, string ctrlDesc,
-                double boxLeft, double boxBottom, double boxRight, double boxTop, double coilX)
+                double boxLeft, double boxBottom, double boxRight, double boxTop, double coilX, double minFrameLeft)
             {
+                double availLeftW = (boxLeft - 4.0) - (minFrameLeft + 4.0);
+                double tagEstW = SafetyEstimateTextWidthMm(VisibleTag(ctrlTag), 2.1);
+                bool placeLabelsInsideLeft = availLeftW < Math.Max(12.0, tagEstW);
+                double descBudget = placeLabelsInsideLeft
+                    ? Math.Max(16.0, Math.Min(36.0, (boxRight - boxLeft) * 0.45))
+                    : Math.Max(12.0, availLeftW);
+                string wrappedCtrlDesc = String.IsNullOrWhiteSpace(ctrlDesc)
+                    ? "" : SafetyWrapTextToWidth(ctrlDesc, descBudget, 1.7, 3, "");
+
                 var box = AddDeviceBox(page, ctrlTag, new PointD(boxLeft, boxBottom), new PointD(boxRight, boxTop),
-                    ctrlDesc, null);
+                    wrappedCtrlDesc, null);
                 box.IsMainFunction = true;
                 if (!String.IsNullOrWhiteSpace(config.ControllerPartNumber))
                     AttachOptionalArticle(box, config.ControllerPartNumber, "1");
@@ -2148,25 +2652,53 @@ namespace EplanEngineering.Runtime
                 box.VisibleName = VisibleTag(ctrlTag);
                 if (box.Name != ctrlTag) box.Name = ctrlTag;
 
-                // Clean left-outside labels matching R05 compact safety relay style.
+                // Clean left-outside labels matching R05 compact safety relay style, clamped inside minFrameLeft + 4 mm.
                 int boxDtPropId = (!String.IsNullOrWhiteSpace(box.VisibleName) && box.VisibleName != "=") ? 20010 : 20006;
                 box.SwitchLocalPropertyPlacements(true);
                 foreach (var old in box.PropertyPlacements.ToArray())
                     if (old.IsValid) old.Remove();
 
-                double leftRelX = boxLeft - box.Location.X - 4.0;
                 double topRelY = boxTop - box.Location.Y;
-                EplanApiToolkit.AppendProperty(box, MakeProperty(boxDtPropId, 0),
-                    new PointD(leftRelX, topRelY - 6.0), 2.1, G.TextBase.JustificationType.TopRight);
-                if (!String.IsNullOrWhiteSpace(config.ControllerPartNumber))
+                double botRelY = boxBottom - box.Location.Y;
+                if (!placeLabelsInsideLeft)
                 {
-                    AnyPropertyId partProp = Properties.Function.FUNC_ARTICLE_PARTNR;
-                    partProp.Index = 1;
-                    EplanApiToolkit.AppendProperty(box, partProp,
-                        new PointD(leftRelX, topRelY - 12.0), 1.65, G.TextBase.JustificationType.TopRight);
+                    double leftRelX = boxLeft - box.Location.X - 4.0;
+                    double partH = 1.65;
+                    if (!String.IsNullOrWhiteSpace(config.ControllerPartNumber))
+                    {
+                        double pw = SafetyEstimateTextWidthMm(config.ControllerPartNumber.Trim(), partH);
+                        if (pw > availLeftW && pw > Tolerance)
+                            partH = Math.Max(1.15, partH * (availLeftW / pw));
+                    }
+                    EplanApiToolkit.AppendProperty(box, MakeProperty(boxDtPropId, 0),
+                        new PointD(leftRelX, topRelY - 6.0), 2.1, G.TextBase.JustificationType.TopRight);
+                    if (!String.IsNullOrWhiteSpace(config.ControllerPartNumber))
+                    {
+                        AnyPropertyId partProp = Properties.Function.FUNC_ARTICLE_PARTNR;
+                        partProp.Index = 1;
+                        EplanApiToolkit.AppendProperty(box, partProp,
+                            new PointD(leftRelX, topRelY - 12.0), partH, G.TextBase.JustificationType.TopRight);
+                    }
+                    EplanApiToolkit.AppendProperty(box, Properties.Function.FUNC_TEXT,
+                        new PointD(leftRelX, topRelY - 18.0), 1.7, G.TextBase.JustificationType.TopRight);
                 }
-                EplanApiToolkit.AppendProperty(box, Properties.Function.FUNC_TEXT,
-                    new PointD(leftRelX, topRelY - 18.0), 1.7, G.TextBase.JustificationType.TopRight);
+                else
+                {
+                    // Narrow left margin (e.g. 3 E-stops): anchor cleanly at minFrameLeft + 4 mm with TopLeft so zero clipping occurs.
+                    double safeLeftRelX = (minFrameLeft + 4.0) - box.Location.X;
+                    double belowRelY = botRelY - 3.0;
+                    EplanApiToolkit.AppendProperty(box, MakeProperty(boxDtPropId, 0),
+                        new PointD(safeLeftRelX, belowRelY), 1.9, G.TextBase.JustificationType.TopLeft);
+                    if (!String.IsNullOrWhiteSpace(config.ControllerPartNumber))
+                    {
+                        AnyPropertyId partProp = Properties.Function.FUNC_ARTICLE_PARTNR;
+                        partProp.Index = 1;
+                        EplanApiToolkit.AppendProperty(box, partProp,
+                            new PointD(safeLeftRelX, belowRelY - 4.0), 1.45, G.TextBase.JustificationType.TopLeft);
+                    }
+                    EplanApiToolkit.AppendProperty(box, Properties.Function.FUNC_TEXT,
+                        new PointD(safeLeftRelX, belowRelY - 8.0), 1.5, G.TextBase.JustificationType.TopLeft);
+                }
                 result.Functions.Add(box);
 
                 // Heavy industrial relay outer frame (0.25 mm black).
@@ -2274,22 +2806,58 @@ namespace EplanEngineering.Runtime
                 border.SetArea(new PointD(left, bottom), new PointD(right, top));
                 border.Pen = new G.Pen(0, 0, 1.0, 0.25, border.Pen.LineEndType);
 
-                var titleLabel = AddZoneLabel(page, title, new PointD(left + 5.0, top - 4.0), 1.85);
+                double usableTextW = Math.Max(40.0, (right - left) - 10.0);
+                double titleH = 1.85;
+                double titleEstW = SafetyEstimateTextWidthMm(title, titleH);
+                if (titleEstW > usableTextW && titleEstW > Tolerance)
+                    titleH = Math.Max(1.35, titleH * (usableTextW / titleEstW));
+                var titleLabel = AddZoneLabel(page, title, new PointD(left + 5.0, top - 4.0), titleH);
                 titleLabel.Justification = G.TextBase.JustificationType.TopLeft;
                 SetTextColor(titleLabel, 5);
 
                 double availableH = Math.Max(16.0, (top - bottom) - 16.0);
-                double lineStep = Math.Min(8.5, Math.Max(6.5, availableH / Math.Max(1, bullets.Count)));
+                double rowH = 1.5;
+                var wrappedBullets = new List<Tuple<string, int>>();
+                int totalLines = 0;
                 for (int i = 0; i < bullets.Count; i++)
                 {
-                    double y = top - 12.5 - i * lineStep;
-                    if (y < bottom + 3.0) break;
-                    string line = bullets[i];
-                    if (!line.StartsWith("·", StringComparison.Ordinal) && !line.StartsWith("-", StringComparison.Ordinal))
-                        line = "· " + line;
-                    var rowLabel = AddZoneLabel(page, line, new PointD(left + 5.0, y), 1.5);
+                    string raw = bullets[i];
+                    if (!raw.StartsWith("·", StringComparison.Ordinal) && !raw.StartsWith("-", StringComparison.Ordinal))
+                        raw = "· " + raw;
+                    string wrapped = SafetyWrapTextToWidth(raw, usableTextW, rowH, 3, "  ");
+                    int lc = wrapped.Split(new[] { '\n' }).Length;
+                    wrappedBullets.Add(Tuple.Create(wrapped, lc));
+                    totalLines += lc;
+                }
+                if (totalLines > bullets.Count && totalLines * 3.6 + Math.Max(0, bullets.Count - 1) * 1.5 > availableH)
+                {
+                    rowH = 1.25;
+                    wrappedBullets.Clear();
+                    totalLines = 0;
+                    for (int i = 0; i < bullets.Count; i++)
+                    {
+                        string raw = bullets[i];
+                        if (!raw.StartsWith("·", StringComparison.Ordinal) && !raw.StartsWith("-", StringComparison.Ordinal))
+                            raw = "· " + raw;
+                        string wrapped = SafetyWrapTextToWidth(raw, usableTextW, rowH, 3, "  ");
+                        int lc = wrapped.Split(new[] { '\n' }).Length;
+                        wrappedBullets.Add(Tuple.Create(wrapped, lc));
+                        totalLines += lc;
+                    }
+                }
+
+                double singleLineStep = totalLines == bullets.Count
+                    ? Math.Min(8.5, Math.Max(6.5, availableH / Math.Max(1, bullets.Count)))
+                    : Math.Min(4.8, Math.Max(2.8, (availableH - Math.Max(0, bullets.Count - 1) * 1.4) / Math.Max(1, totalLines)));
+                double bulletGap = totalLines == bullets.Count ? 0.0 : 1.4;
+                double cursorY = top - 12.5;
+                for (int i = 0; i < wrappedBullets.Count; i++)
+                {
+                    if (cursorY < bottom + 3.0) break;
+                    var rowLabel = AddZoneLabel(page, wrappedBullets[i].Item1, new PointD(left + 5.0, cursorY), rowH);
                     rowLabel.Justification = G.TextBase.JustificationType.TopLeft;
                     SetTextColor(rowLabel, 5);
+                    cursorY -= wrappedBullets[i].Item2 * singleLineStep + bulletGap;
                 }
             }
 
@@ -2321,20 +2889,40 @@ namespace EplanEngineering.Runtime
                 double stationWidth = ch2Offset + laneGap;
                 double stationStep = SnapUp(stationWidth + 12.0, grid);
 
+                string ctrlTag = config.ControllerTag.Trim();
+                string ctrlDesc = String.IsNullOrWhiteSpace(config.ControllerDescription)
+                    ? "安全继电器" : config.ControllerDescription.Trim();
+                string[] relayInPins = plan.RelayInputPins ?? ResolveRelayInputPins(config);
+
                 double railFeedX = SnapUp(plan.Left + 8.0, grid);
-                double boxLeft = SnapUp(plan.Left + (nE == 1 ? 36.0 : (nE == 2 ? 16.0 : 12.0)), grid);
+                double tagEstW = SafetyEstimateTextWidthMm(VisibleTag(ctrlTag), 2.1);
+                double partEstW = String.IsNullOrWhiteSpace(config.ControllerPartNumber)
+                    ? 0.0 : SafetyEstimateTextWidthMm(config.ControllerPartNumber.Trim(), 1.65);
+                double desiredLeftOffset = Math.Min(32.0, Math.Max(16.0, 4.0 + Math.Max(tagEstW, Math.Min(partEstW, 20.0)) + 6.0));
+                double boxLeft;
+                if (nE == 1)
+                    boxLeft = SnapUp(plan.Left + Math.Max(36.0, desiredLeftOffset), grid);
+                else if (nE == 2)
+                    boxLeft = SnapUp(plan.Left + Math.Min(24.0, Math.Max(16.0, desiredLeftOffset)), grid);
+                else
+                    boxLeft = SnapUp(plan.Left + 12.0, grid);
                 double supX = Snap(boxLeft + 8.0, grid);
                 double baseStationX = Snap(supX + 20.0, grid);
                 double lastStationEndX = baseStationX + (nE - 1) * stationStep + stationWidth;
                 double boxRight = SnapUp(Math.Max(boxLeft + 80.0, lastStationEndX + 8.0), grid);
 
-                string ctrlTag = config.ControllerTag.Trim();
-                string ctrlDesc = String.IsNullOrWhiteSpace(config.ControllerDescription)
-                    ? "安全继电器" : config.ControllerDescription.Trim();
-
-                // Try vendor RT=1 macro first and scan its exact pin coordinates; otherwise draw compact industrial relay.
+                // Try vendor RT=1 macro first (probing variants 0..15 and multi-vendor input pin aliases).
+                // Never commit a macro whose required E-stop input pins cannot be mapped!
+                double macroMinPinX = Math.Max(railFeedX + 16.0, SnapUp(plan.Left + 4.0 + Math.Min(24.0, Math.Max(tagEstW, partEstW)) + 14.0, grid));
+                double maxMacroPinX = SnapDown(plan.Right - Math.Max(120.0, nOut * 20.0 + 48.0), grid);
+                if (macroMinPinX > maxMacroPinX) macroMinPinX = railFeedX + 16.0;
                 var macroInfo = TryInsertSafetyRelayMacro(page, result, config, ctrlTag, ctrlDesc,
-                    new PointD(boxLeft, boxTop), boxTop, railFeedX + 16.0, grid);
+                    new PointD(boxLeft, boxTop), boxTop, macroMinPinX, grid, plan.Left,
+                    info =>
+                    {
+                        PointD t1, t2, t3, t4;
+                        return TryResolveMacroInputPins(info, relayInPins, out t1, out t2, out t3, out t4);
+                    });
                 bool placedMacro = macroInfo != null;
 
                 double a1X = supX;
@@ -2373,10 +2961,7 @@ namespace EplanEngineering.Runtime
                     }
 
                     PointD pS11, pS12, pS21, pS22;
-                    if (TryGetMacroPin(macroInfo, DefaultRelayCh1Send, out pS11) &&
-                        TryGetMacroPin(macroInfo, DefaultRelayCh1Recv, out pS12) &&
-                        TryGetMacroPin(macroInfo, DefaultRelayCh2Send, out pS21) &&
-                        TryGetMacroPin(macroInfo, DefaultRelayCh2Recv, out pS22))
+                    if (TryResolveMacroInputPins(macroInfo, relayInPins, out pS11, out pS12, out pS21, out pS22))
                     {
                         hasMacroInputPins = true;
                         macroS11X = pS11.X;
@@ -2409,11 +2994,19 @@ namespace EplanEngineering.Runtime
                         lastStationEndX = baseStationX + (nE - 1) * stationStep + stationWidth;
                         boxRight = Math.Max(boxRight, SnapUp(lastStationEndX + 8.0, grid));
                     }
+                    else
+                    {
+                        // Defensive rollback: never leave E-stop chains electrically disconnected!
+                        RollbackSafetyMacro(page, result, macroInfo);
+                        placedMacro = false;
+                        if (!config.AllowMacroFallback)
+                            throw new InvalidOperationException("Safety relay macro did not expose required dual-channel input pins.");
+                    }
                 }
-                else
+                if (!placedMacro)
                 {
                     PlaceCompactIndustrialSafetyRelay(page, result, config, ctrlTag, ctrlDesc,
-                        boxLeft, boxBottom, boxRight, boxTop, supX);
+                        boxLeft, boxBottom, boxRight, boxTop, supX, plan.Left);
                 }
 
                 // Upper-left dual-channel E-stop input chain strictly below top +24V supply rail.
@@ -2491,19 +3084,25 @@ namespace EplanEngineering.Runtime
                             stopDesc, cableY, crossings);
                     }
 
-                    var c1 = AddEmergencyStop(page, stopTag, new PointD(xA, contactY), stopDesc + " CH1",
+                    double estopLblOffset = 3.5;
+                    double maxEstopLblW = Math.Max(8.5, laneGap - estopLblOffset - 1.5);
+                    double estopLblH = maxEstopLblW < 12.0 ? 1.15 : 1.35;
+                    string ch1DescWrapped = SafetyWrapTextToWidth(stopDesc + " CH1", maxEstopLblW, estopLblH, 2, "");
+                    string ch2DescWrapped = SafetyWrapTextToWidth(stopDesc + " CH2", maxEstopLblW, estopLblH, 2, "");
+
+                    var c1 = AddEmergencyStop(page, stopTag, new PointD(xA, contactY), ch1DescWrapped,
                         stop.PartNumber, stop.Channel1Pins, main: true);
                     PointD up1, down1;
                     AlignVerticalTwoPin(c1, xA, contactY, stop.Channel1Pins[0].Trim(), stop.Channel1Pins[1].Trim(), out up1, out down1);
                     if (String.IsNullOrWhiteSpace(stop.PartNumber)) MarkPending(c1, stopDesc + " CH1", new PointD(3, -4));
-                    ArrangeRightLabels(c1, 4.5, 6.5, 3.0, 1.4, !String.IsNullOrWhiteSpace(stop.PartNumber));
+                    ArrangeRightLabels(c1, estopLblOffset, 6.5, 2.8, estopLblH, !String.IsNullOrWhiteSpace(stop.PartNumber));
                     result.Functions.Add(c1);
 
-                    var c2 = AddEmergencyStop(page, stopTag, new PointD(xC, contactY), stopDesc + " CH2",
+                    var c2 = AddEmergencyStop(page, stopTag, new PointD(xC, contactY), ch2DescWrapped,
                         null, stop.Channel2Pins, main: false);
                     PointD up2, down2;
                     AlignVerticalTwoPin(c2, xC, contactY, stop.Channel2Pins[0].Trim(), stop.Channel2Pins[1].Trim(), out up2, out down2);
-                    ArrangeRightLabels(c2, 4.5, 5.5, 3.0, 1.4, false);
+                    ArrangeRightLabels(c2, estopLblOffset, 5.5, 2.8, estopLblH, false);
                     result.Functions.Add(c2);
 
                     AddCorner(page, new PointD(xA, loopTopY), true, false);
@@ -2521,7 +3120,7 @@ namespace EplanEngineering.Runtime
                         fieldLeft, fieldBoxBottom, fieldRight, fieldBoxTop, stopDesc);
                 }
 
-                // Route macro real pins (S11/S12/S21/S22) onto E-stop chain via non-colliding orthogonal doglegs,
+                // Route macro real pins onto E-stop chain via non-colliding orthogonal doglegs,
                 // or place procedural compact relay DCP pins directly aligned with lanes.
                 if (hasMacroInputPins)
                 {
@@ -2530,13 +3129,13 @@ namespace EplanEngineering.Runtime
                     ConnectPinToLane(page, macroS21X, firstXC, Snap(trackBaseY + 2.0 * grid, grid));
                     ConnectPinToLane(page, macroS22X, lastXD, Snap(trackBaseY + 3.0 * grid, grid));
                 }
-                else if (!placedMacro)
+                else
                 {
                     PlaceBoxPin(page, result, ctrlTag, config.SupplyPins[0].Trim(), new PointD(a1X, relayTopY), true);
-                    PlaceBoxPin(page, result, ctrlTag, DefaultRelayCh1Send, new PointD(firstXA, relayTopY), true);
-                    PlaceBoxPin(page, result, ctrlTag, DefaultRelayCh1Recv, new PointD(lastXB, relayTopY), true);
-                    PlaceBoxPin(page, result, ctrlTag, DefaultRelayCh2Send, new PointD(firstXC, relayTopY), true);
-                    PlaceBoxPin(page, result, ctrlTag, DefaultRelayCh2Recv, new PointD(lastXD, relayTopY), true);
+                    PlaceBoxPin(page, result, ctrlTag, relayInPins[0], new PointD(firstXA, relayTopY), true);
+                    PlaceBoxPin(page, result, ctrlTag, relayInPins[1], new PointD(lastXB, relayTopY), true);
+                    PlaceBoxPin(page, result, ctrlTag, relayInPins[2], new PointD(firstXC, relayTopY), true);
+                    PlaceBoxPin(page, result, ctrlTag, relayInPins[3], new PointD(lastXD, relayTopY), true);
                     PlaceBoxPin(page, result, ctrlTag, config.SupplyPins[1].Trim(), new PointD(a2X, relayBottomY), false);
                 }
 
@@ -2855,11 +3454,12 @@ namespace EplanEngineering.Runtime
                         stopDesc);
                 }
 
-                // Relay dual-channel input pins (S11 -> first CH1 entry, last CH1 return -> S12; S21/S22 for CH2).
-                PlaceBoxPin(page, result, ctrlTag, DefaultRelayCh1Send, new PointD(firstXA, boxTop), true);
-                PlaceBoxPin(page, result, ctrlTag, DefaultRelayCh1Recv, new PointD(lastXB, boxTop), true);
-                PlaceBoxPin(page, result, ctrlTag, DefaultRelayCh2Send, new PointD(firstXC, boxTop), true);
-                PlaceBoxPin(page, result, ctrlTag, DefaultRelayCh2Recv, new PointD(lastXD, boxTop), true);
+                // Relay dual-channel input pins (configured RelayInputPins -> CH1/CH2 chain endpoints).
+                string[] combRelayPins = plan.RelayInputPins ?? ResolveRelayInputPins(config);
+                PlaceBoxPin(page, result, ctrlTag, combRelayPins[0], new PointD(firstXA, boxTop), true);
+                PlaceBoxPin(page, result, ctrlTag, combRelayPins[1], new PointD(lastXB, boxTop), true);
+                PlaceBoxPin(page, result, ctrlTag, combRelayPins[2], new PointD(firstXC, boxTop), true);
+                PlaceBoxPin(page, result, ctrlTag, combRelayPins[3], new PointD(lastXD, boxTop), true);
 
                 // Upper-middle: Controller power supply (A1 / A2).
                 double sup1X = Snap(lastXD + 24.0, grid);
@@ -3009,12 +3609,13 @@ namespace EplanEngineering.Runtime
                 if (dryCh1Pairs.Count > 0)
                 {
                     int idx = detail.DryChainIndex;
-                    string ch1InNet = idx == 0 ? plan.ChainCh1FeedNet : "SAFETY_CH1_P" + idx.ToString(CultureInfo.InvariantCulture);
+                    string chainPrefix = String.IsNullOrWhiteSpace(plan.ChainNetPrefix) ? "SAFETY" : plan.ChainNetPrefix;
+                    string ch1InNet = idx == 0 ? plan.ChainCh1FeedNet : chainPrefix + "_CH1_P" + idx.ToString(CultureInfo.InvariantCulture);
                     string ch1OutNet = idx == plan.DryChainPageCount - 1 ? plan.ChainCh1ReturnNet
-                        : "SAFETY_CH1_P" + (idx + 1).ToString(CultureInfo.InvariantCulture);
-                    string ch2InNet = idx == 0 ? plan.ChainCh2FeedNet : "SAFETY_CH2_P" + idx.ToString(CultureInfo.InvariantCulture);
+                        : chainPrefix + "_CH1_P" + (idx + 1).ToString(CultureInfo.InvariantCulture);
+                    string ch2InNet = idx == 0 ? plan.ChainCh2FeedNet : chainPrefix + "_CH2_P" + idx.ToString(CultureInfo.InvariantCulture);
                     string ch2OutNet = idx == plan.DryChainPageCount - 1 ? plan.ChainCh2ReturnNet
-                        : "SAFETY_CH2_P" + (idx + 1).ToString(CultureInfo.InvariantCulture);
+                        : chainPrefix + "_CH2_P" + (idx + 1).ToString(CultureInfo.InvariantCulture);
 
                     double leftIpX = Snap(plan.Left + 8.0, grid);
                     double rightIpX = hasLightCurtain
@@ -3123,28 +3724,34 @@ namespace EplanEngineering.Runtime
                 }
 
                 // CH1 contact (main function) on lane xA -> U-turn at loopReturnY -> up lane xB.
+                string ch1DescWrapped = SafetyWrapTextToWidth(description + " CH1", 12.0, 1.3, 2, "");
+                string ch2DescWrapped = SafetyWrapTextToWidth(description + " CH2", 7.5, 1.15, 2, "");
                 Function c1 = isEStop
-                    ? AddEmergencyStop(page, deviceTag, new PointD(xA, fieldContactY), description + " CH1",
+                    ? AddEmergencyStop(page, deviceTag, new PointD(xA, fieldContactY), ch1DescWrapped,
                         partNumber, ch1Pins, main: true)
                     : PlaceDevice(page, deviceTag, "IEC_symbol", "O", 0, new PointD(xA, fieldContactY),
-                        description + " CH1", partNumber, ch1Pins, main: true);
+                        ch1DescWrapped, partNumber, ch1Pins, main: true);
                 PointD up1, down1;
                 AlignVerticalTwoPin(c1, xA, fieldContactY, ch1Pins[0].Trim(), ch1Pins[1].Trim(), out up1, out down1);
                 if (String.IsNullOrWhiteSpace(partNumber)) MarkPending(c1, description, new PointD(3, -5));
-                ArrangeLeftLabels(c1, isEStop ? -12.0 : -6.0, 4.5, 2.6, 1.4);
+                ArrangeLeftLabels(c1, isEStop ? -11.0 : -5.5, 4.5, 2.5, 1.3);
                 result.Functions.Add(c1);
                 AddCorner(page, new PointD(xA, loopReturnY), true, true);
                 AddCorner(page, new PointD(xB, loopReturnY), false, true);
 
                 // CH2 contact (auxiliary function of same device) on lane xC -> U-turn at loopReturnY -> up lane xD.
+                // Keep CH2 label strictly between xC and xD (right of xC for E-stops so it clears xB and mushroom head).
                 Function c2 = isEStop
-                    ? AddEmergencyStop(page, deviceTag, new PointD(xC, fieldContactY), description + " CH2",
+                    ? AddEmergencyStop(page, deviceTag, new PointD(xC, fieldContactY), ch2DescWrapped,
                         null, ch2Pins, main: false)
                     : PlaceDevice(page, deviceTag, "IEC_symbol", "O", 0, new PointD(xC, fieldContactY),
-                        description + " CH2", null, ch2Pins, main: false);
+                        ch2DescWrapped, null, ch2Pins, main: false);
                 PointD up2, down2;
                 AlignVerticalTwoPin(c2, xC, fieldContactY, ch2Pins[0].Trim(), ch2Pins[1].Trim(), out up2, out down2);
-                ArrangeLeftLabels(c2, isEStop ? -12.0 : -6.0, 4.5, 2.6, 1.4);
+                if (isEStop)
+                    ArrangeRightLabels(c2, 3.5, 4.5, 2.4, 1.15, false);
+                else
+                    ArrangeLeftLabels(c2, -3.5, 4.5, 2.4, 1.15);
                 result.Functions.Add(c2);
                 AddCorner(page, new PointD(xC, loopReturnY), true, true);
                 AddCorner(page, new PointD(xD, loopReturnY), false, true);
@@ -3373,23 +3980,22 @@ namespace EplanEngineering.Runtime
                 double grid = plan.Grid;
                 double boxBottom = Snap(plan.Bottom + 92.0, grid);
                 double boxTop = Snap(boxBottom + 24.0, grid);
-                double boxLeft = Snap(plan.Left + 12.0, grid);
-                double boxRight = Snap(plan.Right - 12.0, grid);
+                double lowerLeft = Snap(plan.Left + 12.0, grid);
+                double lowerRight = Snap(plan.Right - 12.0, grid);
 
                 string ctrlTag = config.ControllerTag.Trim();
                 string ctrlDesc = String.IsNullOrWhiteSpace(config.ControllerDescription)
                     ? "安全继电器" : config.ControllerDescription.Trim();
-                PlaceStyledDeviceBox(page, result, ctrlTag, boxLeft, boxBottom, boxRight, boxTop,
-                    ctrlDesc, config.ControllerPartNumber, true);
+                string[] relayInPins = plan.RelayInputPins ?? ResolveRelayInputPins(config);
 
                 // Collect upper pins for relay: dry-contact chain pins + light curtain OSSD pins + supply pins.
                 var upperPins = new List<Tuple<string, string, string>>();
                 if (plan.DryChainPageCount > 0)
                 {
-                    upperPins.Add(Tuple.Create(DefaultRelayCh1Send, plan.ChainCh1FeedNet, "relay.ch1.send"));
-                    upperPins.Add(Tuple.Create(DefaultRelayCh1Recv, plan.ChainCh1ReturnNet, "relay.ch1.recv"));
-                    upperPins.Add(Tuple.Create(DefaultRelayCh2Send, plan.ChainCh2FeedNet, "relay.ch2.send"));
-                    upperPins.Add(Tuple.Create(DefaultRelayCh2Recv, plan.ChainCh2ReturnNet, "relay.ch2.recv"));
+                    upperPins.Add(Tuple.Create(relayInPins[0], plan.ChainCh1FeedNet, "relay.ch1.send"));
+                    upperPins.Add(Tuple.Create(relayInPins[1], plan.ChainCh1ReturnNet, "relay.ch1.recv"));
+                    upperPins.Add(Tuple.Create(relayInPins[2], plan.ChainCh2FeedNet, "relay.ch2.send"));
+                    upperPins.Add(Tuple.Create(relayInPins[3], plan.ChainCh2ReturnNet, "relay.ch2.recv"));
                 }
                 for (int i = 0; i < plan.LightCurtains.Length; i++)
                 {
@@ -3403,16 +4009,147 @@ namespace EplanEngineering.Runtime
                 upperPins.Add(Tuple.Create(config.SupplyPins[1].Trim(), config.ZeroNet.Trim(), "controller.zero"));
 
                 bool hasFeedbackLoop = !String.IsNullOrWhiteSpace(config.ResetButtonTag) || plan.EdmContacts.Length > 0;
-                double feedbackReserve = hasFeedbackLoop ? 80.0 : 12.0;
+
+                // Elastic box width sized from actual pin span instead of stretching 336 mm across the sheet.
+                double maxBoxW = lowerRight - lowerLeft;
+                double pinSpanW = Math.Max(64.0, Math.Max(0, upperPins.Count - 1) * 20.0 + 24.0);
+                double feedbackW = hasFeedbackLoop ? 72.0 : 0.0;
+                double desiredW = Math.Min(maxBoxW, SnapUp(Math.Max(96.0, pinSpanW + feedbackW), grid));
+                double boxLeft = Snap(lowerLeft + (maxBoxW - desiredW) / 2.0, grid);
+                if (boxLeft < lowerLeft) boxLeft = lowerLeft;
+                double boxRight = Snap(boxLeft + desiredW, grid);
+                if (boxRight > lowerRight)
+                {
+                    boxRight = lowerRight;
+                    boxLeft = SnapDown(boxRight - desiredW, grid);
+                }
+
+                // Attempt vendor RT=1 macro insertion first (validating that all required input/supply pins resolve).
+                var macroInfo = TryInsertSafetyRelayMacro(page, result, config, ctrlTag, ctrlDesc,
+                    new PointD(boxLeft, boxTop), boxTop, lowerLeft + 16.0, grid, plan.Left,
+                    info =>
+                    {
+                        if (plan.DryChainPageCount > 0)
+                        {
+                            PointD c1s, c1r, c2s, c2r;
+                            if (!TryResolveMacroInputPins(info, relayInPins, out c1s, out c1r, out c2s, out c2r))
+                                return false;
+                        }
+                        PointD supA1, supA2;
+                        if (!TryGetMacroPin(info, config.SupplyPins[0], out supA1) ||
+                            !TryGetMacroPin(info, config.SupplyPins[1], out supA2))
+                            return false;
+                        for (int i = 0; i < plan.LightCurtains.Length; i++)
+                        {
+                            string p1 = plan.LightCurtains.Length == 1 ? "OSSD1" : "LC" + (i + 1).ToString(CultureInfo.InvariantCulture) + "_1";
+                            string p2 = plan.LightCurtains.Length == 1 ? "OSSD2" : "LC" + (i + 1).ToString(CultureInfo.InvariantCulture) + "_2";
+                            PointD o1, o2;
+                            if (!TryGetMacroPin(info, p1, out o1) || !TryGetMacroPin(info, p2, out o2))
+                                return false;
+                        }
+                        return true;
+                    });
+
+                if (macroInfo != null)
+                {
+                    double macroTopY = macroInfo.BodyTop > macroInfo.BodyBottom ? Snap(macroInfo.BodyTop, grid) : boxTop;
+                    double macroBottomY = macroInfo.BodyTop > macroInfo.BodyBottom ? Snap(macroInfo.BodyBottom, grid) : boxBottom;
+                    double ipY = Snap(macroTopY + 32.0, grid);
+                    double downIpY = Snap(macroBottomY - 24.0, grid);
+
+                    PointD c1s = new PointD(0, 0), c1r = new PointD(0, 0), c2s = new PointD(0, 0), c2r = new PointD(0, 0);
+                    if (plan.DryChainPageCount > 0)
+                        TryResolveMacroInputPins(macroInfo, relayInPins, out c1s, out c1r, out c2s, out c2r);
+
+                    var usedUpXs = new HashSet<double>();
+                    for (int i = 0; i < upperPins.Count; i++)
+                    {
+                        PointD pt;
+                        if (plan.DryChainPageCount > 0 && i == 0) pt = c1s;
+                        else if (plan.DryChainPageCount > 0 && i == 1) pt = c1r;
+                        else if (plan.DryChainPageCount > 0 && i == 2) pt = c2s;
+                        else if (plan.DryChainPageCount > 0 && i == 3) pt = c2r;
+                        else TryGetMacroPin(macroInfo, upperPins[i].Item1, out pt);
+
+                        bool facesDown = Math.Abs(pt.Y - macroBottomY) < Math.Abs(macroTopY - pt.Y) &&
+                            macroTopY - macroBottomY > 8.0;
+                        double x = Snap(pt.X, grid);
+                        if (facesDown)
+                        {
+                            var ip = AddInterruptionDown(page, upperPins[i].Item2, new PointD(x, downIpY));
+                            result.Interruptions.Add(ip);
+                            result.Ports[upperPins[i].Item3] = ip.Location;
+                            AddWireNumber(page, upperPins[i].Item2, new PointD(x, Snap((pt.Y + downIpY) / 2.0, grid)));
+                        }
+                        else
+                        {
+                            double laneX = x;
+                            while (!usedUpXs.Add(Math.Round(laneX, 2))) laneX = Snap(laneX + grid, grid);
+                            if (Math.Abs(laneX - x) > Tolerance)
+                                ConnectPinToLane(page, x, laneX, Snap(macroTopY + 8.0, grid));
+                            var ip = AddInterruptionUp(page, upperPins[i].Item2, new PointD(laneX, ipY));
+                            result.Interruptions.Add(ip);
+                            result.Ports[upperPins[i].Item3] = ip.Location;
+                            AddWireNumber(page, upperPins[i].Item2, new PointD(laneX, Snap((macroTopY + ipY) / 2.0, grid)));
+                        }
+                    }
+
+                    if (hasFeedbackLoop)
+                    {
+                        double feedX = Snap(macroInfo.BodyRight - 48.0, grid);
+                        double retX = Snap(macroInfo.BodyRight - 8.0, grid);
+                        double pinY = macroBottomY;
+                        ResolveMacroResetPins(macroInfo, config, feedX, retX, macroBottomY, out feedX, out retX, out pinY);
+                        bool loopAtTop = Math.Abs(pinY - macroTopY) <= Math.Abs(pinY - macroBottomY);
+                        if (loopAtTop)
+                        {
+                            DrawEdmResetLoopOnRelay(page, result, config, plan, ctrlTag, feedX, retX, pinY, false);
+                        }
+                        else
+                        {
+                            double edmBottomY = SnapUp(Math.Max(plan.Bottom + 44.0, pinY - 36.0), grid);
+                            AddCorner(page, new PointD(feedX, edmBottomY), true, true);
+                            AddCorner(page, new PointD(retX, edmBottomY), false, true);
+                            var loopItems = new List<Tuple<bool, string, string, string[], string>>();
+                            if (!String.IsNullOrWhiteSpace(config.ResetButtonTag))
+                                loopItems.Add(Tuple.Create(true, config.ResetButtonTag.Trim(), "安全手动复位",
+                                    config.ResetButtonPins, config.ResetButtonPart));
+                            for (int i = 0; i < plan.EdmContacts.Length; i++)
+                            {
+                                var edm = plan.EdmContacts[i];
+                                loopItems.Add(Tuple.Create(false, edm.ContactorTag.Trim(),
+                                    String.IsNullOrWhiteSpace(edm.Description) ? "EDM 强制导向反馈" : edm.Description.Trim(),
+                                    edm.Pins, (string)null));
+                            }
+                            for (int i = 0; i < loopItems.Count; i++)
+                            {
+                                double cy = Snap(pinY - 12.0 - (i / 2) * 12.0, grid);
+                                if (cy <= edmBottomY + 4.0) break;
+                                double cx = (i % 2 == 0) ? retX : feedX;
+                                PlaceEdmOrResetContact(page, result, loopItems[i].Item1, loopItems[i].Item2,
+                                    loopItems[i].Item3, loopItems[i].Item4, loopItems[i].Item5, cx, cy, (retX - feedX) < 28.0);
+                            }
+                        }
+                    }
+
+                    DrawRelayLowerOutputsAndWarning(page, result, config, plan, detail.OutputZones,
+                        lowerLeft, Math.Min(boxBottom, macroBottomY), lowerRight);
+                    return result;
+                }
+
+                PlaceStyledDeviceBox(page, result, ctrlTag, boxLeft, boxBottom, boxRight, boxTop,
+                    ctrlDesc, config.ControllerPartNumber, true);
+
+                double feedbackReserve = hasFeedbackLoop ? 72.0 : 8.0;
                 double upperAreaRight = SnapDown(boxRight - feedbackReserve, grid);
                 double[] pinXs = AutoColumns(boxLeft + 8.0, upperAreaRight, upperPins.Count, grid, 16.0, 28.0, 4.0);
-                double ipY = Snap(boxTop + 32.0, grid);
+                double stdIpY = Snap(boxTop + 32.0, grid);
 
                 for (int i = 0; i < upperPins.Count; i++)
                 {
                     double x = pinXs[i];
                     PlaceBoxPin(page, result, ctrlTag, upperPins[i].Item1, new PointD(x, boxTop), true);
-                    var ip = AddInterruptionUp(page, upperPins[i].Item2, new PointD(x, ipY));
+                    var ip = AddInterruptionUp(page, upperPins[i].Item2, new PointD(x, stdIpY));
                     result.Interruptions.Add(ip);
                     result.Ports[upperPins[i].Item3] = ip.Location;
                     AddWireNumber(page, upperPins[i].Item2, new PointD(x, Snap(boxTop + 16.0, grid)));
@@ -3420,23 +4157,26 @@ namespace EplanEngineering.Runtime
 
                 if (hasFeedbackLoop)
                 {
-                    double loopFeedX = Snap(upperAreaRight + 16.0, grid);
+                    double loopFeedX = Snap(upperAreaRight + 12.0, grid);
                     double loopRetX = Snap(Math.Min(boxRight - 12.0, loopFeedX + 44.0), grid);
                     DrawEdmResetLoopOnRelay(page, result, config, plan, ctrlTag, loopFeedX, loopRetX, boxTop);
                 }
 
                 DrawRelayLowerOutputsAndWarning(page, result, config, plan, detail.OutputZones,
-                    boxLeft, boxBottom, boxRight);
+                    lowerLeft, boxBottom, lowerRight);
                 return result;
             }
 
             private static void DrawEdmResetLoopOnRelay(Page page, CircuitBlockResult result,
                 SafetySystemConfig config, ResolvedPlan plan, string ctrlTag,
-                double loopFeedX, double loopRetX, double boxTop)
+                double loopFeedX, double loopRetX, double boxTop, bool placePins = true)
             {
                 double grid = plan.Grid;
-                PlaceBoxPin(page, result, ctrlTag, config.ResetLoopPins[0].Trim(), new PointD(loopFeedX, boxTop), true);
-                PlaceBoxPin(page, result, ctrlTag, config.ResetLoopPins[1].Trim(), new PointD(loopRetX, boxTop), true);
+                if (placePins)
+                {
+                    PlaceBoxPin(page, result, ctrlTag, config.ResetLoopPins[0].Trim(), new PointD(loopFeedX, boxTop), true);
+                    PlaceBoxPin(page, result, ctrlTag, config.ResetLoopPins[1].Trim(), new PointD(loopRetX, boxTop), true);
+                }
 
                 var loopItems = new List<Tuple<bool, string, string, string[], string>>();
                 if (!String.IsNullOrWhiteSpace(config.ResetButtonTag))
@@ -3635,55 +4375,130 @@ namespace EplanEngineering.Runtime
                     .ToList();
                 double rightReserve = drawEdmBranch ? 56.0 : 0.0;
                 if (inlineZones.Count > 0) rightReserve = Math.Max(rightReserve, 68.0);
-                double plcRight = SnapDown(boxRight - rightReserve, grid);
-                if (plcRight - boxLeft < 120.0) plcRight = boxRight;
+                double maxPlcRight = SnapDown(boxRight - rightReserve, grid);
+                if (maxPlcRight - boxLeft < 120.0) maxPlcRight = boxRight;
 
-                PlacePlcBox(page, result, config, boxLeft, boxBottom, plcRight, boxTop, detail.IsPrimaryControllerPage);
+                // Elastic PLCC width sized from actual upper/lower pin count instead of stretching 336 mm.
+                int maxSidePins = Math.Max(1, Math.Max(upperEntries.Count, lowerEntries.Count));
+                double desiredPlcW = SnapUp(Math.Max(96.0, Math.Max(0, maxSidePins - 1) * 20.0 + 32.0), grid);
+                double plcLeft = boxLeft;
+                double plcRight = Math.Min(maxPlcRight, Snap(plcLeft + desiredPlcW, grid));
+                if (plcRight - plcLeft < 96.0) plcRight = Math.Min(boxRight, Snap(plcLeft + 96.0, grid));
 
-                if (upperEntries.Count > 0)
+                // Attempt vendor RT=1 macro on primary F-PLC controller page when configured/available.
+                InsertedSafetyMacroInfo plcMacro = null;
+                if (detail.IsPrimaryControllerPage)
                 {
-                    double minPitch = upperEntries.Count > 10 ? 12.0 : 16.0;
-                    double[] upperXs = AutoColumns(boxLeft + 8.0, plcRight - 8.0, upperEntries.Count, grid, minPitch, 28.0, 4.0);
-                    double upperIpY = Snap(boxTop + 32.0, grid);
+                    string plcDesc = String.IsNullOrWhiteSpace(config.ControllerDescription)
+                        ? "安全 PLC 模块" : config.ControllerDescription.Trim();
+                    plcMacro = TryInsertSafetyRelayMacro(page, result, config, plcTag, plcDesc,
+                        new PointD(plcLeft, boxTop), boxTop, plcLeft + 16.0, grid, plan.Left,
+                        info =>
+                        {
+                            for (int i = 0; i < upperEntries.Count; i++)
+                            {
+                                PointD pt;
+                                string fullKey = String.IsNullOrEmpty(upperEntries[i].Item1)
+                                    ? upperEntries[i].Item2 : (upperEntries[i].Item1 + ":" + upperEntries[i].Item2);
+                                if (!TryGetMacroPin(info, fullKey, out pt) && !TryGetMacroPin(info, upperEntries[i].Item2, out pt))
+                                    return false;
+                            }
+                            for (int i = 0; i < lowerEntries.Count; i++)
+                            {
+                                PointD pt;
+                                string fullKey = String.IsNullOrEmpty(lowerEntries[i].Item1)
+                                    ? lowerEntries[i].Item2 : (lowerEntries[i].Item1 + ":" + lowerEntries[i].Item2);
+                                if (!TryGetMacroPin(info, fullKey, out pt) && !TryGetMacroPin(info, lowerEntries[i].Item2, out pt))
+                                    return false;
+                            }
+                            return true;
+                        });
+                }
+
+                if (plcMacro != null)
+                {
+                    double mTop = plcMacro.BodyTop > plcMacro.BodyBottom ? Snap(plcMacro.BodyTop, grid) : boxTop;
+                    double mBottom = plcMacro.BodyTop > plcMacro.BodyBottom ? Snap(plcMacro.BodyBottom, grid) : boxBottom;
+                    if (plcMacro.BodyRight > plcMacro.BodyLeft)
+                        plcRight = Math.Max(plcRight, SnapUp(plcMacro.BodyRight, grid));
+                    double upperIpY = Snap(mTop + 32.0, grid);
+                    double lowerIpY = Snap(mBottom - 36.0, grid);
                     for (int i = 0; i < upperEntries.Count; i++)
                     {
                         var e = upperEntries[i];
-                        double x = upperXs[i];
-                        PlacePlcPin(page, result, plcTag, new PointD(x, boxTop), true,
-                            e.Item1, e.Item2, e.Item4, e.Item5, e.Item3,
-                            e.Item4 == 1 ? "BOOL" : null, e.Item7);
+                        PointD pt;
+                        string fullKey = String.IsNullOrEmpty(e.Item1) ? e.Item2 : (e.Item1 + ":" + e.Item2);
+                        if (!TryGetMacroPin(plcMacro, fullKey, out pt)) TryGetMacroPin(plcMacro, e.Item2, out pt);
+                        double x = Snap(pt.X, grid);
                         var ip = AddInterruptionUp(page, e.Item6, new PointD(x, upperIpY));
                         result.Interruptions.Add(ip);
                         result.Ports["fplc.in." + e.Item2] = ip.Location;
-                        AddWireNumber(page, e.Item6, new PointD(x, Snap(boxTop + 16.0, grid)));
+                        AddWireNumber(page, e.Item6, new PointD(x, Snap((mTop + upperIpY) / 2.0, grid)));
                     }
-                }
-
-                if (lowerEntries.Count > 0)
-                {
-                    double warnWidth = 84.0;
-                    double lowerRight = SnapDown(Math.Min(plcRight - 8.0, boxRight - warnWidth - 12.0), grid);
-                    if (lowerRight - (boxLeft + 8.0) < lowerEntries.Count * 16.0)
-                        lowerRight = plcRight - 8.0;
-                    double[] lowerXs = AutoColumns(boxLeft + 8.0, lowerRight, lowerEntries.Count, grid, 16.0, 28.0, 4.0);
-                    double lowerIpY = Snap(boxBottom - 36.0, grid);
                     for (int i = 0; i < lowerEntries.Count; i++)
                     {
                         var e = lowerEntries[i];
-                        double x = lowerXs[i];
-                        PlacePlcPin(page, result, plcTag, new PointD(x, boxBottom), false,
-                            e.Item1, e.Item2, 1, 3, e.Item3, "BOOL", e.Item5);
+                        PointD pt;
+                        string fullKey = String.IsNullOrEmpty(e.Item1) ? e.Item2 : (e.Item1 + ":" + e.Item2);
+                        if (!TryGetMacroPin(plcMacro, fullKey, out pt)) TryGetMacroPin(plcMacro, e.Item2, out pt);
+                        double x = Snap(pt.X, grid);
                         var ip = AddInterruptionDown(page, e.Item4, new PointD(x, lowerIpY), e.Item6);
                         result.Interruptions.Add(ip);
                         result.Ports["fplc.out." + e.Item2] = ip.Location;
-                        AddWireNumber(page, e.Item4, new PointD(x, Snap(boxBottom - 18.0, grid)));
+                        AddWireNumber(page, e.Item4, new PointD(x, Snap((mBottom + lowerIpY) / 2.0, grid)));
+                    }
+                    boxTop = mTop;
+                    boxBottom = mBottom;
+                }
+                else
+                {
+                    PlacePlcBox(page, result, config, plcLeft, boxBottom, plcRight, boxTop, detail.IsPrimaryControllerPage);
+
+                    if (upperEntries.Count > 0)
+                    {
+                        double minPitch = upperEntries.Count > 10 ? 12.0 : 16.0;
+                        double[] upperXs = AutoColumns(plcLeft + 8.0, plcRight - 8.0, upperEntries.Count, grid, minPitch, 28.0, 4.0);
+                        double upperIpY = Snap(boxTop + 32.0, grid);
+                        for (int i = 0; i < upperEntries.Count; i++)
+                        {
+                            var e = upperEntries[i];
+                            double x = upperXs[i];
+                            PlacePlcPin(page, result, plcTag, new PointD(x, boxTop), true,
+                                e.Item1, e.Item2, e.Item4, e.Item5, e.Item3,
+                                e.Item4 == 1 ? "BOOL" : null, e.Item7);
+                            var ip = AddInterruptionUp(page, e.Item6, new PointD(x, upperIpY));
+                            result.Interruptions.Add(ip);
+                            result.Ports["fplc.in." + e.Item2] = ip.Location;
+                            AddWireNumber(page, e.Item6, new PointD(x, Snap(boxTop + 16.0, grid)));
+                        }
+                    }
+
+                    if (lowerEntries.Count > 0)
+                    {
+                        double warnWidth = 84.0;
+                        double lowerRight = SnapDown(Math.Min(plcRight - 8.0, boxRight - warnWidth - 12.0), grid);
+                        if (lowerRight - (plcLeft + 8.0) < lowerEntries.Count * 16.0)
+                            lowerRight = plcRight - 8.0;
+                        double[] lowerXs = AutoColumns(plcLeft + 8.0, lowerRight, lowerEntries.Count, grid, 16.0, 28.0, 4.0);
+                        double lowerIpY = Snap(boxBottom - 36.0, grid);
+                        for (int i = 0; i < lowerEntries.Count; i++)
+                        {
+                            var e = lowerEntries[i];
+                            double x = lowerXs[i];
+                            PlacePlcPin(page, result, plcTag, new PointD(x, boxBottom), false,
+                                e.Item1, e.Item2, 1, 3, e.Item3, "BOOL", e.Item5);
+                            var ip = AddInterruptionDown(page, e.Item4, new PointD(x, lowerIpY), e.Item6);
+                            result.Interruptions.Add(ip);
+                            result.Ports["fplc.out." + e.Item2] = ip.Location;
+                            AddWireNumber(page, e.Item4, new PointD(x, Snap(boxBottom - 18.0, grid)));
+                        }
                     }
                 }
 
                 // Draw EDM / Reset monitoring branch on the right side of the upper zone when configured.
                 if (drawEdmBranch && plcRight < boxRight - 24.0)
                 {
-                    double edmX = Snap(plcRight + 24.0, grid);
+                    double edmX = Snap(Math.Min(boxRight - 16.0, plcRight + 24.0), grid);
                     var items = new List<Tuple<bool, string, string, string[], string>>();
                     if (!String.IsNullOrWhiteSpace(config.ResetButtonTag))
                         items.Add(Tuple.Create(true, config.ResetButtonTag.Trim(), "安全手动复位",
@@ -3707,7 +4522,8 @@ namespace EplanEngineering.Runtime
                         lastY = cy - 8.0;
                     }
                     string edmOutNet = !String.IsNullOrWhiteSpace(config.AuxMonitorNet)
-                        ? config.AuxMonitorNet.Trim() : "SAFETY_EDM_FB";
+                        ? config.AuxMonitorNet.Trim()
+                        : (String.IsNullOrWhiteSpace(plan.EdmFallbackNet) ? "SAFETY_EDM_FB" : plan.EdmFallbackNet);
                     var ipOut = AddInterruptionDown(page, edmOutNet, new PointD(edmX, Snap(Math.Max(boxTop, lastY - 12.0), grid)));
                     result.Interruptions.Add(ipOut);
                     result.Ports["fplc.edm"] = ipOut.Location;
@@ -3803,15 +4619,24 @@ namespace EplanEngineering.Runtime
                     double coilY = Snap(bottomY + 24.0, grid);
                     double ctrlContactY = Snap(Math.Min(topY - 16.0, coilY + 28.0), grid);
 
-                    // Lane 1 & 2: Redundant safety contactor coils K1 & K2.
+                    // Lane 1 & 2: Redundant safety contactor coils K1 & K2 with parameterized coil pins.
+                    string[] k1CoilPins = (zone.Contactor1CoilPins != null && zone.Contactor1CoilPins.Length == 2)
+                        ? zone.Contactor1CoilPins : new[] { "A1", "A2" };
+                    string[] k2CoilPins = (zone.Contactor2CoilPins != null && zone.Contactor2CoilPins.Length == 2)
+                        ? zone.Contactor2CoilPins : new[] { "A1", "A2" };
                     DrawContactorCoilLane(page, result, config, zone, placeRelayContact, k1Tag, zone.Contactor1Part,
-                        zone.Channel1OutputPins, feed1, coilRet, xK1Coil, topY, ctrlContactY, coilY, bottomY, "CH1");
+                        zone.Channel1OutputPins, k1CoilPins, feed1, coilRet, xK1Coil, topY, ctrlContactY, coilY, bottomY, "CH1");
                     DrawContactorCoilLane(page, result, config, zone, placeRelayContact, k2Tag, zone.Contactor2Part,
-                        zone.Channel2OutputPins, feed2, coilRet, xK2Coil, topY, ctrlContactY, coilY, bottomY, "CH2");
+                        zone.Channel2OutputPins, k2CoilPins, feed2, coilRet, xK2Coil, topY, ctrlContactY, coilY, bottomY, "CH2");
 
-                    // Lane 3 & 4: Redundant NO contacts of K1 & K2 feeding STO1 & STO2.
-                    string[] k1Pins = placeRelayContact ? new[] { "13", "14" } : zone.Channel1OutputPins;
-                    string[] k2Pins = placeRelayContact ? new[] { "23", "24" } : zone.Channel2OutputPins;
+                    // Lane 3 & 4: Redundant NO contacts of separate contactors K1 & K2 feeding STO1 & STO2.
+                    // K2 is a separate physical contactor (Contactor2Tag != Contactor1Tag), so its default primary NO contact is 13/14 (not forced to 23/24).
+                    string[] k1Pins = (zone.Contactor1ContactPins != null && zone.Contactor1ContactPins.Length == 2)
+                        ? zone.Contactor1ContactPins
+                        : (placeRelayContact ? new[] { "13", "14" } : zone.Channel1OutputPins);
+                    string[] k2Pins = (zone.Contactor2ContactPins != null && zone.Contactor2ContactPins.Length == 2)
+                        ? zone.Contactor2ContactPins
+                        : (placeRelayContact ? new[] { "13", "14" } : zone.Channel2OutputPins);
                     double outContactY = Snap((topY + bottomY) / 2.0 + 4.0, grid);
                     DrawSingleStoContactLane(page, result, grid, k1Tag, k1Pins, config.SupplyNet.Trim(), sto1, isStar,
                         zone.ZoneName.Trim() + " STO CH1", xK1Out, topY, outContactY, bottomY);
@@ -3822,7 +4647,7 @@ namespace EplanEngineering.Runtime
 
             private static void DrawContactorCoilLane(Page page, CircuitBlockResult result,
                 SafetySystemConfig config, SafetyOutputZoneSpec zone, bool placeRelayContact,
-                string contactorTag, string contactorPart, string[] ctrlPins,
+                string contactorTag, string contactorPart, string[] ctrlPins, string[] coilPins,
                 string feedNet, string coilReturnNet,
                 double x, double topY, double ctrlContactY, double coilY, double bottomY, string chLabel)
             {
@@ -3841,7 +4666,9 @@ namespace EplanEngineering.Runtime
                 var coil = AddCoil(page, contactorTag, new PointD(x, coilY),
                     zone.ZoneName.Trim() + " 安全接触器 " + chLabel, contactorPart);
                 PointD upK, downK;
-                AlignVerticalTwoPin(coil, x, coilY, "A1", "A2", out upK, out downK);
+                string cPin1 = (coilPins != null && coilPins.Length == 2) ? coilPins[0].Trim() : "A1";
+                string cPin2 = (coilPins != null && coilPins.Length == 2) ? coilPins[1].Trim() : "A2";
+                AlignVerticalTwoPin(coil, x, coilY, cPin1, cPin2, out upK, out downK);
                 if (String.IsNullOrWhiteSpace(contactorPart))
                     MarkPending(coil, zone.ZoneName.Trim() + " 安全接触器", new PointD(3, -5));
                 ArrangeLeftLabels(coil, -6, 3, 2.8, 1.4);

@@ -41,8 +41,8 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\install-skill.ps1 -Cli
 
 ~~~powershell
 python scripts/init_local_config.py --auto --dry-run
-python scripts/init_local_config.py --auto --eplan-version 2026 --template-dir $companyAssets --template $companyMaster --frame $companyFrame --parts-database $companyParts --output "$PWD/engineering-config.local.json"
-python scripts/preflight_env.py --config "$PWD/engineering-config.local.json"
+python scripts/init_local_config.py --auto --eplan-version 2026 --template-dir $companyAssets --template $companyMaster --frame $companyFrame --parts-database $companyParts --output "$PWD/.eplan-skill.local.json"
+python scripts/preflight_env.py --config "$PWD/.eplan-skill.local.json"
 ~~~
 
 `--template-dir` 只检查指定目录的直接文件。遇到多个 `.zw1` 或 `.zw9` 企业母版或多个 `.fn1` 图框时，使用 `--template` 和 `--frame` 指定，配置预览会提示歧义。部件库使用 `.alk` 与同名 `.adb` 目录。缺企业资产时用开源 R05 规则，企业母版、图框和部件库留空。EPLAN 的机器路径由实际安装探测。
@@ -54,8 +54,8 @@ python scripts/preflight_env.py --config "$PWD/engineering-config.local.json"
 安装并准备匹配的 EPLAN 原生 CLI 后，可用随技能分发的资产出图。流程只需要常规的 EPLAN 安装、许可证和环境初始化。
 
 1. 没有旧工程时，在空输出目录用 `create-seed --from-eplan-base` 创建隔离工程，或提供可用的 `.zw9` 基础模板。传 `--frame templates/frames/STANDARD_IEC_A4_LANDSCAPE.fn1 --apply-frame` 与 `--forms templates/forms/STANDARD_PANEL_4COL.f18`，按需加 `--author`、`--company`。从技能根运行命令或传入这些资产的绝对路径。
-2. 本机部件库为空时，向种子 `.elk` 运行 `sync-articles`，用公版记录在工程 `project.Articles` 中补齐匹配器件的毫米尺寸、类型号、订货号及详细 `RT=6` `.ema`。`generate-pages` 会自动补齐已有公版记录中的缺项。回读 `/800` 四列嵌入式清单，核实第 4 列“类型号”。
-3. 缺 Data Portal 交换机宏时，用 `create-2d-macro --representation schematic --category switch` 按已核实的规格离线生成 `RT=1` 原理图工业 2D 交换机面板宏。将报告中的 `switchPortAnchors` 用于 `AutoNetwork` 网络页，然后按审定规格执行 `generate-pages`。完成代表页、全部规划页及发布验收。[工作副本与原生验收](04-native-workflow-and-qa.md)
+2. 先运行 `scripts/resolve_parts.py` 闭合 `resolved-parts.json`（只读查本机 `.alk`/`.adb` + 官方 Data Portal）；**仅在 `resolve_parts.py` 返回 `needs_user_decision` 且获用户明确授权后执行**程序化详细 `RT=6` 宏生成。本机部件库为空时，向种子 `.elk` 运行 `sync-articles`，用公版记录及已解析的干净宏在工程 `project.Articles` 中补齐匹配器件的毫米尺寸、类型号、订货号及 `RT=6` `.ema`。回读 `/800` 四列嵌入式清单，核实第 4 列“类型号”。
+3. 缺 Data Portal 交换机宏时，**仅在 `resolve_parts.py` 返回 `needs_user_decision` 且获用户明确授权后执行** `create-2d-macro --representation schematic --category switch` 按已核实的规格离线生成 `RT=1` 原理图工业 2D 交换机面板宏。将报告中的 `switchPortAnchors` 用于 `AutoNetwork` 网络页（或蓝图 `fallbackMacroPath` / `fallbackAnchorsJsonPath`），然后按审定规格执行 `build-project-dsl` / `generate-pages`。完成代表页、全部规划页及发布验收。[工作副本与原生验收](04-native-workflow-and-qa.md)
 
 ## 初始化本机运行环境
 

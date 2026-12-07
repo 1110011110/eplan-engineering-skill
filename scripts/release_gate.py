@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+from collections import Counter
 from contextlib import ExitStack
 import json
 import math
@@ -109,6 +110,218 @@ NATIVE_SUBSTANCE_GATES = (
     "missingPlannedCables", "terminalRoleFailures",
 )
 
+DIAGNOSTIC_FILES = (
+    "project.pdf", "visual.json", "audit.json", "inspect.json",
+    "verify-all.json", "bom-diff.json", "source-coverage.json",
+    "eplan-check.json", "duplicate-tag-conflicts.json",
+)
+DIAGNOSTIC_DIRS = ("redlines", "png-review")
+
+
+def preserve_failed_diagnostics(scratch, target):
+    """Copy key diagnostic artifacts out of scratch before TemporaryDirectory cleanup."""
+    source = next((candidate for candidate in (scratch / "full", scratch / "review") if candidate.is_dir()), None)
+    dest = target / "failed-diagnostics"
+    copied = []
+    if source is not None:
+        for name in DIAGNOSTIC_FILES:
+            item = source / name
+            if item.is_file():
+                dest.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(item, dest / name)
+                copied.append(name)
+        for name in DIAGNOSTIC_DIRS:
+            folder = source / name
+            if folder.is_dir():
+                dest.mkdir(parents=True, exist_ok=True)
+                shutil.copytree(folder, dest / name, dirs_exist_ok=True)
+                copied.append(name + "/")
+    reports_receipt = scratch / "reports" / "build-reports.json"
+    if reports_receipt.is_file():
+        dest.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(reports_receipt, dest / "build-reports.json")
+        copied.append("build-reports.json")
+    return dest if copied else None
+
+
+def duplicate_tag_conflicting_parts(inspect_path):
+    """Detect placed functions sharing a normalized full device tag with conflicting part numbers."""
+    payload = native_result(inspect_path)
+    pages = payload.get("pages")
+    if not isinstance(pages, list):
+        return {"passed": True, "conflicts": []}
+    by_tag = {}
+    seen_ids = set()
+    for page in pages:
+        if not isinstance(page, dict):
+            continue
+        page_name = page.get("page")
+        devices = page.get("devices")
+        if not isinstance(devices, list):
+            continue
+        for device in devices:
+            if not isinstance(device, dict):
+                continue
+            if device.get("placed") is False or device.get("template") is True:
+                continue
+            symbol = str(device.get("symbol") or "").strip().upper()
+            if symbol == "PAN":
+                continue
+            raw_name = str(device.get("name") or "").strip()
+            part = str(device.get("articlePartNr") or "").strip()
+            if not raw_name or not part:
+                continue
+            tag = " ".join(raw_name.split()).upper()
+            category = str(device.get("category") or "").strip().upper()
+            if category == "TERMINAL" and ":" not in tag:
+                continue
+            object_id = str(device.get("objectId") or "").strip()
+            if object_id:
+                if object_id in seen_ids:
+                    continue
+                seen_ids.add(object_id)
+            by_tag.setdefault(tag, []).append({
+                "page": device.get("page") or page_name,
+                "name": raw_name,
+                "objectId": object_id or None,
+                "symbol": device.get("symbol"),
+                "articlePartNr": part,
+                "_partKey": part.upper(),
+            })
+    conflicts = []
+    for tag, entries in sorted(by_tag.items()):
+        distinct_parts = sorted({entry["_partKey"] for entry in entries})
+        if len(distinct_parts) > 1:
+            conflicts.append({
+                "code": "duplicateTagConflictingPart",
+                "severity": "error",
+                "deviceTag": tag,
+                "partNumbers": sorted({entry["articlePartNr"] for entry in entries}),
+                "placements": [{k: v for k, v in entry.items() if k != "_partKey"} for entry in entries],
+                "action": "Assign distinct device tags to distinct physical parts or unify the article assignment on one device.",
+            })
+    return {"passed": not conflicts, "conflicts": conflicts}
+
+
+def reconcile_json_bom(inspect_path, source_path, source_label):
+    """Reconcile native inspect.json article quantities against a JSON BOM or project-spec plan."""
+    document = json.loads(source_path.read_text(encoding="utf-8-sig"))
+    rows = None
+    if isinstance(document, list):
+        rows = document
+    elif isinstance(document, dict):
+        for key in ("bom", "items", "articles", "devices"):
+            candidate = document.get(key)
+            if isinstance(candidate, list):
+                rows = candidate
+                break
+    if rows is None:
+        if source_label == "bom-json":
+            raise GateFailure("JSON BOM source must be a list or an object with a bom/items/articles/devices array")
+        rows = []
+
+    expected = Counter()
+    unresolved = []
+    for index, row in enumerate(rows, 1):
+        if not isinstance(row, dict):
+            unresolved.append({"row": index, "reason": "invalid_bom_entry"})
+            continue
+        part = ""
+        for field in ("partNumber", "partNr", "eplanPartNumber", "orderNumber", "model", "requestedModel"):
+            value = row.get(field)
+            if isinstance(value, str) and value.strip():
+                part = value.strip().upper()
+                break
+        if not part:
+            if source_label == "bom-json":
+                unresolved.append({"row": index, "reason": "missing_part_number"})
+            continue
+        qty_raw = next((row[k] for k in ("quantity", "qty", "count") if k in row and row[k] is not None), 1)
+        if type(qty_raw) not in (int, float) or qty_raw <= 0 or (type(qty_raw) is float and not math.isfinite(qty_raw)):
+            unresolved.append({"row": index, "partNumber": part, "reason": "invalid_quantity", "value": qty_raw})
+            continue
+        expected[part] += qty_raw
+
+    payload = native_result(inspect_path)
+    articles = payload.get("articles") if isinstance(payload.get("articles"), list) else []
+    part_to_orders = {}
+    for article in articles:
+        if not isinstance(article, dict):
+            continue
+        part_nr = str(article.get("partNr") or "").strip().upper()
+        order_nr = str(article.get("orderNumber") or "").strip().upper()
+        if part_nr and order_nr:
+            part_to_orders.setdefault(part_nr, set()).add(order_nr)
+
+    actual = Counter()
+    seen_ids = set()
+    pages = payload.get("pages") if isinstance(payload.get("pages"), list) else []
+    for page in pages:
+        if not isinstance(page, dict) or not isinstance(page.get("devices"), list):
+            continue
+        for device in page["devices"]:
+            if not isinstance(device, dict):
+                continue
+            if device.get("main") is False or device.get("placed") is False or device.get("template") is True:
+                continue
+            if str(device.get("symbol") or "").strip().upper() == "PANP":
+                continue
+            object_id = str(device.get("objectId") or "").strip()
+            if object_id:
+                if object_id in seen_ids:
+                    continue
+                seen_ids.add(object_id)
+            details = device.get("articleReferenceDetails")
+            if isinstance(details, list) and details:
+                refs = details
+            else:
+                raw_refs = device.get("articleReferences") or [device.get("articlePartNr")]
+                refs = [{"partNr": ref, "quantity": 1} for ref in raw_refs if isinstance(ref, str) and ref.strip()]
+            for ref in refs:
+                if not isinstance(ref, dict):
+                    continue
+                part_nr = str(ref.get("partNr") or "").strip().upper()
+                if not part_nr:
+                    continue
+                qty = ref.get("quantity", 1)
+                if type(qty) not in (int, float) or qty <= 0 or (type(qty) is float and not math.isfinite(qty)):
+                    continue
+                key = part_nr
+                if key not in expected:
+                    mapped = [order for order in part_to_orders.get(part_nr, ()) if order in expected]
+                    if len(mapped) == 1:
+                        key = mapped[0]
+                    elif "." in part_nr and part_nr.partition(".")[2] in expected:
+                        key = part_nr.partition(".")[2]
+                actual[key] += qty
+
+    if source_label == "plan" and not expected and not unresolved:
+        return {
+            "schemaVersion": 1, "source": source_label, "mode": "plan-fallback-no-bom-rows",
+            "passed": True,
+            "bom": {"matched": [], "missingInProject": [], "extraInProject": [],
+                    "quantityMismatch": [], "unresolvedProcurement": []},
+            "counts": {"matched": 0, "missingInProject": 0, "extraInProject": 0,
+                       "quantityMismatch": 0, "unresolvedProcurement": 0},
+        }
+
+    bom = {key: [] for key in ("matched", "missingInProject", "extraInProject", "quantityMismatch")}
+    for key in sorted(expected.keys() | actual.keys()):
+        needed, found = expected[key], actual[key]
+        if not found:
+            bucket = "missingInProject"
+        elif not needed:
+            bucket = "extraInProject"
+        else:
+            bucket = "matched" if needed == found else "quantityMismatch"
+        bom[bucket].append({"partNumber": key, "expectedQuantity": needed, "projectQuantity": found})
+    bom["unresolvedProcurement"] = unresolved
+    passed = not (bom["missingInProject"] or bom["extraInProject"] or bom["quantityMismatch"] or unresolved)
+    return {
+        "schemaVersion": 1, "source": source_label, "passed": passed, "bom": bom,
+        "counts": {key: len(value) for key, value in bom.items()},
+    }
+
 
 def valid_report_quantities(quality):
     """Independently validate the evaluated native cells, even if the receipt claims success."""
@@ -164,6 +377,9 @@ def gate(args):
     launcher = args.launcher.resolve(strict=True)
     plan = args.plan.resolve(strict=True)
     workbook = args.workbook.resolve(strict=True) if args.workbook else None
+    bom_json_arg = getattr(args, "bom_json", None)
+    bom_json = bom_json_arg.resolve(strict=True) if bom_json_arg else None
+    allow_no_workbook = bool(getattr(args, "allow_no_workbook", False))
     full = args.delivery_mode == "full-release"
     target = args.output_dir.absolute()
     if target.exists() and (not target.is_dir() or any(target.iterdir())):
@@ -232,6 +448,15 @@ def gate(args):
                 native_step["exitCode"] = 2
                 native_step.setdefault("evidence", {})["reportQuality"] = quality
                 failures.append("Report quality failed: verify native page titles, report order and positive BOM row quantities")
+        inspect_json = to / "inspect.json"
+        if inspect_json.is_file():
+            tag_conflicts = duplicate_tag_conflicting_parts(inspect_json)
+            if not tag_conflicts["passed"]:
+                evidence("duplicate-tag-conflicting-part", tag_conflicts, mode=mode)
+                write_json(to / "duplicate-tag-conflicts.json", tag_conflicts)
+                native_step["exitCode"] = 2
+                native_step.setdefault("evidence", {})["duplicateTagConflictingPart"] = tag_conflicts["conflicts"]
+                failures.append("Duplicate device tag with conflicting part numbers detected")
         if source_manifest is not None:
             coverage = check_source_coverage(source_manifest, to / "inspect.json")
             evidence("source-coverage", coverage, mode=mode)
@@ -264,7 +489,7 @@ def gate(args):
         visual = to / "visual.json"
         flags = [*python("qa_pdf_visual.py"), pdf, "--schematic-pages", design_pages,
                  "--native-audit", to / "audit.json", "--jump-pages", jump_pages, "--output", visual,
-                 "--render-dir", to / "png-review"]
+                 "--render-dir", to / "png-review", "--redline-dir", to / "redlines"]
         if panel_pages:
             flags += ["--panel-pages", numbers(panel_pages, "panel")]
         references = sorted(set(deliverables["designPdfPageIndexes"]) -
@@ -278,9 +503,18 @@ def gate(args):
             bom = to / "bom-diff.json"
             record(*python("diff_bom_procurement.py"), "--inspect", to / "inspect.json", "--workbook",
                    workbook, "--fail-on-diff", "--output", bom, step="bom-reconciliation", expected=bom)
+        elif bom_json is not None or (mode == "full-release" and allow_no_workbook):
+            bom = to / "bom-diff.json"
+            source_path = bom_json if bom_json is not None else plan
+            source_label = "bom-json" if bom_json is not None else "plan"
+            bom_receipt = reconcile_json_bom(to / "inspect.json", source_path, source_label)
+            write_json(bom, bom_receipt)
+            evidence("bom-reconciliation", bom_receipt, mode=mode)
+            if not bom_receipt["passed"]:
+                raise GateFailure("JSON BOM reconciliation failed")
 
     try:
-        if full and workbook is None:
+        if full and workbook is None and bom_json is None and not allow_no_workbook:
             raise GateFailure("Full release requires the R01 workbook for BOM reconciliation")
         specification = json.loads(plan.read_text(encoding="utf-8-sig"))
         if not isinstance(specification, dict) or specification.get("schemaVersion") != 1 or specification.get("unresolvedItems"):
@@ -289,56 +523,62 @@ def gate(args):
             raise GateFailure("Source project has no companion EDB")
         with tempfile.TemporaryDirectory(prefix="eplan-release-", dir=target.parent) as scratch_dir:
             scratch = Path(scratch_dir)
-            working = scratch / "working"
-            project_options = specification.get("project")
-            title = project_options.get("titleBlock") if isinstance(project_options, dict) else None
-            identity = []
-            for key in ("author", "editor"):
-                if isinstance(title, dict) and isinstance(title.get(key), str) and title[key].strip():
-                    identity.extend(["--" + key, title[key]])
-            record(*native("create-seed", project, working, *identity), step="working-copy",
-                   expected=working / "seed-report.json")
-            projects = list(working.glob("*.elk"))
-            if len(projects) != 1:
-                raise GateFailure("Expected one isolated native project")
-            work = projects[0]
-            verify(work, scratch / "review", "design-review")
-            final = scratch / "review"
-            if full:
-                builds = scratch / "reports"
-                flags = [*native("build-reports", work, builds), "--plan", plan, "--export-pdf", "--backup-zw1", "--base-zw9",
-                         "--verify-restore", "--verify-base"]
-                if args.forms:
-                    flags += ["--forms", args.forms]
-                if args.scheme:
-                    flags += ["--scheme", args.scheme]
-                record(*flags, step="build-and-restore-reports", expected=builds / "build-reports.json")
-                final = scratch / "full"
-                verify(work, final, "full-release")
-                for name in ("project.zw1", "project.zw9", "build-reports.json"):
-                    shutil.copyfile(builds / name, final / name)
-            # Publish the checked pair and receipts, without copying the temporary seed authorization.
-            native_dir = final / "native"
-            native_dir.mkdir()
-            shutil.copyfile(work, native_dir / work.name)
-            idle = copy_closed_database(work.with_suffix(".edb"), native_dir / work.with_suffix(".edb").name)
-            report["steps"].append({"step": "copy-closed-native-database", "exitCode": 0,
-                                    "idleMarkersExcluded": len(idle)})
-            bundle = scratch / "release.zip"
-            packaged = package(final, bundle, release_name=args.release_name or project.stem)
-            report["steps"].append({"step": "package-release", "exitCode": 0, "sha256": packaged["sha256"]})
-            inspection = inspect(argparse.Namespace(release_dir=final, manifest=None, archive=bundle,
-                                                    eplan_bin=None, delivery_mode=args.delivery_mode))
-            report["steps"].append({"step": "inspect-release", "exitCode": 0 if inspection["staticReleasePassed"] else 2})
-            if not inspection["staticReleasePassed"]:
-                raise GateFailure("Static release verification failed: " + ", ".join(inspection["errors"]))
-            final.rename(target / "deliverables")
             try:
-                bundle.rename(target / "release.zip")
-            except OSError:
-                (target / "deliverables").rename(final)
+                working = scratch / "working"
+                project_options = specification.get("project")
+                title = project_options.get("titleBlock") if isinstance(project_options, dict) else None
+                identity = []
+                for key in ("author", "editor"):
+                    if isinstance(title, dict) and isinstance(title.get(key), str) and title[key].strip():
+                        identity.extend(["--" + key, title[key]])
+                record(*native("create-seed", project, working, *identity), step="working-copy",
+                       expected=working / "seed-report.json")
+                projects = list(working.glob("*.elk"))
+                if len(projects) != 1:
+                    raise GateFailure("Expected one isolated native project")
+                work = projects[0]
+                verify(work, scratch / "review", "design-review")
+                final = scratch / "review"
+                if full:
+                    builds = scratch / "reports"
+                    flags = [*native("build-reports", work, builds), "--plan", plan, "--export-pdf", "--backup-zw1", "--base-zw9",
+                             "--verify-restore", "--verify-base"]
+                    if args.forms:
+                        flags += ["--forms", args.forms]
+                    if args.scheme:
+                        flags += ["--scheme", args.scheme]
+                    record(*flags, step="build-and-restore-reports", expected=builds / "build-reports.json")
+                    final = scratch / "full"
+                    verify(work, final, "full-release")
+                    for name in ("project.zw1", "project.zw9", "build-reports.json"):
+                        shutil.copyfile(builds / name, final / name)
+                # Publish the checked pair and receipts, without copying the temporary seed authorization.
+                native_dir = final / "native"
+                native_dir.mkdir()
+                shutil.copyfile(work, native_dir / work.name)
+                idle = copy_closed_database(work.with_suffix(".edb"), native_dir / work.with_suffix(".edb").name)
+                report["steps"].append({"step": "copy-closed-native-database", "exitCode": 0,
+                                        "idleMarkersExcluded": len(idle)})
+                bundle = scratch / "release.zip"
+                packaged = package(final, bundle, release_name=args.release_name or project.stem)
+                report["steps"].append({"step": "package-release", "exitCode": 0, "sha256": packaged["sha256"]})
+                inspection = inspect(argparse.Namespace(release_dir=final, manifest=None, archive=bundle,
+                                                        eplan_bin=None, delivery_mode=args.delivery_mode))
+                report["steps"].append({"step": "inspect-release", "exitCode": 0 if inspection["staticReleasePassed"] else 2})
+                if not inspection["staticReleasePassed"]:
+                    raise GateFailure("Static release verification failed: " + ", ".join(inspection["errors"]))
+                final.rename(target / "deliverables")
+                try:
+                    bundle.rename(target / "release.zip")
+                except OSError:
+                    (target / "deliverables").rename(final)
+                    raise
+                report["passed"] = True
+            except Exception:
+                diag_dir = preserve_failed_diagnostics(scratch, target)
+                if diag_dir is not None:
+                    report["failedDiagnosticsDir"] = str(diag_dir)
                 raise
-            report["passed"] = True
     except (GateFailure, OSError, ValueError, KeyError, TypeError, zipfile.BadZipFile) as exc:
         report["error"] = str(exc)
     report["exitCode"] = 0 if report["passed"] else 2
@@ -355,6 +595,10 @@ def main(argv=None):
     parser.add_argument("--output-dir", type=Path, required=True)
     parser.add_argument("--delivery-mode", choices=("design-review", "full-release"), required=True)
     parser.add_argument("--workbook", type=Path)
+    parser.add_argument("--bom-json", type=Path,
+                        help="Non-R01 JSON BOM source for procurement reconciliation when no R01 workbook exists")
+    parser.add_argument("--allow-no-workbook", action="store_true",
+                        help="Allow full-release BOM reconciliation from --bom-json or --plan when no R01 workbook exists")
     parser.add_argument("--source-manifest", type=Path, help="Approved source inventory for a redraw or migration")
     parser.add_argument("--eplan-check", type=Path, required=True,
                         help="EPLAN project check JSON with an explicit countsBySeverity.Error count")

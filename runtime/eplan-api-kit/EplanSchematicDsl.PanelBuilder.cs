@@ -346,14 +346,21 @@ namespace EplanEngineering.Runtime
             PanelBuilderCore.ValidateExplicitPrefix(prefix);
         }
 
-        /// <summary>Compute alternating below-placement flags for consecutive narrow non-terminal panel devices.</summary>
+        /// <summary>Compute alternating below-placement flags for consecutive narrow non-terminal panel devices (defaults to 1:6 scale).</summary>
         internal static bool[] ComputeAlternatingPanelCaptionFlags(
             double[] centerXs, double[] widths, bool[] isTerminals, bool alternateDense)
         {
-            return PanelBuilderCore.ComputeAlternatingCaptionBelowFlags(centerXs, widths, isTerminals, alternateDense);
+            return PanelBuilderCore.ComputeAlternatingCaptionBelowFlags(centerXs, widths, isTerminals, alternateDense, 6.0);
         }
 
-        /// <summary>Discover valid non-COMMON +cXX cabinet prefixes from device tags (or validate an explicit prefix).</summary>
+        /// <summary>Compute alternating below-placement flags for consecutive narrow non-terminal panel devices at the given panel scale.</summary>
+        internal static bool[] ComputeAlternatingPanelCaptionFlags(
+            double[] centerXs, double[] widths, bool[] isTerminals, bool alternateDense, double scale)
+        {
+            return PanelBuilderCore.ComputeAlternatingCaptionBelowFlags(centerXs, widths, isTerminals, alternateDense, scale);
+        }
+
+        /// <summary>Discover valid non-COMMON cabinet prefixes from device tags (or validate an explicit prefix).</summary>
         internal static string[] DiscoverValidCabinetPrefixes(
             IEnumerable<string> deviceTags, string requestedPrefix, out string[] rejectedCommon)
         {
@@ -408,8 +415,11 @@ namespace EplanEngineering.Runtime
             private static readonly Regex CabinetTagRegex = new Regex(
                 @"^=(?<plant>[^+=/&\s-]+)\+(?<loc>[^+=/&\s-]+)(?:-|$)",
                 RegexOptions.CultureInvariant);
-            private static readonly Regex CabinetLocationRegex = new Regex(
-                @"^c\d+$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+            private static readonly Regex CabinetLocationShapeRegex = new Regex(
+                @"^[A-Za-z0-9][A-Za-z0-9_.-]*$", RegexOptions.CultureInvariant);
+            private static readonly Regex NonCabinetLocationRegex = new Regex(
+                @"^(?:f\d+|fld\w*|field\w*|mach\w*|st\d+\w*|station\w*|line\w*|ext\w*|site\w*|plant\w*|area\w*|zone\w*|d\d+|door\w*|dr\d+)$",
+                RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
             private static readonly Regex CommonPrefixRegex = new Regex(
                 @"(?:^|\s)=COMMON(?=$|[+/&\s-])",
                 RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
@@ -556,6 +566,14 @@ namespace EplanEngineering.Runtime
                 return colon >= 0 ? afterDash.Substring(0, colon) : afterDash;
             }
 
+            internal static bool IsCabinetLocation(string location)
+            {
+                if (String.IsNullOrWhiteSpace(location)) return false;
+                string loc = location.Trim();
+                if (!CabinetLocationShapeRegex.IsMatch(loc)) return false;
+                return !NonCabinetLocationRegex.IsMatch(loc);
+            }
+
             internal static int ClassifyDeviceRow(string deviceTag, bool isTerminal)
             {
                 if (isTerminal) return 4;
@@ -563,9 +581,18 @@ namespace EplanEngineering.Runtime
                 var match = TagLettersRegex.Match(shortTag);
                 if (!match.Success) return 3;
                 string code = match.Groups[1].Value.ToUpperInvariant();
-                if (code == "QF" || code == "QS") return 0;
-                if (code == "PS" || code == "VFD" || code == "VF" || code == "INV" || code == "SD" || code == "KM") return 1;
-                if (code == "PLC" || code == "SW" || code == "IO") return 2;
+                if (code == "QF" || code == "QS" || code == "QM" || code == "QA" || code == "QB" ||
+                    code == "FA" || code == "FB" || code == "FC" || code == "FU" || code == "F")
+                    return 0;
+                if (code == "PS" || code == "G" || code == "GS" || code == "TA" || code == "TC" ||
+                    code == "T" || code == "U" || code == "VFD" || code == "VF" || code == "INV" ||
+                    code == "SD" || code == "KM")
+                    return 1;
+                if (code == "PLC" || code == "SW" || code == "IO" || code == "IM" || code == "GW" ||
+                    code == "HMI" || code == "A" || code == "KF")
+                    return 2;
+                if (code == "KA" || code == "KAS" || code == "KSR" || code == "KS" || code == "KT" || code == "K")
+                    return 3;
                 return 3;
             }
 
@@ -645,7 +672,7 @@ namespace EplanEngineering.Runtime
                 {
                     var id = ParseTagCabinet(tag);
                     if (id == null) continue;
-                    if (!CabinetLocationRegex.IsMatch(id.Location)) continue;
+                    if (!IsCabinetLocation(id.Location)) continue;
                     if (IsCommonDesignation(id.Plant))
                     {
                         rejected.Add(id.Prefix);
@@ -699,6 +726,13 @@ namespace EplanEngineering.Runtime
                 return StringComparer.OrdinalIgnoreCase.Compare(a, b);
             }
 
+            private static double ResolveEffectiveTopMargin(double topBottomMarginMm, double scale)
+            {
+                // Keep Row 1 20450 item captions strictly inside the top mounting-plate border at every scale
+                // (1:4 -> 40 mm matching R05; 1:10 -> 67 mm physical = 6.7 mm paper).
+                return Math.Max(topBottomMarginMm, 22.0 + 4.5 * scale);
+            }
+
             private static double ResolveEffectiveMinDuctClearance(double minDuctClearanceMm, double scale)
             {
                 // Reserve 2.6*scale for 20450 item captions plus >= 1.1*scale visual breathing margin on both duct edges.
@@ -715,7 +749,7 @@ namespace EplanEngineering.Runtime
             }
 
             private static bool RowHasAlternatingBelowCaptions(
-                IList<PlannedPanelPlacement> placements, bool alternateDense)
+                IList<PlannedPanelPlacement> placements, bool alternateDense, double scale)
             {
                 if (!alternateDense || placements == null || placements.Count < 2)
                     return false;
@@ -735,7 +769,7 @@ namespace EplanEngineering.Runtime
                     widths[i] = reps[i].WidthMm;
                     isTerms[i] = reps[i].Item != null && reps[i].Item.IsTerminal;
                 }
-                var flags = ComputeAlternatingCaptionBelowFlags(centerXs, widths, isTerms, true);
+                var flags = ComputeAlternatingCaptionBelowFlags(centerXs, widths, isTerms, true, scale);
                 for (int i = 0; i < flags.Length; i++)
                     if (flags[i]) return true;
                 return false;
@@ -745,7 +779,8 @@ namespace EplanEngineering.Runtime
                 List<Function> rowReps,
                 Dictionary<Function, bool> repIsTerminalMap,
                 Dictionary<Function, List<PointD[]>> repToGroupBoxes,
-                bool alternateDense)
+                bool alternateDense,
+                double scale)
             {
                 if (!alternateDense || rowReps == null || rowReps.Count < 2)
                     return false;
@@ -777,7 +812,7 @@ namespace EplanEngineering.Runtime
                     widths[k] = measured[k].Item2;
                     isTerms[k] = measured[k].Item3;
                 }
-                var flags = ComputeAlternatingCaptionBelowFlags(centerXs, widths, isTerms, true);
+                var flags = ComputeAlternatingCaptionBelowFlags(centerXs, widths, isTerms, true, scale);
                 for (int k = 0; k < flags.Length; k++)
                     if (flags[k]) return true;
                 return false;
@@ -937,7 +972,8 @@ namespace EplanEngineering.Runtime
                 double ioReserveWidthMm,
                 int ioReserveRowGroup,
                 bool alternateDenseItemNumbers = false,
-                double scaleForAlternatingClearance = 0.0)
+                double scaleForAlternatingClearance = 0.0,
+                double topMarginOverrideMm = -1.0)
             {
                 if (items == null) throw new ArgumentNullException("items");
                 ValidateFinitePositive(plateWidthMm, "plateWidthMm");
@@ -953,8 +989,10 @@ namespace EplanEngineering.Runtime
                     throw new ArgumentOutOfRangeException("maxLegendRowsPerPage",
                         "At least one legend row per page is required.");
 
+                double effectiveTopMargin = topMarginOverrideMm >= 0.0 ? topMarginOverrideMm : topBottomMarginMm;
+                ValidateFiniteNonNegative(effectiveTopMargin, "topMarginOverrideMm");
                 double usableWidth = plateWidthMm - 2.0 * sideMarginMm;
-                double usableHeight = plateHeightMm - 2.0 * topBottomMarginMm;
+                double usableHeight = plateHeightMm - effectiveTopMargin - topBottomMarginMm;
                 if (usableWidth <= 0.0)
                     throw new ArgumentException("Usable plate width after side margins must be positive.");
                 if (usableHeight <= 0.0)
@@ -1094,7 +1132,7 @@ namespace EplanEngineering.Runtime
                     if (activeBucket.Count > 0 && alternateDenseItemNumbers && scaleForAlternatingClearance > 0.0)
                     {
                         var prevDraft = activeBucket[activeBucket.Count - 1];
-                        if (RowHasAlternatingBelowCaptions(prevDraft.Placements, true))
+                        if (RowHasAlternatingBelowCaptions(prevDraft.Placements, true, scaleForAlternatingClearance))
                         {
                             interRowGap = ductHeightMm + ResolveRowDuctClearance(
                                 minClearanceMm, scaleForAlternatingClearance, true);
@@ -1133,7 +1171,39 @@ namespace EplanEngineering.Runtime
                         DuctHeightMm = ductHeightMm
                     };
 
-                    double cursorTop = plateHeightMm - topBottomMarginMm;
+                    var rowGaps = new double[Math.Max(0, bucket.Count - 1)];
+                    double packedHeight = 0.0;
+                    for (int rIdx = 0; rIdx < bucket.Count; rIdx++)
+                    {
+                        packedHeight += bucket[rIdx].RowHeightMm;
+                        if (rIdx < bucket.Count - 1)
+                        {
+                            double baseGap = ductHeightMm +
+                                ((alternateDenseItemNumbers && scaleForAlternatingClearance > 0.0 &&
+                                  RowHasAlternatingBelowCaptions(bucket[rIdx].Placements, true, scaleForAlternatingClearance))
+                                    ? ResolveRowDuctClearance(minClearanceMm, scaleForAlternatingClearance, true)
+                                    : minClearanceMm);
+                            rowGaps[rIdx] = baseGap;
+                            packedHeight += baseGap;
+                        }
+                    }
+
+                    // On tall mounting plates (>= 1200 mm), distribute moderate extra vertical spacing between rows
+                    // when packed content occupies < 65% of usable height so rows don't cram into the top third.
+                    // Keep standard R05 plates (<= 1000 mm) 100% unchanged.
+                    if (plateHeightMm >= 1200.0 && bucket.Count >= 2 && packedHeight < 0.65 * usableHeight)
+                    {
+                        double targetSpan = 0.65 * usableHeight;
+                        double maxExtraPerGap = Math.Min(180.0, plateHeightMm * 0.10);
+                        double extraPerGap = Math.Min(maxExtraPerGap, (targetSpan - packedHeight) / (bucket.Count - 1));
+                        if (extraPerGap > 1.0)
+                        {
+                            for (int rIdx = 0; rIdx < rowGaps.Length; rIdx++)
+                                rowGaps[rIdx] += extraPerGap;
+                        }
+                    }
+
+                    double cursorTop = plateHeightMm - effectiveTopMargin;
                     int nextLegendNumber = 1;
                     int totalPlacements = 0;
 
@@ -1187,11 +1257,9 @@ namespace EplanEngineering.Runtime
 
                         plannedPage.Rows.Add(plannedRow);
                         plannedPage.RailCenterYsMm.Add(railCenterY);
-                        double rowGapBelow = ductHeightMm +
-                            ((alternateDenseItemNumbers && scaleForAlternatingClearance > 0.0 &&
-                              RowHasAlternatingBelowCaptions(draft.Placements, true))
-                                ? ResolveRowDuctClearance(minClearanceMm, scaleForAlternatingClearance, true)
-                                : minClearanceMm);
+                        double rowGapBelow = rIdx < rowGaps.Length
+                            ? rowGaps[rIdx]
+                            : (ductHeightMm + minClearanceMm);
                         cursorTop = rowBottom - rowGapBelow;
                     }
 
@@ -1296,6 +1364,7 @@ namespace EplanEngineering.Runtime
                     double effShellH = options.ShellHeightMm >= options.PlateHeightMm ? options.ShellHeightMm : options.PlateHeightMm + 80.0;
                     var previewFit = SelectFitForCabinet(effShellW, effShellH, frameMetrics);
                     double effMinClearance = ResolveEffectiveMinDuctClearance(options.MinDuctClearanceMm, previewFit.Scale);
+                    double effTopMargin = ResolveEffectiveTopMargin(options.TopBottomMarginMm, previewFit.Scale);
 
                     var footprints = BuildFootprints(records);
                     var plannedPages = PlanFlowRows(
@@ -1313,7 +1382,34 @@ namespace EplanEngineering.Runtime
                         options.IncludeIoReserve ? options.IoReserveWidthMm : 0.0,
                         2,
                         options.AlternateDenseItemNumbers,
-                        previewFit.Scale);
+                        previewFit.Scale,
+                        effTopMargin);
+                    if (options.PlateHeightMm <= 1000.0 && plannedPages.Count > 1 && effTopMargin > options.TopBottomMarginMm)
+                    {
+                        double tightTopMargin = Math.Max(options.TopBottomMarginMm, 3.5 * previewFit.Scale);
+                        if (tightTopMargin < effTopMargin - GeometryEps)
+                        {
+                            var compactPages = PlanFlowRows(
+                                footprints,
+                                options.PlateWidthMm,
+                                options.PlateHeightMm,
+                                options.DeviceGapMm,
+                                options.TerminalStripGapMm,
+                                options.DuctHeightMm,
+                                effMinClearance,
+                                options.SideMarginMm,
+                                options.TopBottomMarginMm,
+                                maxLegendRows,
+                                options.GroupTerminalStrips,
+                                options.IncludeIoReserve ? options.IoReserveWidthMm : 0.0,
+                                2,
+                                options.AlternateDenseItemNumbers,
+                                previewFit.Scale,
+                                tightTopMargin);
+                            if (compactPages.Count < plannedPages.Count)
+                                plannedPages = compactPages;
+                        }
+                    }
 
                     if (options.StartPageNumber + plannedPages.Count - 1 > 899)
                         throw new InvalidOperationException(String.Format(CultureInfo.InvariantCulture,
@@ -1408,6 +1504,7 @@ namespace EplanEngineering.Runtime
                 double effShellH = options.ShellHeightMm >= options.PlateHeightMm ? options.ShellHeightMm : options.PlateHeightMm + 80.0;
                 var previewFit = SelectFitForCabinet(effShellW, effShellH, frameMetrics);
                 double effMinClearance = ResolveEffectiveMinDuctClearance(options.MinDuctClearanceMm, previewFit.Scale);
+                double effTopMargin = ResolveEffectiveTopMargin(options.TopBottomMarginMm, previewFit.Scale);
                 var footprints = BuildFootprints(records);
                 var plannedPages = PlanFlowRows(
                     footprints,
@@ -1424,7 +1521,34 @@ namespace EplanEngineering.Runtime
                     options.IncludeIoReserve ? options.IoReserveWidthMm : 0.0,
                     2,
                     options.AlternateDenseItemNumbers,
-                    previewFit.Scale);
+                    previewFit.Scale,
+                    effTopMargin);
+                if (options.PlateHeightMm <= 1000.0 && plannedPages.Count > 1 && effTopMargin > options.TopBottomMarginMm)
+                {
+                    double tightTopMargin = Math.Max(options.TopBottomMarginMm, 3.5 * previewFit.Scale);
+                    if (tightTopMargin < effTopMargin - GeometryEps)
+                    {
+                        var compactPages = PlanFlowRows(
+                            footprints,
+                            options.PlateWidthMm,
+                            options.PlateHeightMm,
+                            options.DeviceGapMm,
+                            options.TerminalStripGapMm,
+                            options.DuctHeightMm,
+                            effMinClearance,
+                            options.SideMarginMm,
+                            options.TopBottomMarginMm,
+                            maxLegendRows,
+                            options.GroupTerminalStrips,
+                            options.IncludeIoReserve ? options.IoReserveWidthMm : 0.0,
+                            2,
+                            options.AlternateDenseItemNumbers,
+                            previewFit.Scale,
+                            tightTopMargin);
+                        if (compactPages.Count < plannedPages.Count)
+                            plannedPages = compactPages;
+                    }
+                }
 
                 if (plannedPages.Count > 1)
                     throw new InvalidOperationException(String.Format(CultureInfo.InvariantCulture,
@@ -2434,12 +2558,33 @@ namespace EplanEngineering.Runtime
                 };
             }
 
+            private static double ComputeSafeBottomPaper(FramePaperMetrics metrics)
+            {
+                double fallback = metrics.SheetHeightPaper >= 260.0 ? 55.0 : metrics.OriginYPaper + 10.0;
+                if (metrics.HasVerifiedBounds)
+                    return Math.Max(metrics.OriginYPaper + 10.0, fallback);
+                double innerBottom = metrics.SheetHeightPaper >= 260.0
+                    ? Math.Max(metrics.OriginYPaper, 42.0)
+                    : metrics.OriginYPaper;
+                return Math.Max(innerBottom + 13.0, fallback);
+            }
+
+            private static double ComputeCabinetAvailPaperHeight(FramePaperMetrics metrics)
+            {
+                double frameTopPaper = metrics.OriginYPaper + metrics.HeightPaper;
+                double safeBottomPaper = ComputeSafeBottomPaper(metrics);
+                double maxCabinetTopPaper = frameTopPaper - 22.0;
+                return Math.Max(40.0, maxCabinetTopPaper - safeBottomPaper);
+            }
+
             private static int ResolveMaxLegendRows(CabinetPanelOptions options, FramePaperMetrics metrics)
             {
                 if (options.MaxLegendRowsPerPage > 0)
                     return options.MaxLegendRowsPerPage;
-                // STANDARD_PANEL_4COL uses 4 mm per data row, ~18 mm header/footer, ~10 mm above insertion.
-                double usableForRows = metrics.HeightPaper - 32.0;
+                double frameTopPaper = metrics.OriginYPaper + metrics.HeightPaper;
+                double safeBottomPaper = ComputeSafeBottomPaper(metrics);
+                // STANDARD_PANEL_4COL uses 4 mm per data row and ~18 mm header/footer (expanded O128 y=267..280 + footer y=259..263).
+                double usableForRows = frameTopPaper - 23.0 - safeBottomPaper - 18.0;
                 int computed = (int)Math.Floor(usableForRows / 4.0);
                 return Math.Max(1, computed);
             }
@@ -2456,11 +2601,13 @@ namespace EplanEngineering.Runtime
                     leftLabelPaper = 14.0;
                     marginPaper = 6.0;
                 }
+                double availPaperH = ComputeCabinetAvailPaperHeight(metrics);
+                double effectiveFrameHeight = availPaperH + 2.0 * marginPaper;
                 return SelectOptimalPanelScale(
                     shellWidthMm,
                     shellHeightMm,
                     metrics.WidthPaper,
-                    metrics.HeightPaper,
+                    effectiveFrameHeight,
                     legendReservePaper,
                     leftLabelPaper,
                     marginPaper);
@@ -2508,9 +2655,7 @@ namespace EplanEngineering.Runtime
                 double innerBottomPaper = frameMetrics.SheetHeightPaper >= 260.0
                     ? Math.Max(frameMetrics.OriginYPaper, 42.0)
                     : frameMetrics.OriginYPaper;
-                double safeBottomPaper = Math.Max(
-                    innerBottomPaper + 13.0,
-                    frameMetrics.SheetHeightPaper >= 260.0 ? 55.0 : innerBottomPaper + 13.0);
+                double safeBottomPaper = ComputeSafeBottomPaper(frameMetrics);
                 double maxCabinetTopPaper = frameTopPaper - 22.0;
                 double shellPaperH = shellH / scale;
                 double availPaperH = maxCabinetTopPaper - safeBottomPaper;
@@ -2546,6 +2691,12 @@ namespace EplanEngineering.Runtime
                 var plate = AddPanelPlate(page, plateTag, new PointD(ox, oy), new PointD(ox + plateW, oy + plateH), plateTitle);
                 HidePanelPlateDefaultCaptions(plate);
 
+                // Compute top mounting-plate dimension bar Y first so sheet header can avoid it if frame is unusually cramped.
+                double dimY = cabinetY + shellH + 3.0 * scale;
+                double maxDimY = frameTopModel - 19.0 * scale;
+                if (dimY > maxDimY)
+                    dimY = Math.Max(cabinetY + shellH + 1.2 * scale, maxDimY);
+
                 // R05 top sheet header caption in sheet coordinates (>= 8.8 mm left/top PDF margin > 8.0 mm gate).
                 string sheetHeader = !String.IsNullOrWhiteSpace(options.SheetHeaderText)
                     ? options.SheetHeaderText.Trim()
@@ -2554,18 +2705,26 @@ namespace EplanEngineering.Runtime
                         "+{0} 控制柜安装板 2D 布局（1:{1} · EPLAN 原生 2D 部件放置与嵌入式箱柜设备清单）",
                         identity.Location,
                         scale);
+                double headerAnchorX = (frameMetrics.OriginXPaper + 13.0) * scale;
+                double dimCaptionTopPaper = dimY / scale + 0.6 + 1.55;
+                double headerBottomPaper = frameTopPaper - 12.5 - 1.85;
+                if (dimCaptionTopPaper > headerBottomPaper - 1.0)
+                {
+                    double rightZoneX = Math.Max(
+                        fit.LegendX + frameMetrics.OriginXPaper * scale,
+                        cabinetX + shellW + 4.0 * scale);
+                    double maxHeaderX = (frameMetrics.OriginXPaper + frameMetrics.WidthPaper - 13.0) * scale;
+                    if (rightZoneX < maxHeaderX - 40.0 * scale)
+                        headerAnchorX = rightZoneX;
+                }
                 var sheetHeaderLabel = AddZoneLabel(
                     page,
                     sheetHeader,
-                    new PointD((frameMetrics.OriginXPaper + 13.0) * scale, frameTopModel - 12.5 * scale),
+                    new PointD(headerAnchorX, frameTopModel - 12.5 * scale),
                     1.85 * scale);
                 sheetHeaderLabel.Justification = G.TextBase.JustificationType.TopLeft;
 
                 // R05 top mounting-plate dimension bar + caption (strictly below sheet header).
-                double dimY = cabinetY + shellH + 3.0 * scale;
-                double maxDimY = frameTopModel - 19.0 * scale;
-                if (dimY > maxDimY)
-                    dimY = Math.Max(cabinetY + shellH + 1.2 * scale, maxDimY);
                 var dimBar = new G.Line();
                 dimBar.Create(page, new PointD(ox, dimY), new PointD(ox + plateW, dimY));
                 dimBar.Pen = new G.Pen(7, 0, 1, 0.15, dimBar.Pen.LineEndType);
@@ -2718,14 +2877,22 @@ namespace EplanEngineering.Runtime
                             {
                                 if (!String.IsNullOrWhiteSpace(rec.Description))
                                 {
-                                    var localized = Localized(rec.Description);
-                                    if (!groupedTerminal && rec.Source != null && rec.Source.IsValid)
+                                    string fittedDesc = FitTextToSingleLineWidth(rec.Description, 73.0, 1.50);
+                                    var localized = Localized(fittedDesc);
+                                    if (!groupedTerminal && rec.Source != null && rec.Source.IsValid &&
+                                        rec.Source.Properties.FUNC_TEXT.IsEmpty)
+                                    {
                                         rec.Source.Properties.FUNC_TEXT = localized;
+                                    }
                                     ap.Properties.FUNC_TEXT = localized;
                                 }
                                 else if (!groupedTerminal && rec.Source != null && rec.Source.IsValid)
                                 {
-                                    ap.Properties.FUNC_TEXT = rec.Source.Properties.FUNC_TEXT;
+                                    string srcText = ReadLocalizedText(rec.Source.Properties.FUNC_TEXT);
+                                    if (String.IsNullOrWhiteSpace(srcText))
+                                        ap.Properties.FUNC_TEXT = rec.Source.Properties.FUNC_TEXT;
+                                    else
+                                        ap.Properties.FUNC_TEXT = Localized(FitTextToSingleLineWidth(srcText, 73.0, 1.50));
                                 }
                                 rowReps.Add(ap);
                                 rowRepIsTerminal[ap] = rec.IsTerminal;
@@ -2801,7 +2968,7 @@ namespace EplanEngineering.Runtime
                         activeStripRepByRowKey[kv.Key.ObjectIdentifier.ToString()] = kv.Key;
                     }
                     rowHasBelowCaptions.Add(MeasuredRowHasAlternatingBelowCaptions(
-                        rowReps, rowRepIsTerminal, rowRepGroups, options.AlternateDenseItemNumbers));
+                        rowReps, rowRepIsTerminal, rowRepGroups, options.AlternateDenseItemNumbers, scale));
                     if (boxesInRow.Count > 0)
                         prevRowActualBottom = boxesInRow.SelectMany(b => b).Min(pt => pt.Y);
                 }
@@ -2897,20 +3064,51 @@ namespace EplanEngineering.Runtime
                         double resWidth = Math.Min(row.IoReserveWidthMm, plateRightLimit - resLeft);
                         if (resWidth >= 20.0)
                         {
-                            double resHalfH = Math.Min(40.0, Math.Max(20.0, row.RowHeightMm / 2.0));
+                            double resHalfH = Math.Min(
+                                Math.Max(40.0, 22.0 + 2.6 * scale),
+                                Math.Max(20.0, row.RowHeightMm / 2.0));
+                            double reserveBottom = railCenterY - resHalfH;
+                            double reserveTop = railCenterY + resHalfH;
                             EplanApiToolkit.DashedRectC(
                                 page,
-                                new PointD(resLeft, railCenterY - resHalfH),
-                                new PointD(resLeft + resWidth, railCenterY + resHalfH),
+                                new PointD(resLeft, reserveBottom),
+                                new PointD(resLeft + resWidth, reserveTop),
                                 7,
                                 0.14,
                                 2.5 * scale,
                                 1.5 * scale);
-                            AddZoneLabel(
-                                page,
-                                "I/O 扩展预留区",
-                                new PointD(resLeft + 3.0, railCenterY + resHalfH - 6.0),
-                                1.5 * scale);
+                            const string ioLabelText = "I/O 扩展预留区";
+                            double ioAvailModelW = Math.Max(10.0, resWidth - 6.0);
+                            double ioEstUnitW = EstimatePaperTextWidth(ioLabelText, 1.0);
+                            double ioFontModel = 1.5 * scale;
+                            if (ioEstUnitW > 0.0 && ioFontModel * ioEstUnitW > ioAvailModelW)
+                                ioFontModel = ioAvailModelW / ioEstUnitW;
+                            double dinRailTop = options.DrawDinRails ? (railCenterY + 17.5) : railCenterY;
+                            double clearPad = Math.Max(2.0, 0.35 * scale);
+                            double upperBandBottom = dinRailTop + clearPad;
+                            double upperBandTop = reserveTop - clearPad;
+                            double upperBandH = upperBandTop - upperBandBottom;
+                            if (upperBandH >= 4.0)
+                            {
+                                ioFontModel = Math.Min(ioFontModel, upperBandH * 0.58);
+                                var ioLabel = AddZoneLabel(
+                                    page,
+                                    ioLabelText,
+                                    new PointD(resLeft + resWidth / 2.0, (upperBandBottom + upperBandTop) / 2.0),
+                                    ioFontModel);
+                                ioLabel.Justification = G.TextBase.JustificationType.MiddleCenter;
+                            }
+                            else
+                            {
+                                ioFontModel = Math.Min(ioFontModel, resHalfH * 0.55);
+                                double ioTopPad = Math.Min(6.0, resHalfH * 0.25);
+                                var ioLabel = AddZoneLabel(
+                                    page,
+                                    ioLabelText,
+                                    new PointD(resLeft + 3.0, reserveTop - ioTopPad),
+                                    ioFontModel);
+                                ioLabel.Justification = G.TextBase.JustificationType.TopLeft;
+                            }
                             hasIoReserve = true;
                         }
                     }
@@ -3002,11 +3200,13 @@ namespace EplanEngineering.Runtime
                     }
                     if (ductLabelText != null && (d == 0 || d == drawnDucts.Count - 1))
                     {
+                        double ductHActual = Math.Abs(duct[3] - duct[1]);
+                        double ductFontHeight = Math.Min(1.25 * scale, ductHActual * 0.62);
                         var specLbl = AddZoneLabel(
                             page,
                             ductLabelText,
                             new PointD((duct[0] + duct[2]) / 2.0, ductCenterY),
-                            1.25 * scale);
+                            ductFontHeight);
                         specLbl.Justification = G.TextBase.JustificationType.MiddleCenter;
                     }
                     summary.MeasuredDuctCenterYs.Add(ductCenterY);
@@ -3096,7 +3296,7 @@ namespace EplanEngineering.Runtime
                     ClampEmbeddedLegendToMargins(
                         page,
                         beforeLegendIds,
-                        cabinetX + shellW + 3.0 * scale,
+                        cabinetX + shellW + 2.0 * scale,
                         (frameMetrics.OriginXPaper + frameMetrics.WidthPaper - 13.0) * scale,
                         safeBottomPaper * scale,
                         (frameTopPaper - 13.0) * scale);
@@ -3120,7 +3320,8 @@ namespace EplanEngineering.Runtime
                 double[] centerXs,
                 double[] widths,
                 bool[] isTerminals,
-                bool alternateDense)
+                bool alternateDense,
+                double scale = 6.0)
             {
                 int n = centerXs == null ? 0 : centerXs.Length;
                 var below = new bool[n];
@@ -3130,24 +3331,33 @@ namespace EplanEngineering.Runtime
                     return below;
                 }
 
+                double effScale = scale > 0.0 ? scale : 6.0;
                 int runPos = 0;
                 for (int i = 0; i < n; i++)
                 {
-                    bool isNarrow = !isTerminals[i] && widths[i] <= 26.0 + GeometryEps;
-                    if (!isNarrow)
+                    if (isTerminals[i])
                     {
                         runPos = 0;
                         continue;
                     }
-                    bool closeToPrev = i > 0 &&
-                        !isTerminals[i - 1] &&
-                        widths[i - 1] <= 26.0 + GeometryEps &&
-                        Math.Abs(centerXs[i] - centerXs[i - 1]) < 32.0 - GeometryEps;
-                    if (closeToPrev)
+                    double wPaper = widths[i] / effScale;
+                    bool isNarrow = wPaper <= 4.5 + GeometryEps;
+                    bool prevNonTerm = i > 0 && !isTerminals[i - 1];
+                    double dxPaper = prevNonTerm
+                        ? Math.Abs(centerXs[i] - centerXs[i - 1]) / effScale
+                        : Double.PositiveInfinity;
+                    bool prevNarrow = prevNonTerm && (widths[i - 1] / effScale <= 4.5 + GeometryEps);
+                    bool tightPitch = prevNonTerm && dxPaper < 5.5 - GeometryEps;
+                    bool narrowPairClose = isNarrow && prevNarrow && dxPaper < 6.5 - GeometryEps;
+                    if (tightPitch || narrowPairClose)
+                    {
                         runPos++;
+                        below[i] = (runPos % 2) == 1;
+                    }
                     else
+                    {
                         runPos = 0;
-                    below[i] = (runPos % 2) == 1;
+                    }
                 }
                 return below;
             }
@@ -3196,7 +3406,7 @@ namespace EplanEngineering.Runtime
                             widths[k] = measured[k].Item3;
                             isTerms[k] = measured[k].Item4;
                         }
-                        var flags = ComputeAlternatingCaptionBelowFlags(centerXs, widths, isTerms, true);
+                        var flags = ComputeAlternatingCaptionBelowFlags(centerXs, widths, isTerms, true, scale);
                         for (int k = 0; k < count; k++)
                             repBelowMap[measured[k].Item1] = flags[k];
                     }

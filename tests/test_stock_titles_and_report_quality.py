@@ -69,7 +69,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.Text.RegularExpressions;
 using System.Xml;
-public enum DocumentType { Circuit, TitlePage, PartsSumList, TerminalStripOverview }
+public enum DocumentType { Circuit, TitlePage, PartsSumList, PartsList, TerminalStripOverview }
 public class Project {}
 public class ReportBlock { public bool IsValid = true; public DocumentType Type; public string FormName = "Parts"; }
 public class PageProperties { public string PAGE_NOMINATIOMN = "zh_CN@页;"; }
@@ -145,6 +145,17 @@ CASES = """
    Need(!ReadReportQuality(p,new[]{bom}).passed,"missing quantity evidence");
    bom.AllPlacements.Add(Cell(20499,"count",30,"1,5"));
    Need(ReadReportQuality(p,new[]{bom}).quantities[0].quantity==1.5,"native scalar, decimal comma");
+   foreach (string unit in new[]{"套","根","台","支","卷","盒","组","块","m²","mm²"}) {
+     double parsed;
+     Need(ParseReportQuantity("2.5 " + unit, out parsed) && parsed == 2.5, "unit " + unit);
+   }
+   var partsList = Report(911, DocumentType.PartsList);
+   partsList.AllPlacements.Add(Cell(20499, "pl-zero", 30, "0 套"));
+   var plBad = ReadReportQuality(p, new[]{partsList});
+   Need(!plBad.passed && plBad.issues.Count == 1, "PartsList zero quantity must fail");
+   partsList.AllPlacements[0].Contents = "??_??@4 根;";
+   var plGood = ReadReportQuality(p, new[]{partsList});
+   Need(plGood.passed && plGood.quantities.Count == 1 && plGood.quantities[0].quantity == 4, "PartsList positive unit quantity");
  }
 }
 """

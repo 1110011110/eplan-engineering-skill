@@ -146,17 +146,32 @@ namespace Eplan.EplApi.DataModel.MasterData
 
     public class SymbolVariant { public string SymbolName; public int VariantNr; }
 
-    public class ArticlePropertyValue
+    public class ArticlePropertyValueBase
+    {
+        public object IsEmpty { get { return false; } }
+    }
+
+    public class ArticlePropertyValue : ArticlePropertyValueBase
     {
         public string Value;
-        public bool IsEmpty { get { return String.IsNullOrEmpty(Value); } }
+        public new bool IsEmpty { get { return String.IsNullOrEmpty(Value); } }
         public override string ToString() { return Value ?? ""; }
         public static implicit operator ArticlePropertyValue(string v) { return new ArticlePropertyValue { Value = v }; }
     }
 
-    public class ArticleProperties
+    public class ArticlePropertiesBase
+    {
+        public object ARTICLE_GROUPSYMBOLMACRO { get { return null; } }
+    }
+
+    public class ArticleProperties : ArticlePropertiesBase
     {
         public ArticlePropertyValue ARTICLE_MACRO = new ArticlePropertyValue();
+        public new ArticlePropertyValue ARTICLE_GROUPSYMBOLMACRO { get; set; }
+        public ArticleProperties()
+        {
+            ARTICLE_GROUPSYMBOLMACRO = new ArticlePropertyValue();
+        }
     }
 
     public class Article
@@ -175,9 +190,21 @@ namespace Eplan.EplApi.DataModel.MasterData
         }
         public static readonly Dictionary<string, Action<Page, PointD, int>> SimulatedMacros =
             new Dictionary<string, Action<Page, PointD, int>>(StringComparer.OrdinalIgnoreCase);
+        public static readonly Dictionary<string, Func<int, Action<Page, PointD, int>>> SimulatedMacroVariants =
+            new Dictionary<string, Func<int, Action<Page, PointD, int>>>(StringComparer.OrdinalIgnoreCase);
         public Enums.RepresentationType RepresentationType { get; private set; }
         public void Open(string path, Project project, Enums.RepresentationType type, int variant, bool flag)
         {
+            Func<int, Action<Page, PointD, int>> resolver;
+            if (SimulatedMacroVariants.TryGetValue(path, out resolver))
+            {
+                if (resolver(variant) != null)
+                {
+                    RepresentationType = type;
+                    return;
+                }
+                throw new BaseException("Variant not present in stub");
+            }
             if (SimulatedMacros.ContainsKey(path))
             {
                 RepresentationType = type;
@@ -198,6 +225,17 @@ namespace Eplan.EplApi.HEServices
             int variant, Page page, PointD origin, MoveKind move,
             Eplan.EplApi.DataModel.MasterData.WindowMacro.Enums.NumerationMode mode)
         {
+            Func<int, Action<Page, PointD, int>> resolver;
+            if (Eplan.EplApi.DataModel.MasterData.WindowMacro.SimulatedMacroVariants.TryGetValue(path, out resolver))
+            {
+                var fn = resolver(variant);
+                if (fn != null)
+                {
+                    fn(page, origin, variant);
+                    return;
+                }
+                throw new BaseException("Variant not present in stub");
+            }
             Action<Page, PointD, int> emitter;
             if (Eplan.EplApi.DataModel.MasterData.WindowMacro.SimulatedMacros.TryGetValue(path, out emitter))
             {
@@ -369,6 +407,7 @@ namespace Eplan.EplApi.DataModel.EObjects
     {
         public PointD BottomLeft, TopRight;
         public void SetLogicalArea(PointD bl, PointD tr) { BottomLeft = bl; TopRight = tr; }
+        public PointD[] GetBoundingBox() { return new[] { BottomLeft, TopRight }; }
     }
     public class Cable : Function
     {
@@ -1842,6 +1881,247 @@ public static class SafetySmokeDriver
                 plc6TotalPlccCount = prjPlc6.Pages.SelectMany(p => p.AllPlacements.OfType<PLC>()).Count()
             }));
         }
+        else if (cmd == "v270-generality")
+        {
+            // 1. Non-S11/S12/S21/S22 relay macro (T11/T12/T21/T22) via ARTICLE_GROUPSYMBOLMACRO + MacroDirectory + variant 3 probing.
+            string dir = Path.Combine(Path.GetTempPath(), "safety_v270_" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(dir);
+            string grpMacro = Path.Combine(dir, "alt_relay_v3.ema");
+            string badMacro = Path.Combine(dir, "bad_pins_relay.ema");
+            string multiMacro = Path.Combine(dir, "noncompact_relay.ema");
+            File.WriteAllText(grpMacro, "stub");
+            File.WriteAllText(badMacro, "stub");
+            File.WriteAllText(multiMacro, "stub");
+            try
+            {
+                int chosenVariant = -1;
+                WindowMacro.SimulatedMacroVariants[grpMacro] = v =>
+                {
+                    if (v != 3) return null;
+                    return (pg, origin, varNr) =>
+                    {
+                        chosenVariant = varNr;
+                        var host = new BoxedDevice
+                        {
+                            Page = pg, Name = "ALT_RELAY", Symbol = "DC", IsMainFunction = true,
+                            SymbolVariant = new SymbolVariant { SymbolName = "DC" },
+                            Location = origin, BottomLeft = new PointD(origin.X, origin.Y - 40.0), TopRight = new PointD(origin.X + 80.0, origin.Y)
+                        };
+                        pg.AllPlacements.Add(host);
+                        var topPins = new[] { Tuple.Create("A1", 8.0), Tuple.Create("T11", 24.0), Tuple.Create("T12", 40.0), Tuple.Create("T21", 56.0), Tuple.Create("T22", 72.0) };
+                        foreach (var tp in topPins)
+                        {
+                            var pf = new Function
+                            {
+                                Page = pg, Name = "ALT_RELAY", Symbol = "DCP", IsMainFunction = false,
+                                SymbolVariant = new SymbolVariant { SymbolName = "DCP" },
+                                Location = new PointD(origin.X + tp.Item2, origin.Y),
+                                Pins = new[] { new PinBase(0, 0, PinBase.Directions.Up, tp.Item1) }
+                            };
+                            pf.Properties.FUNC_CONNECTIONDESIGNATION[1] = tp.Item1;
+                            pg.AllPlacements.Add(pf);
+                        }
+                        var botPins = new[] { Tuple.Create("A2", 8.0), Tuple.Create("Y1", 48.0), Tuple.Create("Y2", 64.0) };
+                        foreach (var bp in botPins)
+                        {
+                            var pf = new Function
+                            {
+                                Page = pg, Name = "ALT_RELAY", Symbol = "DCP", IsMainFunction = false,
+                                SymbolVariant = new SymbolVariant { SymbolName = "DCP" },
+                                Location = new PointD(origin.X + bp.Item2, origin.Y - 40.0),
+                                Pins = new[] { new PinBase(0, 0, PinBase.Directions.Down, bp.Item1) }
+                            };
+                            pf.Properties.FUNC_CONNECTIONDESIGNATION[1] = bp.Item1;
+                            pg.AllPlacements.Add(pf);
+                        }
+                    };
+                };
+
+                var prjGrp = new Project();
+                var artGrp = new Article { PartNr = "ALT-RELAY-T11" };
+                artGrp.Properties.ARTICLE_GROUPSYMBOLMACRO = Path.GetFileName(grpMacro);
+                prjGrp.ArticlesList.Add(artGrp);
+                // Verify test stubs actually reproduce EPLAN 2027's AmbiguousMatchException under unqualified GetProperty!
+                if (!ExpectThrows<System.Reflection.AmbiguousMatchException>(() => artGrp.Properties.GetType().GetProperty("ARTICLE_GROUPSYMBOLMACRO")) ||
+                    !ExpectThrows<System.Reflection.AmbiguousMatchException>(() => artGrp.Properties.ARTICLE_GROUPSYMBOLMACRO.GetType().GetProperty("IsEmpty")))
+                    throw new Exception("Test stub must trigger AmbiguousMatchException under unqualified GetProperty.");
+                var cfgGrp = MakeCompactConfig();
+                cfgGrp.ControllerPartNumber = "ALT-RELAY-T11";
+                cfgGrp.ControllerDescription = "长中文双通道安全继电器急停监控模块说明";
+                cfgGrp.MacroDirectory = dir;
+                cfgGrp.ControllerMacroVariant = 0;
+                cfgGrp.NoteLines = new[] { "这是一条非常长的中文安全工程说明条目用于验证在紧凑注释框内部自动换行而不溢出右侧图框边界的完整保护机制并在多轴伺服同步急停与安全门联锁及光栅保护全回路核验中确保所有字符严格位于注释边框以内" };
+                cfgGrp.EmergencyStops[0].Description = "操作台左侧主急停按钮";
+                var resGrp = D.BuildSafetyPages(prjGrp, cfgGrp);
+                AssertGeometryClean(prjGrp, cfgGrp);
+
+                var pgGrp = resGrp.Pages[0];
+                var grpPins = pgGrp.AllPlacements.OfType<Function>().Where(f => f.IsValid && f.Symbol == "DCP")
+                    .Select(f => f.Properties.FUNC_CONNECTIONDESIGNATION[1]).ToArray();
+                bool t11Mapped = chosenVariant == 3 && grpPins.Contains("T11") && grpPins.Contains("T22");
+                var grpHost = pgGrp.AllPlacements.OfType<BoxedDevice>().Single(b => b.IsValid);
+                bool longDescWrapped = grpHost.Properties.FUNC_TEXT != null && grpHost.Properties.FUNC_TEXT.ToString().Contains("\n");
+                bool noteWrapped = pgGrp.Labels.Any(l => l.Pen.ColorId == 5 && l.Content.Contains("\n"));
+                var grpEstop = pgGrp.AllPlacements.OfType<Function>().First(f => f.IsValid && f.Symbol == "SONOT2");
+                bool estopDescWrapped = !String.IsNullOrEmpty(grpEstop.Description) && grpEstop.Description.Contains("\n");
+
+                // 2. Unmappable vendor macro must roll back cleanly (never leave E-stops disconnected!).
+                WindowMacro.SimulatedMacros[badMacro] = (pg, origin, v) =>
+                {
+                    pg.AllPlacements.Add(new BoxedDevice
+                    {
+                        Page = pg, Name = "BAD_MACRO", Symbol = "DC", IsMainFunction = true,
+                        SymbolVariant = new SymbolVariant { SymbolName = "DC" },
+                        Location = origin, BottomLeft = new PointD(origin.X, origin.Y - 40.0), TopRight = new PointD(origin.X + 60.0, origin.Y)
+                    });
+                    var pf = new Function
+                    {
+                        Page = pg, Name = "BAD_MACRO", Symbol = "DCP", IsMainFunction = false,
+                        SymbolVariant = new SymbolVariant { SymbolName = "DCP" },
+                        Location = new PointD(origin.X + 8.0, origin.Y),
+                        Pins = new[] { new PinBase(0, 0, PinBase.Directions.Up, "A1") }
+                    };
+                    pf.Properties.FUNC_CONNECTIONDESIGNATION[1] = "A1";
+                    pg.AllPlacements.Add(pf);
+                };
+                var cfgRollback = MakeCompactConfig();
+                cfgRollback.ControllerMacroPath = badMacro;
+                cfgRollback.RelayInputPins = new[] { "T1", "IN1", "T2", "IN2" };
+                cfgRollback.AllowMacroFallback = true;
+                var prjRollback = new Project();
+                var resRollback = D.BuildSafetyPages(prjRollback, cfgRollback);
+                AssertGeometryClean(prjRollback, cfgRollback);
+                var rbPins = resRollback.Pages[0].AllPlacements.OfType<Function>().Where(f => f.IsValid && f.Symbol == "DCP")
+                    .Select(f => f.Properties.FUNC_CONNECTIONDESIGNATION[1]).ToArray();
+                bool rollbackRestoredInputPins = rbPins.Contains("T1") && rbPins.Contains("IN1") && rbPins.Contains("T2") && rbPins.Contains("IN2");
+
+                var cfgStrict = MakeCompactConfig();
+                cfgStrict.ControllerMacroPath = badMacro;
+                cfgStrict.AllowMacroFallback = false;
+                bool strictMacroThrows = ExpectThrows<InvalidOperationException>(() => D.BuildSafetyPages(new Project(), cfgStrict));
+
+                // 3. Multi-zone global net short prevention on same project (auto-isolation + explicit ChainNetPrefix)
+                //    + elastic controller width + parameterized K1/K2 contactor contact & coil pins!
+                var prjMulti = new Project();
+                var cfgZone1 = MakeMultiPageConfig();
+                cfgZone1.StartPageNumber = 600;
+                cfgZone1.OutputZones[2].Contactor1ContactPins = null;
+                cfgZone1.OutputZones[2].Contactor2ContactPins = null;
+                cfgZone1.OutputZones[2].Contactor1CoilPins = new[] { "A1", "A2" };
+                cfgZone1.OutputZones[2].Contactor2CoilPins = new[] { "B1", "B2" };
+                var resZ1 = D.BuildSafetyPages(prjMulti, cfgZone1);
+                AssertGeometryClean(prjMulti, cfgZone1);
+
+                var cfgZone2 = MakeMultiPageConfig();
+                cfgZone2.StartPageNumber = 620;
+                cfgZone2.ControllerTag = "=CELL+C1-KSR2";
+                cfgZone2.StripTagPrefix = "=CELL+C1-XS2";
+                cfgZone2.ResetButtonTag = "=CELL+D1-SB62";
+                for (int i = 0; i < cfgZone2.EmergencyStops.Length; i++)
+                {
+                    cfgZone2.EmergencyStops[i].DeviceTag = "=CELL+F2-SB" + (i + 1).ToString(CultureInfo.InvariantCulture);
+                    cfgZone2.EmergencyStops[i].CableTag = "=CELL+F2-W62" + (i + 1).ToString(CultureInfo.InvariantCulture);
+                }
+                for (int i = 0; i < cfgZone2.SafetyDoors.Length; i++)
+                {
+                    cfgZone2.SafetyDoors[i].DeviceTag = "=CELL+F2-BG" + (i + 1).ToString(CultureInfo.InvariantCulture);
+                    cfgZone2.SafetyDoors[i].CableTag = "=CELL+F2-W63" + (i + 1).ToString(CultureInfo.InvariantCulture);
+                }
+                cfgZone2.LightCurtains[0].EmitterTag = "=CELL+F2-BL2T";
+                cfgZone2.LightCurtains[0].ReceiverTag = "=CELL+F2-BL2R";
+                cfgZone2.LightCurtains[0].Ossd1Net = "LC2_OSSD1";
+                cfgZone2.LightCurtains[0].Ossd2Net = "LC2_OSSD2";
+                cfgZone2.LightCurtains[0].CableTag = "=CELL+F2-W641";
+                cfgZone2.OutputZones[2].Contactor1Tag = "=CELL+C1-KM81";
+                cfgZone2.OutputZones[2].Contactor2Tag = "=CELL+C1-KM82";
+                cfgZone2.EdmContacts[0].ContactorTag = "=CELL+C1-KM81";
+                cfgZone2.EdmContacts[1].ContactorTag = "=CELL+C1-KM82";
+                var resZ2 = D.BuildSafetyPages(prjMulti, cfgZone2);
+                AssertGeometryClean(prjMulti, cfgZone2);
+
+                var z1ChainNets = new HashSet<string>(resZ1.Pages.SelectMany(p => p.AllPlacements.OfType<InterruptionPoint>())
+                    .Where(ip => ip.Name.Contains("_CH1_") || ip.Name.Contains("_CH2_")).Select(ip => ip.Name), StringComparer.OrdinalIgnoreCase);
+                var z2ChainNets = new HashSet<string>(resZ2.Pages.SelectMany(p => p.AllPlacements.OfType<InterruptionPoint>())
+                    .Where(ip => ip.Name.Contains("_CH1_") || ip.Name.Contains("_CH2_")).Select(ip => ip.Name), StringComparer.OrdinalIgnoreCase);
+                bool zonesIsolated = z1ChainNets.Count > 0 && z2ChainNets.Count > 0 && !z1ChainNets.Overlaps(z2ChainNets);
+
+                // Verify non-compact controller box width is elastic (< 300 mm, not stretched 336 mm)
+                var ctrlPageZ1 = resZ1.Pages.Single(p => p.Counter == "603");
+                var ctrlBoxZ1 = ctrlPageZ1.AllPlacements.OfType<BoxedDevice>().Single(b => b.IsValid);
+                double nonCompactRelayW = ctrlBoxZ1.TopRight.X - ctrlBoxZ1.BottomLeft.X;
+
+                // Verify separate K2 contactor defaults to 13/14 (not forced to 23/24) and custom coil pin B1/B2 honored!
+                var expPageZ1 = resZ1.Pages.Single(p => p.Counter == "604");
+                var k2Contacts = expPageZ1.AllPlacements.OfType<Function>().Where(f => f.IsValid && f.Name == "=CELL+C1-KM62" && f.Symbol == "S").ToArray();
+                var k2Coil = expPageZ1.AllPlacements.OfType<Function>().Single(f => f.IsValid && f.Name == "=CELL+C1-KM62" && f.Symbol == "K");
+                bool k2UsesOwn1314 = k2Contacts.Length == 1 && k2Contacts[0].Properties.FUNC_CONNECTIONDESIGNATION[1] == "13" &&
+                    k2Contacts[0].Properties.FUNC_CONNECTIONDESIGNATION[2] == "14";
+                bool k2CustomCoilPins = k2Coil.Properties.FUNC_CONNECTIONDESIGNATION[1] == "B1" &&
+                    k2Coil.Properties.FUNC_CONNECTIONDESIGNATION[2] == "B2";
+
+                // 4. Non-compact DrawRelayControllerPage vendor macro insertion!
+                WindowMacro.SimulatedMacros[multiMacro] = (pg, origin, v) =>
+                {
+                    pg.AllPlacements.Add(new BoxedDevice
+                    {
+                        Page = pg, Name = "NC_MACRO", Symbol = "DC", IsMainFunction = true,
+                        SymbolVariant = new SymbolVariant { SymbolName = "DC" },
+                        Location = origin, BottomLeft = new PointD(origin.X, origin.Y - 32.0), TopRight = new PointD(origin.X + 96.0, origin.Y)
+                    });
+                    var pins = new[] { "A1", "A2", "S11", "S12", "S21", "S22" };
+                    for (int i = 0; i < pins.Length; i++)
+                    {
+                        var pf = new Function
+                        {
+                            Page = pg, Name = "NC_MACRO", Symbol = "DCP", IsMainFunction = false,
+                            SymbolVariant = new SymbolVariant { SymbolName = "DCP" },
+                            Location = new PointD(origin.X + 8.0 + i * 16.0, origin.Y),
+                            Pins = new[] { new PinBase(0, 0, PinBase.Directions.Up, pins[i]) }
+                        };
+                        pf.Properties.FUNC_CONNECTIONDESIGNATION[1] = pins[i];
+                        pg.AllPlacements.Add(pf);
+                    }
+                };
+                var cfgNcMacro = MakeCompactConfig();
+                cfgNcMacro.EmergencyStops = new[]
+                {
+                    cfgNcMacro.EmergencyStops[0], cfgNcMacro.EmergencyStops[1],
+                    new D.SafetyEmergencyStopSpec { DeviceTag = "=SYS+F2-SB3", Location = "F2", TerminalsCh1 = new[] { "9", "10" }, TerminalsCh2 = new[] { "11", "12" } },
+                    new D.SafetyEmergencyStopSpec { DeviceTag = "=SYS+F3-SB4", Location = "F3", TerminalsCh1 = new[] { "13", "14" }, TerminalsCh2 = new[] { "15", "16" } }
+                };
+                cfgNcMacro.EdmContacts = new D.SafetyEdmContactSpec[0];
+                cfgNcMacro.ResetButtonTag = null;
+                cfgNcMacro.ControllerMacroPath = multiMacro;
+                var prjNc = new Project();
+                var resNc = D.BuildSafetyPages(prjNc, cfgNcMacro);
+                AssertGeometryClean(prjNc, cfgNcMacro);
+                var ncCtrlPage = resNc.Pages[1];
+                var ncBox = ncCtrlPage.AllPlacements.OfType<BoxedDevice>().Single(b => b.IsValid);
+                bool nonCompactMacroUsed = Math.Abs((ncBox.TopRight.X - ncBox.BottomLeft.X) - 96.0) < 0.1;
+
+                Console.WriteLine(json.Serialize(new
+                {
+                    t11Mapped = t11Mapped,
+                    longDescWrapped = longDescWrapped,
+                    noteWrapped = noteWrapped,
+                    estopDescWrapped = estopDescWrapped,
+                    rollbackRestoredInputPins = rollbackRestoredInputPins,
+                    strictMacroThrows = strictMacroThrows,
+                    zonesIsolated = zonesIsolated,
+                    nonCompactRelayW = nonCompactRelayW,
+                    k2UsesOwn1314 = k2UsesOwn1314,
+                    k2CustomCoilPins = k2CustomCoilPins,
+                    nonCompactMacroUsed = nonCompactMacroUsed
+                }));
+            }
+            finally
+            {
+                WindowMacro.SimulatedMacroVariants.Remove(grpMacro);
+                WindowMacro.SimulatedMacros.Remove(badMacro);
+                WindowMacro.SimulatedMacros.Remove(multiMacro);
+                if (Directory.Exists(dir)) Directory.Delete(dir, true);
+            }
+        }
         else
         {
             throw new ArgumentException("Unknown command: " + cmd);
@@ -2048,6 +2328,20 @@ class SafetyBuilderCompiledTests(unittest.TestCase):
         self.assertEqual(data["plc6Roles"], ["ControllerAndOutputs", "ControllerAndOutputs"])
         self.assertEqual(data["plc6MainPlccCount"], 1)
         self.assertEqual(data["plc6TotalPlccCount"], 2)
+
+    def test_v270_universal_safety_generality(self):
+        data = self.run_driver("v270-generality")
+        self.assertTrue(data["t11Mapped"])
+        self.assertTrue(data["longDescWrapped"])
+        self.assertTrue(data["noteWrapped"])
+        self.assertTrue(data["estopDescWrapped"])
+        self.assertTrue(data["rollbackRestoredInputPins"])
+        self.assertTrue(data["strictMacroThrows"])
+        self.assertTrue(data["zonesIsolated"])
+        self.assertLess(data["nonCompactRelayW"], 300.0)
+        self.assertTrue(data["k2UsesOwn1314"])
+        self.assertTrue(data["k2CustomCoilPins"])
+        self.assertTrue(data["nonCompactMacroUsed"])
 
 
 @unittest.skipUnless(POWERSHELL and CSC.is_file(), "Requires PowerShell and .NET Framework C# 5 compiler")

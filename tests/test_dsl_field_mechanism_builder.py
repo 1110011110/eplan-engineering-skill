@@ -1378,6 +1378,153 @@ public static class Program
             return 0;
         }
 
+        if (mode == "v270-generality")
+        {
+            // 1) 4 mechanisms packed at tight 64 mm slot pitch: adjacent cyan boxes MUST maintain >= 4.0 mm gap!
+            var pTight = new Project();
+            var tightBatch = new D.FieldMechanismBatchConfig
+            {
+                Plant = "LINE01", Location = "c01", FieldLocation = "f01",
+                BottomLeft = new PointD(40, 56), TopRight = new PointD(304, 268),
+                StartPageNumber = 230, MaxColumnsPerPage = 4,
+                NoteLines = new string[0],
+                Entries = new[]
+                {
+                    new D.FieldMechanismEntry { Kind = D.FieldMechanismKind.SensorCluster, Label = "S1", SensorCluster = MakeSensorCluster("入料传感工位1", 1, "=LINE01+c01-230W1") },
+                    new D.FieldMechanismEntry { Kind = D.FieldMechanismKind.SingleCoilValve, Label = "V1", SingleCoilValve = MakeSingleValve("超长工位名称视觉伺服压装定位夹紧电磁阀执行单元一号", "=LINE01+f01-230YV1", "=LINE01+c01-230W2", "2", false, 0) },
+                    new D.FieldMechanismEntry { Kind = D.FieldMechanismKind.SensorCluster, Label = "S2", SensorCluster = new D.SensorClusterConfig
+                        {
+                            ClusterName = "中段检测工位2", PositiveNet = "24V0201", ZeroNet = "0V0201",
+                            CableTag = "=LINE01+c01-230W3", CableType = "3x0.34", CableLength = "4m",
+                            Sensors = new[]
+                            {
+                                new D.SensorClusterItem { DeviceTag = "=LINE01+f01-230B2", Description = "中段物料到位高精度光电检测开关超长描述测试自动换行", Output = D.SensorOutput.Pnp, TerminalNumbers = new[] { "31", "32", "33" }, DiNet = "MID_DI_1" }
+                            }
+                        }
+                    },
+                    new D.FieldMechanismEntry { Kind = D.FieldMechanismKind.SingleCoilValve, Label = "V2", SingleCoilValve = MakeSingleValve("出料阀", "=LINE01+f01-230YV2", "=LINE01+c01-230W4", "4", false, 0) }
+                }
+            };
+            // Make valve description very long to test CJK wrapping too
+            tightBatch.Entries[1].SingleCoilValve.Valve.Description = "高精度自动上料工位前段定位夹紧五通电磁阀超长中文说明测试换行";
+            var tightRes = D.BuildFieldMechanismPages(pTight, tightBatch);
+            var tightBoxes = pTight.FieldBoxes.OrderBy(b => b.Item3.X).ToArray();
+            var boxGaps = new List<double>();
+            for (int bi = 1; bi < tightBoxes.Length; bi++)
+                boxGaps.Add(tightBoxes[bi].Item3.X - tightBoxes[bi - 1].Item4.X);
+            double tightPitch = tightRes.PagePlans[0].SlotXs[1] - tightRes.PagePlans[0].SlotXs[0];
+            var longValveFn = tightRes.Pages[0].AllPlacements.OfType<Function>().Single(f => f.Name == "=LINE01+f01-230YV1");
+            var longSensorFn = tightRes.Pages[0].AllPlacements.OfType<Function>().Single(f => f.Name == "=LINE01+f01-230B2");
+            var longCaptionLbl = tightRes.Pages[0].Labels.FirstOrDefault(l => l.Content != null && l.Content.Contains("视觉伺服"));
+
+            // 2) AC 230V solenoid valve (SingleCoilValve + relay + IncludePe + NeutralNet + SupplyKind)
+            //    and AC 230V DoubleCoilCylinder with IncludePe + NeutralNet
+            var pAc = new Project();
+            var acCoreMap = new EplanApiToolkit.CableCoreMap();
+            var acSingle = MakeSingleValve("蒸汽阀", "=LINE01+f01-235YV1", "=LINE01+c01-235W1", "1", true, 0);
+            acSingle.SupplyKind = "AC230V";
+            acSingle.NeutralNet = "N";
+            acSingle.IncludePe = true;
+            acSingle.EarthNet = "PE";
+            acSingle.PeTerminal = "PE1";
+            acSingle.Valve.CommonNet = null;
+            acSingle.Valve.Relay.ValveFeedNet = "230V_L1";
+            acSingle.Valve.Cable.Type = "3G0.75 mm²";
+            acSingle.Valve.Cable.WireCount = 3;
+            acSingle.Valve.Cable.CoreIds = new[] { "1", "2", "GNYE" };
+            acSingle.Valve.Cable.CoreMap = acCoreMap;
+
+            var acDual = MakeDoubleCylinder("热风阀", "=LINE01+f01-236YV1", "=LINE01+c01-236W1", "2", false, D.FieldOutputSide.HighSide, "VLV.AC230-DUAL");
+            acDual.SupplyKind = "AC230V";
+            acDual.NeutralNet = "N";
+            acDual.CommonNet = null;
+            acDual.IncludePe = true;
+            acDual.EarthNet = "PE";
+            acDual.PeTerminal = "PE2";
+            acDual.CableType = "5G0.75 mm²";
+            acDual.ValveCores = new[] { "1", "2", "3", "4", "GNYE" };
+
+            var acBatch = new D.FieldMechanismBatchConfig
+            {
+                Plant = "LINE01", Location = "c01", FieldLocation = "f01",
+                StartPageNumber = 235, MaxColumnsPerPage = 2,
+                CoreMap = acCoreMap,
+                NoteLines = new[]
+                {
+                    "AC230V电磁阀配电说明",
+                    "本页电磁阀采用AC230V独立供电回路并配保护接地PE直通阀体外壳且中继触点仅切换相线不切换保护接地导体同时现场电缆采用阻燃三芯护套线穿管敷设并做好防潮密封用于验证超长中文配电说明自动换行"
+                },
+                Entries = new[]
+                {
+                    new D.FieldMechanismEntry { Kind = D.FieldMechanismKind.SingleCoilValve, SingleCoilValve = acSingle },
+                    new D.FieldMechanismEntry { Kind = D.FieldMechanismKind.DoubleCoilCylinder, DoubleCoilCylinder = acDual }
+                }
+            };
+            var acRes = D.BuildFieldMechanismPages(pAc, acBatch);
+            var acP0 = acRes.Pages[0];
+            var acP1 = acRes.Pages[1];
+            var acPeTerm = acP0.AllPlacements.OfType<Terminal>().Single(t => t.Name.EndsWith(":PE1", StringComparison.Ordinal));
+            var acNTerm = acP0.AllPlacements.OfType<Terminal>().Single(t => t.Name.EndsWith(":12", StringComparison.Ordinal));
+            var acPeDcp = acP0.AllPlacements.OfType<Function>().Single(f => f.Name == "=LINE01+f01-235YV1" && f.Symbol == "DCP" && !f.IsMainFunction);
+            var acW1Cores = acCoreMap.Recorded.Where(r => r.Item1 == "=LINE01+c01-235W1").Select(r => r.Item2).ToArray();
+            var acW2Cores = acCoreMap.Recorded.Where(r => r.Item1 == "=LINE01+c01-236W1").Select(r => r.Item2).ToArray();
+            var acDualPeTerm = acP1.AllPlacements.OfType<Terminal>().Single(t => t.Name.EndsWith(":PE2", StringComparison.Ordinal));
+            var acBlueLabels = acP0.Labels.Where(l => l.Pen.ColorId == 5).Select(l => l.Content).ToArray();
+
+            // 3) 3-phase HeaterZone (acCount == 3) switches ALL 3 phases (L1, L2, L3), single BOM article on SsrTag!
+            var pHtr = new Project();
+            var hz3Default = MakeHeaterZone("Z3A", 3, new[] { "1L1", "1L2", "1L3" }, null, "240");
+            var hz3Explicit = MakeHeaterZone("Z3B", 3, new[] { "2L1", "2L2", "2L3" }, null, "242");
+            hz3Explicit.SsrLoadPins = new[] { "1/L1", "2/T1", "3/L2", "4/T2", "5/L3", "6/T3" };
+            var htrBatch = new D.FieldMechanismBatchConfig
+            {
+                Plant = "LINE01", Location = "c01", FieldLocation = "f01",
+                StartPageNumber = 240, PageStep = 2, MaxColumnsPerPage = 2,
+                Entries = new[]
+                {
+                    new D.FieldMechanismEntry { Kind = D.FieldMechanismKind.HeaterZone, HeaterZone = hz3Default },
+                    new D.FieldMechanismEntry { Kind = D.FieldMechanismKind.HeaterZone, HeaterZone = hz3Explicit }
+                }
+            };
+            var htrRes = D.BuildFieldMechanismPages(pHtr, htrBatch);
+            var hz3aSsr = htrRes.Pages[0].AllPlacements.OfType<Function>().Where(f => f.Name == "=LINE01+c01-240K1").ToArray();
+            var hz3aContacts = hz3aSsr.Where(f => f.Symbol == "S").OrderBy(f => f.Location.X).ToArray();
+            var hz3aBlk = htrRes.Blocks[0];
+            bool hz3aAlignedToAll3Phases =
+                hz3aContacts.Length == 3 &&
+                Math.Abs(hz3aBlk.Ports["ssr.load.phase0.in"].X - hz3aBlk.Ports["breaker.out.0"].X) < 0.01 &&
+                Math.Abs(hz3aBlk.Ports["ssr.load.phase1.in"].X - hz3aBlk.Ports["breaker.out.1"].X) < 0.01 &&
+                Math.Abs(hz3aBlk.Ports["ssr.load.phase2.in"].X - hz3aBlk.Ports["breaker.out.2"].X) < 0.01 &&
+                hz3aBlk.Ports["terminal.pe"].X > hz3aBlk.Ports["ssr.load.phase2.in"].X;
+            var hz3bContacts = htrRes.Pages[1].AllPlacements.OfType<Function>()
+                .Where(f => f.Name == "=LINE01+c01-242K1" && f.Symbol == "S")
+                .OrderBy(f => f.Location.X).ToArray();
+            var hz3bPins = hz3bContacts.SelectMany(c => new[] { c.Properties.FUNC_CONNECTIONDESIGNATION[1], c.Properties.FUNC_CONNECTIONDESIGNATION[2] }).ToArray();
+
+            Console.WriteLine(json.Serialize(new
+            {
+                tightPitch = tightPitch,
+                tightBoxCount = tightBoxes.Length,
+                minTightBoxGap = boxGaps.Min(),
+                valveDescWrapped = longValveFn.Description.Contains("\n"),
+                sensorDescWrapped = longSensorFn.Description.Contains("\n"),
+                captionWrapped = longCaptionLbl != null && longCaptionLbl.Content.Contains("\n"),
+                acPeTermSymbol = acPeTerm.Symbol,
+                acNeutralPotential = acNTerm.Pins[0].PinPotential.ToString(),
+                acPeDcpPresent = acPeDcp != null,
+                acW1Cores = acW1Cores,
+                acW2Cores = acW2Cores,
+                acDualPeTermSymbol = acDualPeTerm.Symbol,
+                acNoteWrappedLineCount = acBlueLabels.Length,
+                hz3aContactCount = hz3aContacts.Length,
+                hz3aMainCount = hz3aSsr.Count(f => f.IsMainFunction),
+                hz3aArticleCount = hz3aSsr.Sum(f => f.Articles.Count),
+                hz3aAlignedToAll3Phases = hz3aAlignedToAll3Phases,
+                hz3bPins = hz3bPins
+            }));
+            return 0;
+        }
+
         Console.Error.WriteLine("Unknown mode: " + mode);
         return 2;
     }
@@ -1603,6 +1750,31 @@ class FieldMechanismBuilderOfflineTests(unittest.TestCase):
             data["zeroPageStep"].startswith("ArgumentOutOfRangeException:"),
             f"zeroPageStep should throw ArgumentOutOfRangeException, got: {data['zeroPageStep']}",
         )
+
+    def test_v270_generality_cyan_clamping_cjk_wrapping_ac_valves_and_3phase_heater_ssr(self):
+        data = self.run_driver("v270-generality")
+        # 1) 4 mechanisms at exact 64 mm slot pitch: adjacent cyan boxes maintain >= 4.0 mm clearance!
+        self.assertAlmostEqual(data["tightPitch"], 64.0, places=3)
+        self.assertEqual(data["tightBoxCount"], 4)
+        self.assertGreaterEqual(data["minTightBoxGap"], 4.0 - 1e-6)
+        # 2) Long Chinese descriptions, captions, and note bullets auto-wrap cleanly!
+        self.assertTrue(data["valveDescWrapped"])
+        self.assertTrue(data["sensorDescWrapped"])
+        self.assertTrue(data["captionWrapped"])
+        self.assertGreaterEqual(data["acNoteWrappedLineCount"], 3)
+        # 3) AC 230V solenoid valves support SupplyKind / NeutralNet / IncludePe cleanly!
+        self.assertEqual(data["acPeTermSymbol"], "X2_PE")
+        self.assertEqual(data["acNeutralPotential"], "N")
+        self.assertTrue(data["acPeDcpPresent"])
+        self.assertEqual(data["acW1Cores"], ["1", "2", "GNYE"])
+        self.assertEqual(data["acW2Cores"], ["1", "2", "3", "4", "GNYE"])
+        self.assertEqual(data["acDualPeTermSymbol"], "X2_PE")
+        # 4) 3-phase HeaterZone (acCount == 3) switches ALL 3 phases (L1, L2, L3) with single BOM article!
+        self.assertEqual(data["hz3aContactCount"], 3)
+        self.assertEqual(data["hz3aMainCount"], 1)
+        self.assertEqual(data["hz3aArticleCount"], 1)
+        self.assertTrue(data["hz3aAlignedToAll3Phases"])
+        self.assertEqual(data["hz3bPins"], ["1/L1", "2/T1", "3/L2", "4/T2", "5/L3", "6/T3"])
 
 
 @unittest.skipUnless(POWERSHELL and CSC.is_file(), "Requires PowerShell and .NET Framework C# 5 compiler")

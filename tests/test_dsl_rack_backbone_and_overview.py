@@ -85,7 +85,7 @@ namespace Eplan.EplApi.DataModel
 {
     public static class DocumentTypeManager
     {
-        public enum DocumentType { Undefined, Circuit, Overview, PanelLayout, Topology, Graphics }
+        public enum DocumentType { Undefined, Circuit, Overview, PanelLayout, Topology, Graphics, TitlePage }
     }
 
     public class EmptyPropertyException : Exception { }
@@ -947,6 +947,7 @@ public static class Harness
             else if (mode == "overview_r05_anti_overlap") RunOverviewR05AndAntiOverlap();
             else if (mode == "overview_partial") RunOverviewPartialModes(tempDir);
             else if (mode == "overview_validation") RunOverviewValidation(tempDir);
+            else if (mode == "overview_counters_and_bounds") RunOverviewCountersAndBounds(tempDir);
             else throw new Exception("Unknown mode: " + mode);
             Console.WriteLine("PASS:" + mode);
             return 0;
@@ -1791,6 +1792,51 @@ public static class Harness
 
         Assert(project.Pages.Length == 0, "Failed overview validations must not create partial pages");
     }
+
+    private static void RunOverviewCountersAndBounds(string tempDir)
+    {
+        string dxfPath = WriteSampleDxf(tempDir);
+
+        // 1. Pre-existing TitlePage on /1 -> overview must auto-advance mechanical to /2 and routing to /3 (no collision!)
+        var projAuto = new Project();
+        D.CreatePage(projAuto, "P1", "c01", "1", "Title Page", DocumentTypeManager.DocumentType.TitlePage);
+        var resAuto = D.BuildOverviewAndRoutingPages(projAuto, new D.OverviewAndRoutingConfig
+        {
+            Plant = "P1",
+            Location = "c01",
+            MechanicalDxfPath = dxfPath,
+            Blocks = new[]
+            {
+                new D.OverviewBlockSpec { Id = "CAB1", Label = "+c01 Main", Category = "Cabinet", GridX = 32, GridY = 120, WidthMm = 48, HeightMm = 40 }
+            }
+        });
+        Assert(resAuto.MechanicalPage != null && resAuto.MechanicalPage.Name == "=P1+c01/2",
+            "Mechanical overview must advance to /2 when /1 is TitlePage, got " + (resAuto.MechanicalPage != null ? resAuto.MechanicalPage.Name : "null"));
+        Assert(resAuto.RoutingPage != null && resAuto.RoutingPage.Name == "=P1+c01/3",
+            "Routing overview must advance to /3 when /1 is TitlePage and /2 is Mechanical, got " + (resAuto.RoutingPage != null ? resAuto.RoutingPage.Name : "null"));
+
+        // 2. Explicit MechanicalPageCounter / RoutingPageCounter + unset (0,0) bounds derived from VerifiedDrawingBounds(page)!
+        var projExplicit = new Project();
+        var resExplicit = D.BuildOverviewAndRoutingPages(projExplicit, new D.OverviewAndRoutingConfig
+        {
+            Plant = "P1",
+            Location = "c01",
+            BottomLeft = new PointD(0, 0),
+            TopRight = new PointD(0, 0),
+            MechanicalPageCounter = "4",
+            RoutingPageCounter = "5",
+            MechanicalDxfPath = dxfPath,
+            Blocks = new[]
+            {
+                new D.OverviewBlockSpec { Id = "CAB1", Label = "+c01 Main", Category = "Cabinet", GridX = 20, GridY = 60, WidthMm = 48, HeightMm = 40 }
+            }
+        });
+        Assert(resExplicit.MechanicalPage != null && resExplicit.MechanicalPage.Name == "=P1+c01/4",
+            "Explicit MechanicalPageCounter=4 respected");
+        Assert(resExplicit.RoutingPage != null && resExplicit.RoutingPage.Name == "=P1+c01/5",
+            "Explicit RoutingPageCounter=5 respected");
+        Assert(resExplicit.FittedDxfScale > 0, "Auto-derived VerifiedDrawingBounds computed positive DXF fit scale");
+    }
 }
 """
 
@@ -1884,6 +1930,9 @@ class RackBackboneOverviewBehaviorTests(unittest.TestCase):
 
     def test_overview_and_routing_validation_errors(self):
         self.run_case("overview_validation")
+
+    def test_overview_page_counter_collision_avoidance_and_auto_bounds(self):
+        self.run_case("overview_counters_and_bounds")
 
 
 @unittest.skipUnless(POWERSHELL and CSC.is_file(), "Requires PowerShell and .NET Framework C# compiler")

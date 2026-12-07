@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 from collections import defaultdict
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -12,12 +13,12 @@ import sys
 from zipfile import BadZipFile
 
 if __package__:
-    from ._common import configure_stdio
+    from ._common import SKILL_ROOT, configure_stdio
     from . import compile_intake_to_spec as spec_compiler
     from . import inspect_intake as intake
     from .partscheck_match import write_report
 else:
-    from _common import configure_stdio
+    from _common import SKILL_ROOT, configure_stdio
     import compile_intake_to_spec as spec_compiler
     import inspect_intake as intake
     from partscheck_match import write_report
@@ -27,8 +28,17 @@ DEFAULT_FRAME = "STANDARD_IEC_A4_LANDSCAPE"
 DEFAULT_BOTTOM_LEFT = [40, 56]
 DEFAULT_TOP_RIGHT = [402, 268]
 DEFAULT_GRID_MM = 4
+BRAND_PINOUT_PRESETS_PATH = SKILL_ROOT / "catalog" / "brand-pinout-presets.json"
 IP_PATTERN = re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b")
 COUNTER_PATTERN = re.compile(r"(\d+)")
+EXTENDED_POINT_TYPES = {
+    "DI": "DI", "DO": "DO", "DQ": "DO",
+    "AI": "AI", "AO": "AO", "AQ": "AO",
+    "F-DI": "DI", "FDI": "DI",
+    "F-DO": "DO", "F-DQ": "DO", "FDO": "DO", "FDQ": "DO",
+    "RTD": "AI", "TC": "AI", "HSC": "DI",
+}
+ALLOWED_DC_VOLTAGES = (12.0, 24.0, 48.0, 110.0)
 
 
 def _norm_key(value: str | None) -> str:
@@ -241,6 +251,244 @@ def _is_spare_text(value: str) -> bool:
     return bool(re.search(r"备用|未接线|预留|spare", value or "", re.I))
 
 
+def _is_door_face(face: str | None) -> bool:
+    return bool(re.search(r"柜门|门板|\bdoor\b", face or "", re.I))
+
+
+def _is_field_face(face: str | None) -> bool:
+    return bool(re.search(r"设备现场|现场|\bfield\b|\bmachine\b|\bexternal\b", face or "", re.I))
+
+
+def _is_cabinet_face(face: str | None) -> bool:
+    if _is_door_face(face) or _is_field_face(face):
+        return False
+    return bool(re.search(r"柜内|安装板|\bcabinet\b|\bpanel\b|\benclosure\b|\binternal\b", face or "", re.I))
+
+
+def _is_psu_category(text: str | None) -> bool:
+    return bool(re.search(r"电源|\bpsu\b|power[\s_-]*supply|开关电源|直流电源", text or "", re.I))
+
+
+def _is_switch_category(text: str | None) -> bool:
+    return bool(re.search(r"交换机|\bswitch\b", text or "", re.I))
+
+
+def _load_brand_pinout_presets(path: Path | None = None) -> dict[str, dict]:
+    """Load exact orderNumber presets from catalog/brand-pinout-presets.json."""
+    target = path or BRAND_PINOUT_PRESETS_PATH
+    if not target.is_file():
+        return {}
+    try:
+        raw = json.loads(target.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        return {}
+    presets = raw.get("presets") if isinstance(raw, dict) else None
+    if not isinstance(presets, list):
+        return {}
+    index: dict[str, dict] = {}
+    for entry in presets:
+        if not isinstance(entry, dict) or not entry.get("exact"):
+            continue
+        order_nr = str(entry.get("orderNumber") or "").strip()
+        if order_nr:
+            nk = _norm_key(order_nr)
+            if nk and nk not in index:
+                index[nk] = entry
+    return index
+
+
+def _find_pinout_preset(presets_index: dict[str, dict], *candidates: str | None) -> dict | None:
+    if not presets_index:
+        return None
+    for raw in candidates:
+        if not raw:
+            continue
+        text = str(raw).strip()
+        for variant in (text, text.split(".", 1)[-1] if "." in text else ""):
+            nk = _norm_key(variant)
+            if nk and nk in presets_index:
+                return presets_index[nk]
+    return None
+
+
+def _preset_evidence_text(preset: dict | None) -> str | None:
+    if not isinstance(preset, dict):
+        return None
+    ev = preset.get("evidence")
+    if not isinstance(ev, dict) or not ev.get("manual"):
+        return None
+    ident = preset.get("orderNumber") or preset.get("id") or "preset"
+    section = f" ({ev['section']})" if ev.get("section") else ""
+    return f"Preset {ident}: {ev['manual']}{section}"
+
+
+def _extract_psu_pins_from_preset(preset: dict | None) -> dict | None:
+    if not isinstance(preset, dict) or preset.get("category") != "power-supply":
+        return None
+    power_pins = (preset.get("pinGroups") or {}).get("power")
+    if not isinstance(power_pins, list) or not power_pins:
+        return None
+    ac_pins: list[str] = []
+    earth_pin: str | None = None
+    pos_pin: str | None = None
+    ret_pin: str | None = None
+    for row in power_pins:
+        if not isinstance(row, dict):
+            continue
+        pin = str(row.get("pin") or "").strip()
+        label = str(row.get("label") or "").strip().casefold()
+        up = pin.upper().replace(" ", "")
+        if not pin:
+            continue
+        if up in {"FG", "PE", "FE", "GND"} or "earth" in label or "ground" in label:
+            earth_pin = earth_pin or pin
+        elif up in {"+V", "V+", "L+", "+", "+24V", "+12V", "+48V", "+110V", "DC+"} or (
+            "dc" in label and ("positive" in label or "+" in pin)
+        ):
+            pos_pin = pos_pin or pin
+        elif up in {"-V", "V-", "M", "-", "0V", "L-", "DC-"} or (
+            "dc" in label and ("return" in label or "0 v" in label or "common" in label or "-" in pin)
+        ):
+            ret_pin = ret_pin or pin
+        elif up in {"L", "L1", "L2", "L3", "N", "AC1", "AC2"} or "ac" in label or "mains" in label:
+            ac_pins.append(pin)
+    return {
+        "acSupplyPins": ac_pins or None,
+        "earthPin": earth_pin,
+        "positivePin": pos_pin,
+        "returnPin": ret_pin,
+        "pinEvidence": _preset_evidence_text(preset),
+    }
+
+
+def _layout_overview_blocks(
+    cabinet_list: list[tuple[str, spec_compiler.Record]],
+    stations: dict[str, spec_compiler.Record],
+    bottom_left: list[float] | tuple[float, float] = DEFAULT_BOTTOM_LEFT,
+    top_right: list[float] | tuple[float, float] = DEFAULT_TOP_RIGHT,
+) -> list[dict]:
+    """Place cabinet and station overview blocks cleanly inside [bottomLeft..topRight], wrapping rows when needed."""
+    bl_x, bl_y = float(bottom_left[0]), float(bottom_left[1])
+    tr_x, tr_y = float(top_right[0]), float(top_right[1])
+    min_x, max_x = bl_x + 8.0, tr_x - 8.0
+    min_y, max_y = bl_y + 8.0, tr_y - 8.0
+    usable_w = max(40.0, max_x - min_x)
+    usable_h = max(40.0, max_y - min_y)
+
+    cab_count = len(cabinet_list)
+    st_count = len(stations)
+    cab_max_cols = 5
+    st_max_cols = 6
+    cab_rows = math.ceil(cab_count / cab_max_cols) if cab_count else 0
+    st_rows = math.ceil(st_count / st_max_cols) if st_count else 0
+
+    blocks: list[dict] = []
+
+    def place_group(
+        items: list[tuple[str, spec_compiler.Record]],
+        *,
+        is_cabinet: bool,
+        rows: int,
+        y_top: float,
+        y_bottom: float,
+        max_w: float,
+        pref_h: float,
+        fixed_single_y: float | None,
+    ) -> None:
+        if not items or rows <= 0:
+            return
+        count = len(items)
+        cols = math.ceil(count / rows)
+        gap_x = 12.0 if cols <= 4 else (10.0 if cols == 5 else 8.0)
+        if cols > 1 and usable_w - gap_x * (cols - 1) < cols * 24.0:
+            gap_x = max(4.0, (usable_w - cols * 24.0) / max(1, cols - 1))
+        block_w = min(max_w, (usable_w - gap_x * (cols - 1)) / cols)
+        block_w = max(16.0, block_w)
+        step_x = block_w + gap_x
+
+        band_h = max(12.0, y_top - y_bottom)
+        row_gap = 8.0 if rows > 1 else 0.0
+        if rows > 1 and band_h - row_gap * (rows - 1) < rows * 16.0:
+            row_gap = max(3.0, (band_h - rows * 16.0) / max(1, rows - 1))
+        block_h = min(pref_h, (band_h - row_gap * (rows - 1)) / rows)
+        block_h = max(10.0, block_h)
+
+        for idx, (ident, rec) in enumerate(items):
+            r_idx = idx // cols
+            c_idx = idx % cols
+            gx = min_x + c_idx * step_x
+            if gx + block_w > max_x:
+                gx = max(min_x, max_x - block_w)
+            if fixed_single_y is not None and rows == 1:
+                gy = min(max(fixed_single_y, min_y), max_y - block_h)
+            else:
+                gy = y_top - (r_idx + 1) * block_h - r_idx * row_gap
+                gy = max(min_y, min(gy, max_y - block_h))
+            blocks.append({
+                "id": ident,
+                "label": (rec.at(2) if is_cabinet else rec.at(3)) or ident,
+                "category": "Cabinet" if is_cabinet else "Machine",
+                "shapeKind": "Cabinet" if is_cabinet else "Equipment",
+                "gridX": round(gx, 1),
+                "gridY": round(gy, 1),
+                "widthMm": round(block_w, 1),
+                "heightMm": round(block_h, 1),
+                "note": rec.at(6) or None,
+            })
+
+    if cab_rows <= 1 and st_rows <= 1:
+        place_group(
+            cabinet_list,
+            is_cabinet=True,
+            rows=cab_rows,
+            y_top=max_y,
+            y_bottom=max(min_y, 160.0),
+            max_w=72.0,
+            pref_h=40.0,
+            fixed_single_y=188.0,
+        )
+        place_group(
+            list(stations.items()),
+            is_cabinet=False,
+            rows=st_rows,
+            y_top=min(max_y, 152.0),
+            y_bottom=min_y,
+            max_w=68.0,
+            pref_h=36.0,
+            fixed_single_y=96.0,
+        )
+    else:
+        total_rows = max(1, cab_rows + st_rows)
+        band_gap = 12.0 if (cab_rows > 0 and st_rows > 0) else 0.0
+        avail_h = max(24.0, usable_h - band_gap)
+        cab_band_h = avail_h * (cab_rows / total_rows) if cab_rows else 0.0
+        st_band_h = avail_h * (st_rows / total_rows) if st_rows else 0.0
+        if cab_rows:
+            place_group(
+                cabinet_list,
+                is_cabinet=True,
+                rows=cab_rows,
+                y_top=max_y,
+                y_bottom=max_y - cab_band_h,
+                max_w=72.0,
+                pref_h=40.0,
+                fixed_single_y=None,
+            )
+        if st_rows:
+            st_top = (max_y - cab_band_h - band_gap) if cab_rows else max_y
+            place_group(
+                list(stations.items()),
+                is_cabinet=False,
+                rows=st_rows,
+                y_top=st_top,
+                y_bottom=min_y,
+                max_w=68.0,
+                pref_h=36.0,
+                fixed_single_y=None,
+            )
+    return blocks
+
+
 def _collect_note_lines(*values: str | None) -> list[str]:
     lines: list[str] = []
     seen: set[str] = set()
@@ -331,6 +579,7 @@ def compile_blueprint(
         unresolved.append(entry)
 
     resolved_articles, resolved_index = _load_resolved_parts(resolved_parts_path)
+    pinout_presets = _load_brand_pinout_presets()
     for art in resolved_articles:
         if art.get("requiresUserDecision") or str(art.get("source") or "").casefold() == "needs_user_decision":
             add_unresolved(
@@ -405,6 +654,7 @@ def compile_blueprint(
         reserved_tag = rec.at(13)
 
         resolved_art = resolved_index.get(_norm_key(raw_model))
+        preset = _find_pinout_preset(pinout_presets, raw_model, (resolved_art or {}).get("partNumber"))
         part_number = None
         if resolved_art is not None:
             part_number = resolved_art["partNumber"]
@@ -412,20 +662,26 @@ def compile_blueprint(
             part_number = raw_model
             art_key = (part_number.casefold(), "1")
             if art_key not in articles_by_key:
-                articles_by_key[art_key] = {
+                preset_dims = (preset or {}).get("dimensionsMm") if isinstance((preset or {}).get("dimensionsMm"), dict) else {}
+                art_entry = {
                     "partNumber": part_number,
                     "variant": "1",
                     "typeNumber": raw_model,
                     "description": func_text,
                     "source": "r01",
                 }
+                for dim_k, out_k in (("width", "widthMm"), ("height", "heightMm"), ("depth", "depthMm")):
+                    dval = spec_compiler.number(preset_dims.get(dim_k)) if preset_dims else None
+                    if dval is not None:
+                        art_entry[out_k] = dval
+                articles_by_key[art_key] = art_entry
         else:
             add_unresolved(
                 rec.sheet, rec.number, dev_id, "unconfirmed_part_model",
                 f"Device '{dev_id}' has model status '{model_status or 'blank'}' / model '{raw_model or 'blank'}'; confirm part before release."
             )
 
-        loc_for_tag = field_location if face == "设备现场" else cab
+        loc_for_tag = field_location if _is_field_face(face) else cab
         tag_core = reserved_tag or dev_id
         device_info[dev_id] = {
             "id": dev_id,
@@ -442,6 +698,7 @@ def compile_blueprint(
             "ratingRef": rating_ref,
             "fullTag": _qualify_tag(chosen_plant, loc_for_tag, tag_core),
             "shortTag": _clean_ident(tag_core),
+            "preset": preset,
             "record": rec,
         }
 
@@ -453,39 +710,9 @@ def compile_blueprint(
     # Index cables by ID and endpoints
     cables_by_id = dict(cables_table)
 
-    # 3. Overview (/1, /2) — place blocks in A4 page mm coordinates inside [40, 56]..[402, 268]
+    # 3. Overview (/1, /2) — place blocks in A4 page mm coordinates inside [bottomLeft..topRight]
     overview_section = None
-    overview_blocks = []
-    cab_count = max(1, len(cabinet_list))
-    cab_w = min(72.0, max(44.0, (320.0 - 16.0 * (cab_count - 1)) / cab_count))
-    cab_step = cab_w + 16.0
-    for idx, (cid, rec) in enumerate(cabinet_list):
-        overview_blocks.append({
-            "id": cid,
-            "label": rec.at(2) or cid,
-            "category": "Cabinet",
-            "shapeKind": "Cabinet",
-            "gridX": round(56.0 + idx * cab_step, 1),
-            "gridY": 188.0,
-            "widthMm": round(cab_w, 1),
-            "heightMm": 40.0,
-            "note": rec.at(6) or None,
-        })
-    st_count = max(1, len(stations))
-    st_w = min(68.0, max(40.0, (320.0 - 16.0 * (st_count - 1)) / st_count))
-    st_step = st_w + 16.0
-    for idx, (sid, rec) in enumerate(stations.items()):
-        overview_blocks.append({
-            "id": sid,
-            "label": rec.at(3) or sid,
-            "category": "Machine",
-            "shapeKind": "Equipment",
-            "gridX": round(56.0 + idx * st_step, 1),
-            "gridY": 96.0,
-            "widthMm": round(st_w, 1),
-            "heightMm": 36.0,
-            "note": rec.at(6) or None,
-        })
+    overview_blocks = _layout_overview_blocks(cabinet_list, stations, DEFAULT_BOTTOM_LEFT, DEFAULT_TOP_RIGHT)
 
     overview_routes = []
     block_ids = {b["id"] for b in overview_blocks}
@@ -493,7 +720,7 @@ def compile_blueprint(
         src_dev = device_info.get(rec.at(3))
         dst_dev = device_info.get(rec.at(5))
         from_blk = src_dev["cabinet"] if src_dev and src_dev["cabinet"] in block_ids else (rec.at(3) if rec.at(3) in block_ids else None)
-        to_blk = dst_dev["station"] if dst_dev and dst_dev["face"] == "设备现场" and dst_dev["station"] in block_ids else (
+        to_blk = dst_dev["station"] if dst_dev and _is_field_face(dst_dev["face"]) and dst_dev["station"] in block_ids else (
             dst_dev["cabinet"] if dst_dev and dst_dev["cabinet"] in block_ids else (rec.at(5) if rec.at(5) in block_ids else None)
         )
         if from_blk and to_blk and from_blk != to_blk:
@@ -542,10 +769,10 @@ def compile_blueprint(
             overview_section["mechanicalDxfPath"] = mech_dxf
             overview_section["dxfEvidence"] = mech_evidence
 
-    # 4. AC Inlets, AC Feeders, and 24V DC Power Tree from 电源分支
+    # 4. AC Inlets, AC Feeders, and DC Power Tree (12V/24V/48V/110V) from 电源分支
     ac_inlets = []
-    ac_feeder_branches = []
-    dc_units: dict[str, dict] = {}
+    ac_feeder_branches_by_cab: dict[str, list[dict]] = defaultdict(list)
+    dc_units: dict[tuple[str, str], dict] = {}
     dc_children_by_parent: dict[str, list[spec_compiler.Record]] = defaultdict(list)
 
     for pwr_id, rec in power_table.items():
@@ -553,7 +780,8 @@ def compile_blueprint(
         if parent_id:
             dc_children_by_parent[parent_id].append(rec)
 
-    ac_inlet_page = 10
+    ac_inlet_page_by_cab: dict[str, int] = defaultdict(lambda: 10)
+    ac_inlet_max_page_by_cab: dict[str, int] = {}
     for pwr_id, rec in power_table.items():
         nature = rec.at(2)
         parent_id = rec.at(3)
@@ -563,12 +791,20 @@ def compile_blueprint(
         protector = rec.at(11)
         cable_id = rec.at(14)
 
-        is_dc24 = (voltage is not None and 20.0 <= voltage <= 30.0) or bool(re.search(r"24\s*v?\s*dc|dc\s*24", f"{nature} {phase_text}", re.I))
-        is_ac_inlet = (not parent_id) and (not is_dc24) and (
-            (voltage is not None and voltage >= 100.0) or bool(re.search(r"进线|总电源|主电源|ac", nature, re.I))
+        config_text = f"{nature} {phase_text} {rec.at(8)}"
+        explicit_dc = bool(re.search(r"\bdc\b|直流|\+/0v|\+/-|\+v|-v", config_text, re.I))
+        explicit_ac = bool(re.search(r"\bac\b|交流|三相|单相|3p|1p|l1|l2|l3", config_text, re.I))
+        is_dc = (
+            (explicit_dc and not explicit_ac)
+            or (voltage is not None and (voltage in (12.0, 24.0, 48.0) or 5.0 <= voltage <= 60.0) and not explicit_ac)
+            or (voltage is not None and voltage == 110.0 and explicit_dc)
+        )
+        is_ac_inlet = (not parent_id) and (not is_dc) and (
+            (voltage is not None and voltage >= 100.0) or bool(re.search(r"进线|总电源|主电源|\bac\b", nature, re.I))
         )
 
         if is_ac_inlet:
+            inlet_page = ac_inlet_page_by_cab[target_cab]
             is_single = bool(re.search(r"单相|1p|220|230", f"{phase_text} {rec.at(8)}", re.I)) and not re.search(r"三相|3p|380|400", f"{phase_text} {rec.at(8)}", re.I)
             prot_dev = device_info.get(protector)
             cable_rec = cables_by_id.get(cable_id)
@@ -582,17 +818,17 @@ def compile_blueprint(
                 supply_caption_parts.append(f"{rec.at(10)}A")
             supply_caption = " ".join(supply_caption_parts).strip() or None
             inlet_item = {
-                "pageNumber": ac_inlet_page,
+                "pageNumber": inlet_page,
                 "location": target_cab,
                 "title": rec.at(7) or ("单相交流进线" if is_single else "三相五线进线与总开关"),
                 "system": "SinglePhaseThreeWire" if is_single else "ThreePhaseFiveWire",
                 "layoutStyle": "R05BottomUp",
                 "supplyCaption": supply_caption,
-                "upstreamTag": _qualify_tag(chosen_plant, field_location, rec.at(5).split(":")[0] or f"{ac_inlet_page}X1"),
+                "upstreamTag": _qualify_tag(chosen_plant, field_location, rec.at(5).split(":")[0] or f"{inlet_page}X1"),
                 "upstreamPins": ["L", "N", "PE"] if is_single else ["L1", "L2", "L3", "N", "PE"],
-                "stripTag": _qualify_tag(chosen_plant, target_cab, f"{ac_inlet_page}XT1"),
+                "stripTag": _qualify_tag(chosen_plant, target_cab, f"{inlet_page}XT1"),
                 "terminals": ["L", "N", "PE"] if is_single else ["L1", "L2", "L3", "N", "PE"],
-                "breakerTag": prot_dev["fullTag"] if prot_dev else _qualify_tag(chosen_plant, target_cab, protector or f"{ac_inlet_page}QF1"),
+                "breakerTag": prot_dev["fullTag"] if prot_dev else _qualify_tag(chosen_plant, target_cab, protector or f"{inlet_page}QF1"),
                 "breakerPart": prot_dev["partNumber"] if prot_dev else None,
                 "outgoingNets": ["1L1", "N", "PE"] if is_single else ["1L1", "1L2", "1L3", "N", "PE"],
                 "pinEvidence": rec.at(16) or None,
@@ -607,8 +843,9 @@ def compile_blueprint(
                     f"AC inlet '{pwr_id}' requires confirmed breaker part, cable cores, and terminal pinEvidence before generation."
                 )
             ac_inlets.append({k: v for k, v in inlet_item.items() if v is not None})
-            ac_inlet_page += 1
-        elif (not is_dc24) and parent_id and ((voltage is not None and voltage >= 100.0) or re.search(r"ac|馈线|支路|动力", nature, re.I)):
+            ac_inlet_max_page_by_cab[target_cab] = max(ac_inlet_max_page_by_cab.get(target_cab, 9), inlet_page)
+            ac_inlet_page_by_cab[target_cab] = inlet_page + 1
+        elif (not is_dc) and parent_id and ((voltage is not None and voltage >= 100.0) or re.search(r"\bac\b|馈线|支路|动力", nature, re.I)):
             prot_dev = device_info.get(protector)
             is_3p = bool(re.search(r"三相|3p|380|400", f"{phase_text} {rec.at(8)}", re.I))
             poles = 3 if is_3p else 2
@@ -626,27 +863,35 @@ def compile_blueprint(
                     rec.sheet, rec.number, pwr_id, "ac_feeder_missing_breaker",
                     f"AC feeder '{pwr_id}' lacks a confirmed breaker device/part in R01."
                 )
-            ac_feeder_branches.append({k: v for k, v in branch.items() if v is not None})
-        elif is_dc24:
+            ac_feeder_branches_by_cab[target_cab].append({k: v for k, v in branch.items() if v is not None})
+        elif is_dc:
             src_dev_id = rec.at(5).split(":")[0].strip()
             src_dev = device_info.get(src_dev_id)
-            if not parent_id or (src_dev and re.search(r"电源|psu|开关电源", src_dev["category"], re.I)):
-                unit = dc_units.setdefault(src_dev_id or pwr_id, {
+            nom_v = voltage if voltage in ALLOWED_DC_VOLTAGES else (voltage or 24.0)
+            if not parent_id or (src_dev and _is_psu_category(src_dev["category"])):
+                unit_key = (target_cab, src_dev_id or pwr_id)
+                unit = dc_units.setdefault(unit_key, {
                     "location": target_cab,
+                    "sourceKey": src_dev_id or pwr_id,
                     "sourceDev": src_dev,
                     "rootRec": rec,
+                    "nominalVoltageV": nom_v,
                     "branches": [],
                 })
                 if parent_id:
                     unit["branches"].append(rec)
             else:
-                # Attach to parent's source unit if found
                 parent_rec = power_table.get(parent_id)
                 parent_src = parent_rec.at(5).split(":")[0].strip() if parent_rec else parent_id
-                unit = dc_units.setdefault(parent_src, {
-                    "location": target_cab,
+                parent_cab = _clean_ident(parent_rec.at(6)) if parent_rec else target_cab
+                parent_cab = parent_cab or target_cab
+                unit_key = (parent_cab, parent_src)
+                unit = dc_units.setdefault(unit_key, {
+                    "location": parent_cab,
+                    "sourceKey": parent_src,
                     "sourceDev": device_info.get(parent_src),
                     "rootRec": parent_rec or rec,
+                    "nominalVoltageV": spec_compiler.number(parent_rec.at(8)) if parent_rec else nom_v,
                     "branches": [],
                 })
                 unit["branches"].append(rec)
@@ -654,10 +899,27 @@ def compile_blueprint(
     dc_power_tree = None
     if dc_units:
         supplies_out = []
-        for idx, (src_key, info) in enumerate(dc_units.items(), start=1):
+        dc_group_by_cab: dict[str, int] = defaultdict(int)
+        dc_page_by_cab: dict[str, int] = defaultdict(lambda: 20)
+        for (_, _), info in dc_units.items():
+            src_key = info["sourceKey"]
             src_dev = info["sourceDev"]
             loc = info["location"]
             root_rec = info["rootRec"]
+            nom_v = info.get("nominalVoltageV") or 24.0
+            v_str = f"{nom_v:g}"
+            dc_group_by_cab[loc] += 1
+            grp_idx = dc_group_by_cab[loc]
+            page_num = dc_page_by_cab[loc]
+            dc_page_by_cab[loc] = page_num + 1
+
+            psu_preset = _extract_psu_pins_from_preset(src_dev.get("preset") if src_dev else None)
+            ac_supply_pins = (psu_preset or {}).get("acSupplyPins") or ["L", "N"]
+            earth_pin = (psu_preset or {}).get("earthPin") or "PE"
+            return_pin = (psu_preset or {}).get("returnPin") or "-V"
+            positive_pin = (psu_preset or {}).get("positivePin") or "+V"
+            preset_pin_evidence = (psu_preset or {}).get("pinEvidence")
+
             branches_out = []
             for b_idx, b_rec in enumerate(info["branches"], start=1):
                 branches_out.append({
@@ -676,10 +938,10 @@ def compile_blueprint(
                     "destination": "备用",
                     "spare": True,
                 })
-            if not root_rec.at(16) or not src_dev or not src_dev["partNumber"]:
+            if (not root_rec.at(16) and not preset_pin_evidence) or not src_dev or not src_dev["partNumber"]:
                 add_unresolved(
                     root_rec.sheet, root_rec.number, src_key, "dc_supply_missing_pin_evidence",
-                    f"24V DC supply '{src_key}' requires verified AC/DC breaker tags, terminal numbers, and pinEvidence."
+                    f"{v_str}V DC supply '{src_key}' requires verified AC/DC breaker tags, terminal numbers, and pinEvidence."
                 )
             dc_cable_rec = cables_by_id.get(root_rec.at(14))
             dc_wire_cs = (
@@ -693,32 +955,34 @@ def compile_blueprint(
                 root_rec.at(17),
                 *(b_rec.at(17) for b_rec in info["branches"]),
             )
-            supplies_out.append({
-                "pageNumber": 20 + idx - 1,
+            supply_entry = {
+                "pageNumber": page_num,
                 "location": loc,
                 "title": (src_dev["description"] if src_dev else src_key) + " 直流分配",
-                "group": idx,
+                "group": grp_idx,
+                "nominalVoltageV": int(nom_v) if float(nom_v).is_integer() else nom_v,
                 "comb": {
-                    "group": idx,
+                    "group": grp_idx,
                     "layoutStyle": "R05Industrial",
-                    "acBreakerTag": _qualify_tag(chosen_plant, loc, f"{20 + idx - 1}QF1"),
+                    "acBreakerTag": _qualify_tag(chosen_plant, loc, f"{page_num}QF1"),
                     "supplyTag": src_dev["fullTag"] if src_dev else _qualify_tag(chosen_plant, loc, src_key),
                     "supplyPart": src_dev["partNumber"] if src_dev else None,
-                    "dcBreakerTag": _qualify_tag(chosen_plant, loc, f"{20 + idx - 1}QF2"),
-                    "stripTag": _qualify_tag(chosen_plant, loc, f"{20 + idx - 1}XT1"),
+                    "dcBreakerTag": _qualify_tag(chosen_plant, loc, f"{page_num}QF2"),
+                    "stripTag": _qualify_tag(chosen_plant, loc, f"{page_num}XT1"),
                     "acNetworks": ["1L1", "N"],
-                    "acSupplyPins": ["L", "N"],
+                    "acSupplyPins": ac_supply_pins,
                     "earthNetwork": "PE",
-                    "earthPin": "PE",
-                    "returnPin": "-V",
-                    "positivePin": "+V",
+                    "earthPin": earth_pin,
+                    "returnPin": return_pin,
+                    "positivePin": positive_pin,
                     "wireCrossSection": dc_wire_cs,
                     "noteLines": dc_note_lines or None,
-                    "pinEvidence": root_rec.at(16) or f"R01:{root_rec.at(1)}",
-                    "note": "左 0 V / 右 +24 V",
+                    "pinEvidence": root_rec.at(16) or preset_pin_evidence or f"R01:{root_rec.at(1)}",
+                    "note": f"左 0 V / 右 +{v_str} V",
                     "branches": branches_out,
                 },
-            })
+            }
+            supplies_out.append(supply_entry)
         for sup in supplies_out:
             sup["comb"] = {k: v for k, v in sup["comb"].items() if v is not None}
         dc_power_tree = {
@@ -753,6 +1017,8 @@ def compile_blueprint(
         if motor_field_spot in intake.NON_REFERENCES:
             motor_field_spot = ""
         if kind == "DirectOnLine":
+            drv_preset = drv.get("preset")
+            preset_ev = _preset_evidence_text(drv_preset)
             entry["directOnLine"] = {
                 "contactorTag": drv["fullTag"],
                 "contactorPart": drv["partNumber"],
@@ -765,7 +1031,7 @@ def compile_blueprint(
                 "incoming": ["1L1", "1L2", "1L3", "PE"],
                 "fieldLocationCaption": motor_field_spot or None,
                 "noteLines": drive_note_lines or None,
-                "pinEvidence": rec.at(12) or None,
+                "pinEvidence": rec.at(12) or preset_ev or None,
             }
             entry["directOnLine"] = {k: v for k, v in entry["directOnLine"].items() if v is not None}
             add_unresolved(
@@ -773,6 +1039,8 @@ def compile_blueprint(
                 f"DirectOnLine drive '{axis_id}' needs confirmed breakerTag, stripTag, coilCommand/coilReturn nets, terminals, cores, and pinEvidence."
             )
         elif kind == "Vfd":
+            drv_preset = drv.get("preset")
+            preset_ev = _preset_evidence_text(drv_preset)
             entry["vfd"] = {
                 "driveTag": drv["fullTag"],
                 "drivePart": drv["partNumber"],
@@ -784,7 +1052,7 @@ def compile_blueprint(
                 "cableType": power_cable[1].at(9) if power_cable else None,
                 "cableLength": (power_cable[1].at(7) or rec.at(14)) if power_cable else (rec.at(14) or None),
                 "noteLines": drive_note_lines or None,
-                "pinEvidence": rec.at(12) or None,
+                "pinEvidence": rec.at(12) or preset_ev or None,
             }
             entry["vfd"] = {k: v for k, v in entry["vfd"].items() if v is not None}
             add_unresolved(
@@ -792,6 +1060,8 @@ def compile_blueprint(
                 f"VFD axis '{axis_id}' requires verified powerInputPins, breakerTag, and controlPins from manufacturer manual."
             )
         elif kind == "Servo":
+            drv_preset = drv.get("preset")
+            preset_ev = _preset_evidence_text(drv_preset)
             kit_parts = _collect_note_lines(rec.at(11), rec.at(12))
             entry["servo"] = {
                 "driveTag": drv["fullTag"],
@@ -806,7 +1076,7 @@ def compile_blueprint(
                 "kitNote": " / ".join(kit_parts) if kit_parts else None,
                 "fieldLocationCaption": motor_field_spot or None,
                 "harnessCheckNotes": drive_note_lines or None,
-                "pinEvidence": rec.at(12) or None,
+                "pinEvidence": rec.at(12) or preset_ev or None,
             }
             entry["servo"] = {k: v for k, v in entry["servo"].items() if v is not None}
             add_unresolved(
@@ -934,62 +1204,114 @@ def compile_blueprint(
             "stations": rack_stations,
         }
 
-    # 8. Network (/105+) from 电缆网络
+    # 8. Network (/105+) from 电缆网络 (switch topologies + cross-cabinet trunks + switchless peer links)
     network_links_by_switch: dict[str, list[dict]] = defaultdict(list)
+    direct_peer_links_by_cab: dict[str, list[dict]] = defaultdict(list)
     trunks: list[dict] = []
     switch_ids = {
         did for did, d in device_info.items()
-        if re.search(r"交换机|switch", d["category"] + " " + d["description"], re.I)
+        if _is_switch_category(d["category"] + " " + d["description"])
     }
     for cable_id, rec in cables_by_id.items():
-        if rec.at(2).upper() not in spec_compiler.NETWORK_PURPOSES and not re.search(r"profinet|ethernet|以太网|网络|光纤", rec.at(2), re.I):
+        if rec.at(2).upper() not in spec_compiler.NETWORK_PURPOSES and not re.search(r"profinet|ethernet|ethercat|modbus|以太网|网络|光纤", rec.at(2), re.I):
             continue
         src_id, src_port = rec.at(3), rec.at(4)
         dst_id, dst_port = rec.at(5), rec.at(6)
         src_dev = device_info.get(src_id)
         dst_dev = device_info.get(dst_id)
+        raw_cable_type = rec.at(9)
+        raw_cable_len = rec.at(7)
+        if not raw_cable_type:
+            add_unresolved(
+                rec.sheet, rec.number, cable_id, "network_cable_type_missing",
+                f"Network cable '{cable_id}' has no cableType in R01; confirm actual Ethernet/fiber cable specification before generation."
+            )
+        if not raw_cable_len:
+            add_unresolved(
+                rec.sheet, rec.number, cable_id, "network_cable_length_missing",
+                f"Network cable '{cable_id}' has no length in R01; measure or confirm actual cable length before generation."
+            )
         if src_id in switch_ids and dst_id in switch_ids and src_dev and dst_dev and src_dev["cabinet"] != dst_dev["cabinet"]:
-            medium = "SingleModeWdmFiber" if re.search(r"单模|wdm|光纤|fiber", rec.at(9) + " " + rec.at(2), re.I) else "CopperEthernet"
-            trunks.append({
+            if not src_port or not dst_port:
+                add_unresolved(
+                    rec.sheet, rec.number, cable_id, "network_trunk_port_missing",
+                    f"Cross-cabinet trunk '{cable_id}' is missing sourcePort ('{src_port or 'blank'}') or targetPort ('{dst_port or 'blank'}') in R01."
+                )
+            medium = "SingleModeWdmFiber" if re.search(r"单模|wdm|光纤|fiber", raw_cable_type + " " + rec.at(2), re.I) else "CopperEthernet"
+            trunk_item = {
                 "trunkNetName": f"NET_{src_dev['cabinet'].upper()}_{dst_dev['cabinet'].upper()}",
                 "sourceCabinet": src_dev["cabinet"],
                 "sourceSwitchTag": src_dev["fullTag"],
-                "sourcePort": src_port or "P8",
+                "sourcePort": src_port or None,
                 "targetCabinet": dst_dev["cabinet"],
                 "targetSwitchTag": dst_dev["fullTag"],
-                "targetPort": dst_port or "P8",
+                "targetPort": dst_port or None,
                 "medium": medium,
                 "cableTag": _qualify_tag(chosen_plant, src_dev["cabinet"], cable_id),
-                "cableType": rec.at(9) or "IE TP Cat 6A",
-                "cableLength": rec.at(7) or "10",
-            })
+                "cableType": raw_cable_type or None,
+                "cableLength": raw_cable_len or None,
+            }
+            trunks.append({k: v for k, v in trunk_item.items() if v is not None})
         elif src_id in switch_ids or dst_id in switch_ids:
             sw_id, sw_port, peer_id, peer_port = (
                 (src_id, src_port, dst_id, dst_port) if src_id in switch_ids else (dst_id, dst_port, src_id, src_port)
             )
+            if not sw_port or not peer_port:
+                add_unresolved(
+                    rec.sheet, rec.number, cable_id, "network_link_port_missing",
+                    f"Network link '{cable_id}' is missing switchPort ('{sw_port or 'blank'}') or peerPort ('{peer_port or 'blank'}') in R01."
+                )
             sw_dev = device_info[sw_id]
             peer_dev = device_info.get(peer_id)
             link = {
-                "switchPort": sw_port or f"P{len(network_links_by_switch[sw_id]) + 1}",
+                "switchPort": sw_port or None,
                 "peerTag": peer_dev["fullTag"] if peer_dev else _qualify_tag(chosen_plant, primary_location, peer_id),
                 "peerDescription": peer_dev["description"] if peer_dev else peer_id,
                 "peerPartNumber": peer_dev["partNumber"] if peer_dev else None,
-                "peerPort": peer_port or "PROFINET",
+                "peerPort": peer_port or None,
                 "ipAddress": peer_dev["ipAddress"] if peer_dev else None,
                 "cableTag": _qualify_tag(chosen_plant, sw_dev["cabinet"], cable_id),
-                "cableType": rec.at(9) or "IE TP Cat 6A",
-                "cableLength": rec.at(7) or "3",
+                "cableType": raw_cable_type or None,
+                "cableLength": raw_cable_len or None,
             }
             network_links_by_switch[sw_id].append({k: v for k, v in link.items() if v is not None})
+        else:
+            if not src_port or not dst_port:
+                add_unresolved(
+                    rec.sheet, rec.number, cable_id, "network_link_port_missing",
+                    f"Direct peer link '{cable_id}' is missing sourcePort ('{src_port or 'blank'}') or targetPort ('{dst_port or 'blank'}') in R01."
+                )
+            link_cab = (src_dev["cabinet"] if src_dev else (dst_dev["cabinet"] if dst_dev else primary_location)) or primary_location
+            peer_link = {
+                "sourceTag": src_dev["fullTag"] if src_dev else _qualify_tag(chosen_plant, link_cab, src_id),
+                "sourceDescription": src_dev["description"] if src_dev else src_id,
+                "sourcePartNumber": src_dev["partNumber"] if src_dev else None,
+                "sourcePort": src_port or None,
+                "sourceIpAddress": src_dev["ipAddress"] if src_dev else None,
+                "peerTag": dst_dev["fullTag"] if dst_dev else _qualify_tag(chosen_plant, link_cab, dst_id),
+                "peerDescription": dst_dev["description"] if dst_dev else dst_id,
+                "peerPartNumber": dst_dev["partNumber"] if dst_dev else None,
+                "peerPort": dst_port or None,
+                "ipAddress": dst_dev["ipAddress"] if dst_dev else None,
+                "cableTag": _qualify_tag(chosen_plant, link_cab, cable_id),
+                "cableType": raw_cable_type or None,
+                "cableLength": raw_cable_len or None,
+                "directPeer": True,
+            }
+            direct_peer_links_by_cab[link_cab].append({k: v for k, v in peer_link.items() if v is not None})
 
     network_section = None
     if trunks or len(network_links_by_switch) > 1:
         cab_specs = []
-        for idx, sw_id in enumerate(sorted(switch_ids)):
+        net_page_by_cab: dict[str, int] = defaultdict(lambda: 105)
+        for sw_id in sorted(switch_ids):
             sw_dev = device_info[sw_id]
-            cab_specs.append({
-                "location": sw_dev["cabinet"],
-                "pageNumber": 105 + idx,
+            sw_cab = sw_dev["cabinet"]
+            pnum = net_page_by_cab[sw_cab]
+            net_page_by_cab[sw_cab] = pnum + 1
+            cab_spec: dict = {
+                "location": sw_cab,
+                "pageNumber": pnum,
                 "title": f"{sw_dev['description']} 网络拓扑",
                 "switchConfig": {
                     "switchTag": sw_dev["fullTag"],
@@ -998,7 +1320,10 @@ def compile_blueprint(
                     "links": network_links_by_switch.get(sw_id, []),
                     "powerFeeds": [],
                 },
-            })
+            }
+            if direct_peer_links_by_cab.get(sw_cab):
+                cab_spec["directLinks"] = direct_peer_links_by_cab.pop(sw_cab)
+            cab_specs.append(cab_spec)
             add_unresolved(
                 sw_dev["record"].sheet, sw_dev["record"].number, sw_id, "switch_power_feeds_needed",
                 f"Ethernet switch '{sw_id}' requires verified powerFeeds (L+/M/PE pin names and nets)."
@@ -1010,6 +1335,9 @@ def compile_blueprint(
             "cabinets": cab_specs,
             "trunks": trunks,
         }
+        remaining_direct = [lk for links in direct_peer_links_by_cab.values() for lk in links]
+        if remaining_direct:
+            network_section["directLinks"] = remaining_direct
     elif len(network_links_by_switch) == 1:
         sw_id, links = next(iter(network_links_by_switch.items()))
         sw_dev = device_info[sw_id]
@@ -1023,10 +1351,25 @@ def compile_blueprint(
             "powerFeeds": [],
             "links": links,
         }
+        remaining_direct = [lk for direct_list in direct_peer_links_by_cab.values() for lk in direct_list]
+        if remaining_direct:
+            network_section["directLinks"] = remaining_direct
         add_unresolved(
             sw_dev["record"].sheet, sw_dev["record"].number, sw_id, "switch_power_feeds_needed",
             f"Ethernet switch '{sw_id}' requires verified powerFeeds (L+/M/PE pin names and nets)."
         )
+    elif direct_peer_links_by_cab:
+        direct_pages = []
+        for cab_id, peer_links in sorted(direct_peer_links_by_cab.items()):
+            direct_pages.append({
+                "pageNumber": 105,
+                "location": cab_id,
+                "title": "控制网络直连拓扑",
+                "topologyMode": "DirectPeerToPeer",
+                "peerLinks": peer_links,
+                "links": peer_links,
+            })
+        network_section = direct_pages[0] if len(direct_pages) == 1 else direct_pages
 
     # 9. PLC Stations (/150+) from 信号点位 + PLC与模块
     signals_by_station: dict[str, list[spec_compiler.Record]] = defaultdict(list)
@@ -1035,12 +1378,14 @@ def compile_blueprint(
         signals_by_station[station_key].append(rec)
 
     plc_stations = []
-    for st_idx, (st_key, sig_rows) in enumerate(sorted(signals_by_station.items())):
+    plc_page_by_cab: dict[str, int] = defaultdict(lambda: 150)
+    for st_key, sig_rows in sorted(signals_by_station.items()):
         st_dev = device_info.get(st_key)
         loc = st_dev["cabinet"] if st_dev else primary_location
         channels = []
         for s_idx, r in enumerate(sig_rows, start=1):
-            ptype = spec_compiler.POINT_TYPES.get(r.at(4).upper())
+            raw_ptype = r.at(4).strip().upper()
+            ptype = EXTENDED_POINT_TYPES.get(raw_ptype)
             if not ptype:
                 continue
             role = {
@@ -1051,8 +1396,14 @@ def compile_blueprint(
             }[ptype]
             fdev = device_info.get(r.at(2))
             fkind = _classify_plc_field_kind(role, fdev["category"] if fdev else "", r.at(3), r.at(6))
+            plug = r.at(8)
             pin = r.at(9)
             addr = r.at(10)
+            if not plug:
+                add_unresolved(
+                    r.sheet, r.number, r.at(1), "plc_channel_plug_missing",
+                    f"Signal '{r.at(1)}' has no target module/plug in R01; confirm actual PLC connector plug before generation."
+                )
             if not pin or (not addr and not _is_spare_text(r.at(11))):
                 add_unresolved(
                     r.sheet, r.number, r.at(1), "plc_channel_pin_or_address_missing",
@@ -1060,9 +1411,10 @@ def compile_blueprint(
                 )
             ch = {
                 "role": role,
-                "plug": r.at(8) or "X10",
-                "pin": pin or str(s_idx),
-                "address": addr or f"UNASSIGNED_{s_idx}",
+                "pointType": raw_ptype,
+                "plug": plug or None,
+                "pin": pin or None,
+                "address": addr or None,
                 "description": r.at(3),
                 "fieldKind": fkind,
                 "fieldDeviceTag": fdev["fullTag"] if fdev else None,
@@ -1070,9 +1422,13 @@ def compile_blueprint(
                 "commonNet": r.at(12) or None,
                 "terminalNumber": str(s_idx),
             }
+            if raw_ptype == "RTD":
+                ch["analogKind"] = "RtdPt100ThreeWire"
             channels.append({k: v for k, v in ch.items() if v is not None})
 
         if channels:
+            st_start_page = plc_page_by_cab[loc]
+            plc_page_by_cab[loc] = st_start_page + 10
             add_unresolved(
                 st_dev["record"].sheet if st_dev else "PLC与模块",
                 st_dev["record"].number if st_dev else None,
@@ -1084,12 +1440,12 @@ def compile_blueprint(
                 "location": loc,
                 "fieldLocation": field_location,
                 "frame": chosen_frame,
-                "startPageNumber": 150 + st_idx * 10,
+                "startPageNumber": st_start_page,
                 "pageTitlePrefix": (st_dev["description"] if st_dev else st_key) + " I/O",
                 "plcTag": st_dev["fullTag"] if st_dev else _qualify_tag(chosen_plant, loc, st_key),
                 "plcDescription": st_dev["description"] if st_dev else st_key,
                 "plcPartNumber": st_dev["partNumber"] if st_dev else None,
-                "stripTag": _qualify_tag(chosen_plant, loc, f"{150 + st_idx * 10}XT1"),
+                "stripTag": _qualify_tag(chosen_plant, loc, f"{st_start_page}XT1"),
                 "powerPins": [],
                 "channels": channels,
             }
@@ -1205,6 +1561,13 @@ def compile_blueprint(
 
         controlled = spec_compiler.split_ids(rec.at(8))
         safety_note_lines = _collect_note_lines(rec.at(10), rec.at(14), rec.at(16))
+        safety_cat_note = rec.at(13) or None
+        if not safety_cat_note:
+            add_unresolved(
+                rec.sheet, rec.number, sf_id, "safety_category_missing",
+                f"Safety function '{sf_id}' has no target PLr/SIL/category in R01; confirm risk-assessment rating instead of defaulting."
+            )
+        ctrl_preset_ev = _preset_evidence_text(ctrl.get("preset"))
         sf_obj = {
             "plant": chosen_plant,
             "location": ctrl["cabinet"],
@@ -1216,10 +1579,10 @@ def compile_blueprint(
             "controllerTag": ctrl["fullTag"],
             "controllerPartNumber": ctrl["partNumber"],
             "controllerDescription": ctrl["description"],
-            "safetyCategoryNote": rec.at(13) or "PL d / Cat. 3",
+            "safetyCategoryNote": safety_cat_note,
             "useR05CompactLayout": True,
             "noteLines": safety_note_lines or None,
-            "pinEvidence": rec.at(15) or None,
+            "pinEvidence": rec.at(15) or ctrl_preset_ev or None,
             "emergencyStops": [{k: v for k, v in item.items() if v is not None} for item in estops] or None,
             "safetyDoors": [{k: v for k, v in item.items() if v is not None} for item in doors] or None,
             "lightCurtains": [{k: v for k, v in item.items() if v is not None} for item in curtains] or None,
@@ -1237,10 +1600,10 @@ def compile_blueprint(
         )
         safety_sections.append({k: v for k, v in sf_obj.items() if v is not None})
 
-    # 12. Operator & Door (/700+ and /805) from 器件 where 实际安装面* == 柜门
+    # 12. Operator & Door (/700+ and /805) from 器件 where 实际安装面* is door (柜门 / door)
     door_devices_by_cab: dict[str, list[dict]] = defaultdict(list)
     for dev_id, d in device_info.items():
-        if d["face"] != "柜门":
+        if not _is_door_face(d["face"]):
             continue
         op_kind = _classify_operator_kind(d["category"], d["description"])
         op_spec = {
@@ -1261,7 +1624,7 @@ def compile_blueprint(
         cab_rec = cabinets.get(cab_id)
         door_w = spec_compiler.number(cab_rec.at(9)) if cab_rec else None
         door_h = spec_compiler.number(cab_rec.at(10)) if cab_rec else None
-        cab_door_devs = [d for d in device_info.values() if d["face"] == "柜门" and d["cabinet"] == cab_id]
+        cab_door_devs = [d for d in device_info.values() if _is_door_face(d["face"]) and d["cabinet"] == cab_id]
         hmi_notes = _collect_note_lines(
             *(d["record"].at(12) for d in cab_door_devs if _classify_operator_kind(d["category"], d["description"]) == "HmiPanel"),
             *(d["record"].at(15) for d in cab_door_devs if _classify_operator_kind(d["category"], d["description"]) == "HmiPanel"),
@@ -1287,27 +1650,45 @@ def compile_blueprint(
             op_cfg["doorHeightMm"] = door_h
         operator_doors.append(op_cfg)
 
-    # 13. Panels (/800+) from 箱柜 + in-cabinet 器件
-    in_cabinet_descs = {
-        d["shortTag"]: d["description"]
-        for d in device_info.values()
-        if d["face"] == "柜内" and d["shortTag"] and d["description"]
-    }
-    panels_section = None
-    if in_cabinet_descs or cabinet_list:
-        panels_section = {
+    # 13. Panels (/800+) from 箱柜 + in-cabinet 器件 — per-cabinet entries preserving dimensions & tags without collision
+    ordered_panel_cabs: list[str] = []
+    seen_panel_cabs: set[str] = set()
+    for cid, _ in cabinet_list:
+        clean_cid = _clean_ident(cid)
+        if clean_cid and clean_cid not in seen_panel_cabs:
+            seen_panel_cabs.add(clean_cid)
+            ordered_panel_cabs.append(clean_cid)
+    for d in device_info.values():
+        if _is_cabinet_face(d["face"]) and d["cabinet"] and d["cabinet"] not in seen_panel_cabs:
+            seen_panel_cabs.add(d["cabinet"])
+            ordered_panel_cabs.append(d["cabinet"])
+
+    panel_entries = []
+    for cid in ordered_panel_cabs:
+        cab_descs = {
+            d["shortTag"]: d["description"]
+            for d in device_info.values()
+            if _is_cabinet_face(d["face"]) and d["cabinet"] == cid and d["shortTag"] and d["description"]
+        }
+        cab_rec = cabinets.get(cid)
+        panel_entry: dict = {
+            "cabinetPrefix": f"={chosen_plant}+{cid}",
+            "location": cid,
             "frame": chosen_frame,
             "startPageNumber": 800,
-            "descriptions": in_cabinet_descs,
+            "descriptions": cab_descs,
         }
-        primary_cab_rec = cabinets.get(primary_location) or (cabinet_list[0][1] if cabinet_list else None)
-        if primary_cab_rec is not None:
-            shell_w = spec_compiler.number(primary_cab_rec.at(9))
-            shell_h = spec_compiler.number(primary_cab_rec.at(10))
+        if cab_rec is not None:
+            shell_w = spec_compiler.number(cab_rec.at(9))
+            shell_h = spec_compiler.number(cab_rec.at(10))
             if shell_w:
-                panels_section["shellWidthMm"] = shell_w
+                panel_entry["shellWidthMm"] = shell_w
             if shell_h:
-                panels_section["shellHeightMm"] = shell_h
+                panel_entry["shellHeightMm"] = shell_h
+        panel_entries.append(panel_entry)
+    panels_section = None
+    if panel_entries:
+        panels_section = panel_entries[0] if len(panel_entries) == 1 else panel_entries
 
     # Assemble clean schemaVersion=1 blueprint
     output_dir = output_path.parent if output_path else None
@@ -1339,15 +1720,20 @@ def compile_blueprint(
         blueprint["overview"] = overview_section
     if ac_inlets:
         blueprint["acInlets"] = ac_inlets
-    if ac_feeder_branches:
-        blueprint["acFeeders"] = {
-            "plant": chosen_plant,
-            "location": primary_location,
-            "frame": chosen_frame,
-            "startPageCounter": 11,
-            "busNets": ["1L1", "1L2", "1L3", "N", "PE"],
-            "branches": ac_feeder_branches,
-        }
+    if ac_feeder_branches_by_cab:
+        ac_feeder_entries = []
+        for cab_id, branches in ac_feeder_branches_by_cab.items():
+            max_inlet_page = ac_inlet_max_page_by_cab.get(cab_id, 10)
+            feeder_start = max(11, max_inlet_page + 1)
+            ac_feeder_entries.append({
+                "plant": chosen_plant,
+                "location": cab_id,
+                "frame": chosen_frame,
+                "startPageCounter": feeder_start,
+                "busNets": ["1L1", "1L2", "1L3", "N", "PE"],
+                "branches": branches,
+            })
+        blueprint["acFeeders"] = ac_feeder_entries[0] if len(ac_feeder_entries) == 1 else ac_feeder_entries
     if dc_power_tree:
         blueprint["dcPowerTree"] = dc_power_tree
     if drives_section:

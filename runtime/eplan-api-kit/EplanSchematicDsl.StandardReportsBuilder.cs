@@ -12,6 +12,7 @@ using Eplan.EplApi.Base;
 using Eplan.EplApi.DataModel;
 using Eplan.EplApi.DataModel.EObjects;
 using Eplan.EplApi.HEServices;
+using G = Eplan.EplApi.DataModel.Graphics;
 using DocumentType = Eplan.EplApi.DataModel.DocumentTypeManager.DocumentType;
 
 namespace EplanEngineering.Runtime
@@ -53,6 +54,7 @@ namespace EplanEngineering.Runtime
                 StepPerReportType = 10;
                 RefreshTableOfContentsLast = true;
                 FailOnMissingRequired = true;
+                PruneUnusedArticles = true;
             }
 
             public string Plant { get; set; }
@@ -70,6 +72,7 @@ namespace EplanEngineering.Runtime
             public int StepPerReportType { get; set; }
             public bool RefreshTableOfContentsLast { get; set; }
             public bool FailOnMissingRequired { get; set; }
+            public bool PruneUnusedArticles { get; set; }
             public IList<ReportFormSpec> FormSpecs { get; set; }
         }
 
@@ -179,12 +182,29 @@ namespace EplanEngineering.Runtime
             private const string StatusMissingForm = "missing-form";
             private const string StatusError = "error";
 
+            // Native EPLAN FilterSchemaData for PartsSumList/PartsList:
+            // CriteriaType=0 (property), Activ=1, Negation=0, PropDescr=20481;0 (Part number), Operator=5 (not empty).
+            // Prevents blank-part-number 0-quantity summary rows for unparted mounting plates / headers.
+            private const string BomNonEmptyPartFilterSchemaData = "0|1|0|20481;0|5||0|1|1|0|0|0;0||";
+
             private static readonly Regex ValidFormFileNamePattern = new Regex(
                 @"^[^<>:""/\\|?*\x00-\x1f]+\.f\d{2}$",
                 RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
             private static readonly Regex IsoIecTokenPattern = new Regex(
                 @"(?:^|[_-])(?:IEC|ISO)(?:[_.-]|$)",
+                RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+            private static readonly Regex LocaleVariantFormPattern = new Regex(
+                @"(?:^|[_\-.])[a-z]{2}[_\-][A-Z]{2}(?:$|[_\-.])",
+                RegexOptions.CultureInvariant);
+
+            private static readonly Regex NonIecRegionalFormPattern = new Regex(
+                @"(?:^|[_\-.])(?:ANSI|NFPA|GOST|JIC)(?:$|[_\-.])",
+                RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+            private static readonly Regex UndesirableFormNamePattern = new Regex(
+                @"(?:^|[_\-. ])(?:old|bak|backup|tmp|temp|test|copy|draft|sample|demo|obsolete)(?:$|[_\-. ])",
                 RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
             private static readonly Regex PlantTokenPattern = new Regex(
@@ -365,7 +385,7 @@ namespace EplanEngineering.Runtime
 
                     int startCounter = custom != null && custom.StartPageCounter >= 0
                         ? custom.StartPageCounter
-                        : DefaultStartPageCounter(type, effective);
+                        : DefaultStartPageCounter(type, effective, 0);
 
                     result.Add(new ReportFormSpec(type, formName, startCounter));
                 }
@@ -392,25 +412,36 @@ namespace EplanEngineering.Runtime
                 return ext.Substring(1).ToUpperInvariant() + "_001" + ext;
             }
 
-            private static int DefaultStartPageCounter(DocumentType type, StandardReportsConfig config)
+            private static int ComputeTocBandHeadroom(int totalPages, int configuredStep)
+            {
+                int minStep = Math.Max(1, configuredStep);
+                if (totalPages <= 0)
+                    return minStep;
+                int dynamicHeadroom = Math.Max(10, (int)Math.Ceiling(totalPages / 25.0) + 5);
+                return Math.Max(minStep, dynamicHeadroom);
+            }
+
+            private static int DefaultStartPageCounter(DocumentType type, StandardReportsConfig config, int totalPages)
             {
                 int band = config.ReportBandStart;
                 int step = config.StepPerReportType;
+                int tocHeadroom = ComputeTocBandHeadroom(totalPages, step);
+                int firstNonToc = band + tocHeadroom;
                 switch (type)
                 {
                     case DocumentType.TitlePage: return 1;
                     case DocumentType.TableOfContents: return band;
-                    case DocumentType.PartsSumList: return band + 1 * step;
-                    case DocumentType.TerminalStripOverview: return band + 2 * step;
-                    case DocumentType.TerminalLineupDiagram: return band + 3 * step;
-                    case DocumentType.TerminalConnectiondiagram: return band + 4 * step;
-                    case DocumentType.CableOverview: return band + 5 * step;
-                    case DocumentType.InterconnectDiagram: return band + 6 * step;
-                    case DocumentType.PLCCardOverview: return band + 7 * step;
-                    case DocumentType.PLCDiagram: return band + 8 * step;
-                    case DocumentType.ConnectionList: return band + 9 * step;
-                    case DocumentType.StructIdentifierOverview: return band + 10 * step;
-                    default: return band + 11 * step;
+                    case DocumentType.PartsSumList: return firstNonToc;
+                    case DocumentType.TerminalStripOverview: return firstNonToc + 1 * step;
+                    case DocumentType.TerminalLineupDiagram: return firstNonToc + 2 * step;
+                    case DocumentType.TerminalConnectiondiagram: return firstNonToc + 3 * step;
+                    case DocumentType.CableOverview: return firstNonToc + 4 * step;
+                    case DocumentType.InterconnectDiagram: return firstNonToc + 5 * step;
+                    case DocumentType.PLCCardOverview: return firstNonToc + 6 * step;
+                    case DocumentType.PLCDiagram: return firstNonToc + 7 * step;
+                    case DocumentType.ConnectionList: return firstNonToc + 8 * step;
+                    case DocumentType.StructIdentifierOverview: return firstNonToc + 9 * step;
+                    default: return firstNonToc + 10 * step;
                 }
             }
 
@@ -684,7 +715,15 @@ namespace EplanEngineering.Runtime
                 int tier;
                 int sequence = Int32.MaxValue;
 
-                if (stem.StartsWith("STANDARD_", StringComparison.OrdinalIgnoreCase))
+                if (UndesirableFormNamePattern.IsMatch(stem))
+                {
+                    tier = 20;
+                }
+                else if (NonIecRegionalFormPattern.IsMatch(stem))
+                {
+                    tier = 15;
+                }
+                else if (stem.StartsWith("STANDARD_", StringComparison.OrdinalIgnoreCase))
                 {
                     tier = 0;
                 }
@@ -699,21 +738,27 @@ namespace EplanEngineering.Runtime
                     tier = 2;
                     sequence = 1;
                 }
-                else if (TryParseStandardNumberedForm(stem, codePrefix, out sequence))
+                else if (stem.StartsWith(codePrefix + "_001_", StringComparison.OrdinalIgnoreCase) &&
+                         LocaleVariantFormPattern.IsMatch(stem))
                 {
                     tier = 3;
+                    sequence = 1;
                 }
-                else if (stem.StartsWith(codePrefix + "_", StringComparison.OrdinalIgnoreCase))
+                else if (TryParseStandardNumberedForm(stem, codePrefix, out sequence))
                 {
                     tier = 4;
                 }
-                else if (IsoIecTokenPattern.IsMatch(stem))
+                else if (stem.StartsWith(codePrefix + "_", StringComparison.OrdinalIgnoreCase))
                 {
                     tier = 5;
                 }
-                else
+                else if (IsoIecTokenPattern.IsMatch(stem))
                 {
                     tier = 6;
+                }
+                else
+                {
+                    tier = 7;
                 }
 
                 return new FormCandidate
@@ -764,11 +809,22 @@ namespace EplanEngineering.Runtime
                 string deliveryMode = NormalizeDeliveryMode(effective.DeliveryMode);
                 ValidateBandSettings(effective);
 
-                // 1. Scan project functions for terminals, cables, and PLC functions.
+                // 0. Prune unreferenced 0-quantity ghost articles before generating BOM (PartsSumList / F02_001).
+                if (effective.PruneUnusedArticles)
+                    PruneUnusedProjectArticles(project);
+
+                // 1. Scan project functions for terminals, cables, and real PLC I/O functions.
                 bool hasTerminals;
                 bool hasCables;
                 bool hasPlc;
-                ScanReportableCapabilities(project, out hasTerminals, out hasCables, out hasPlc);
+                HashSet<string> realPlcIoDevices;
+                HashSet<string> busOnlyDevices;
+                ScanReportableCapabilities(
+                    project, out hasTerminals, out hasCables, out hasPlc,
+                    out realPlcIoDevices, out busOnlyDevices);
+                string plcFilterData = BuildPlcTagFilterSchemaData(realPlcIoDevices);
+
+                int initialPageCount = GetValidPages(project).Length;
 
                 // 2. Plan required report types (TableOfContents guaranteed LAST).
                 var required = PlanRequiredReports(hasTerminals, hasCables, hasPlc, effective);
@@ -784,153 +840,177 @@ namespace EplanEngineering.Runtime
                 // Snapshot pre-existing report pages before any generation.
                 var preExisting = ReadPresentReportPages(project);
 
-                using (var masterdata = new Masterdata())
+                HashSet<string> embeddedForms;
+                using (var initialMd = new Masterdata())
                 {
-                    var embeddedForms = ReadProjectFormNames(masterdata, project);
+                    embeddedForms = ReadProjectFormNames(initialMd, project);
+                }
 
-                    // 3. Apply explicit company form overrides upfront (importing and updating pre-existing blocks).
-                    foreach (var type in required)
+                HashSet<string> embeddedPlotFrames = ExtractPlotFrameStems(embeddedForms);
+                string defaultPlotFrame = ResolveDefaultPlotFrame(project, embeddedPlotFrames);
+                EnsureProjectDefaultPlotFrameSetting(project, defaultPlotFrame);
+
+                // 3. Apply explicit company form overrides upfront (importing and updating pre-existing blocks).
+                foreach (var type in required)
+                {
+                    string rawOverride;
+                    if (!overrides.TryGetValue(type, out rawOverride) || String.IsNullOrWhiteSpace(rawOverride))
+                        continue;
+
+                    try
                     {
-                        string rawOverride;
-                        if (!overrides.TryGetValue(type, out rawOverride) || String.IsNullOrWhiteSpace(rawOverride))
+                        string overrideSource;
+                        string resolved = ResolveBestFormFile(type, embeddedForms, searchDirs, overrides, out overrideSource);
+                        if (resolved == null)
                             continue;
 
-                        try
-                        {
-                            string overrideSource;
-                            string resolved = ResolveBestFormFile(type, embeddedForms, searchDirs, overrides, out overrideSource);
-                            if (resolved == null)
-                                continue;
+                        string fileName = Path.GetFileName(resolved);
+                        bool refresh = IsFilePathWithDirectory(resolved);
+                        ImportFormIntoProject(project, resolved, fileName, embeddedForms, refresh);
 
-                            string fileName = Path.GetFileName(resolved);
-                            ImportFormIntoProject(masterdata, project, resolved, fileName, embeddedForms, true);
+                        if (preExisting.ContainsKey(type))
+                            ApplyOverrideToExistingReportPages(project, type, fileName);
+                    }
+                    catch (FileNotFoundException error)
+                    {
+                        RecordFailure(entriesByType, errors, type, null, SourceOverride, null,
+                            StatusMissingForm, error.Message);
+                    }
+                    catch (IOException error)
+                    {
+                        RecordFailure(entriesByType, errors, type, null, SourceOverride, null,
+                            StatusError, error.Message);
+                    }
+                    catch (ArgumentException error)
+                    {
+                        RecordFailure(entriesByType, errors, type, null, SourceOverride, null,
+                            StatusError, error.Message);
+                    }
+                    catch (BaseException error)
+                    {
+                        RecordFailure(entriesByType, errors, type, null, SourceOverride, null,
+                            StatusError, error.Message);
+                    }
+                }
 
-                            if (preExisting.ContainsKey(type))
-                                ApplyOverrideToExistingReportPages(project, type, fileName);
-                        }
-                        catch (FileNotFoundException error)
+                // Restrict pre-existing PLC report blocks to real PLC I/O devices and exclude blank 0-qty BOM rows.
+                ApplyReportFiltersToExistingPages(project, plcFilterData, effective.PruneUnusedArticles);
+
+                using (var reports = new Reports())
+                {
+                    // 4. Refresh existing report blocks via native Reports.GenerateProject.
+                    try
+                    {
+                        reports.GenerateProject(project);
+                    }
+                    catch (BaseException error) { templateWarnings.Add("GenerateProject: " + error.Message); }
+                    catch (ApplicationException error) { templateWarnings.Add("GenerateProject: " + error.Message); }
+
+                    EnsureReportPagesPlotFrame(project, defaultPlotFrame, embeddedPlotFrames);
+
+                    var afterGenerate = ReadPresentReportPages(project);
+                    foreach (var type in required)
+                    {
+                        if (entriesByType.ContainsKey(type))
+                            continue;
+                        ReportPageInfo info;
+                        if (afterGenerate.TryGetValue(type, out info))
                         {
-                            RecordFailure(entriesByType, errors, type, null, SourceOverride, null,
-                                StatusMissingForm, error.Message);
-                        }
-                        catch (IOException error)
-                        {
-                            RecordFailure(entriesByType, errors, type, null, SourceOverride, null,
-                                StatusError, error.Message);
-                        }
-                        catch (ArgumentException error)
-                        {
-                            RecordFailure(entriesByType, errors, type, null, SourceOverride, null,
-                                StatusError, error.Message);
-                        }
-                        catch (BaseException error)
-                        {
-                            RecordFailure(entriesByType, errors, type, null, SourceOverride, null,
-                                StatusError, error.Message);
+                            bool hadOverride = overrides.ContainsKey(type);
+                            string formWithExt = FormatFormWithExtension(info.FormName, type);
+                            entriesByType[type] = new StandardReportEntry
+                            {
+                                ReportType = type,
+                                FormUsed = formWithExt,
+                                FormSource = hadOverride ? SourceOverride : SourceExistingTemplate,
+                                StartPage = info.PageName,
+                                Status = preExisting.ContainsKey(type) ? StatusUpdated : StatusGenerated,
+                                Detail = preExisting.ContainsKey(type)
+                                    ? "Updated existing native report via GenerateProject."
+                                    : "Generated via GenerateProject."
+                            };
                         }
                     }
 
-                    using (var reports = new Reports())
+                    // 5. Try native templates for missing NON-TOC required reports first
+                    //    (excluding types with explicit FormOverrides so company overrides always win).
+                    var missingNonToc = required
+                        .Where(t => t != DocumentType.TableOfContents &&
+                                    !overrides.ContainsKey(t) &&
+                                    !afterGenerate.ContainsKey(t) &&
+                                    !entriesByType.ContainsKey(t))
+                        .ToArray();
+
+                    if (missingNonToc.Length != 0)
                     {
-                        // 4. Refresh existing report blocks via native Reports.GenerateProject.
                         try
                         {
-                            reports.GenerateProject(project);
+                            reports.CreateReportsFromTemplates(project, missingNonToc);
                         }
-                        catch (BaseException error) { templateWarnings.Add("GenerateProject: " + error.Message); }
-                        catch (ApplicationException error) { templateWarnings.Add("GenerateProject: " + error.Message); }
+                        catch (BaseException error) { templateWarnings.Add("CreateReportsFromTemplates: " + error.Message); }
+                        catch (ApplicationException error) { templateWarnings.Add("CreateReportsFromTemplates: " + error.Message); }
 
-                        var afterGenerate = ReadPresentReportPages(project);
-                        foreach (var type in required)
+                        ApplyReportFiltersAndUpdatePages(project, reports, plcFilterData, effective.PruneUnusedArticles);
+                        EnsureReportPagesPlotFrame(project, defaultPlotFrame, embeddedPlotFrames);
+
+                        var afterTemplates = ReadPresentReportPages(project);
+                        foreach (var type in missingNonToc)
                         {
-                            if (entriesByType.ContainsKey(type))
-                                continue;
                             ReportPageInfo info;
-                            if (afterGenerate.TryGetValue(type, out info))
+                            if (afterTemplates.TryGetValue(type, out info))
                             {
-                                bool hadOverride = overrides.ContainsKey(type);
-                                string formWithExt = FormatFormWithExtension(info.FormName, type);
                                 entriesByType[type] = new StandardReportEntry
                                 {
                                     ReportType = type,
-                                    FormUsed = formWithExt,
-                                    FormSource = hadOverride ? SourceOverride : SourceExistingTemplate,
+                                    FormUsed = FormatFormWithExtension(info.FormName, type),
+                                    FormSource = SourceExistingTemplate,
                                     StartPage = info.PageName,
-                                    Status = preExisting.ContainsKey(type) ? StatusUpdated : StatusGenerated,
-                                    Detail = preExisting.ContainsKey(type)
-                                        ? "Updated existing native report via GenerateProject."
-                                        : "Generated via GenerateProject."
+                                    Status = StatusGenerated,
+                                    Detail = "Generated from existing native project report template."
                                 };
                             }
                         }
+                    }
 
-                        // 5. Try native templates for missing NON-TOC required reports first
-                        //    (excluding types with explicit FormOverrides so company overrides always win).
-                        var missingNonToc = required
-                            .Where(t => t != DocumentType.TableOfContents &&
-                                        !overrides.ContainsKey(t) &&
-                                        !afterGenerate.ContainsKey(t) &&
-                                        !entriesByType.ContainsKey(t))
-                            .ToArray();
+                    // 6. Create remaining missing NON-TOC report blocks cleanly in band 900+ (or cover page 1).
+                    string[] installedSystemEntries = null;
+                    foreach (var type in required)
+                    {
+                        if (type == DocumentType.TableOfContents)
+                            continue;
+                        if (entriesByType.ContainsKey(type))
+                            continue;
+                        if (ReadPresentReportPages(project).ContainsKey(type))
+                            continue;
 
-                        if (missingNonToc.Length != 0)
-                        {
-                            try
-                            {
-                                reports.CreateReportsFromTemplates(project, missingNonToc);
-                            }
-                            catch (BaseException error) { templateWarnings.Add("CreateReportsFromTemplates: " + error.Message); }
-                            catch (ApplicationException error) { templateWarnings.Add("CreateReportsFromTemplates: " + error.Message); }
+                        CreateMissingReportBlock(
+                            project, reports, type, effective, specLookup,
+                            embeddedForms, searchDirs, overrides, initialPageCount,
+                            plcFilterData, defaultPlotFrame, embeddedPlotFrames,
+                            ref installedSystemEntries, entriesByType, errors);
+                    }
 
-                            var afterTemplates = ReadPresentReportPages(project);
-                            foreach (var type in missingNonToc)
-                            {
-                                ReportPageInfo info;
-                                if (afterTemplates.TryGetValue(type, out info))
-                                {
-                                    entriesByType[type] = new StandardReportEntry
-                                    {
-                                        ReportType = type,
-                                        FormUsed = FormatFormWithExtension(info.FormName, type),
-                                        FormSource = SourceExistingTemplate,
-                                        StartPage = info.PageName,
-                                        Status = StatusGenerated,
-                                        Detail = "Generated from existing native project report template."
-                                    };
-                                }
-                            }
-                        }
+                    // 6b. Safety-net removal of any remaining empty bus-only PLCDiagram / PLCCardOverview pages
+                    //     BEFORE TOC refresh.
+                    PruneEmptyBusOnlyPlcReportPages(project, realPlcIoDevices, busOnlyDevices, entriesByType);
 
-                        // 6. Create remaining missing NON-TOC report blocks cleanly in band 900+ (or cover page 1).
-                        string[] installedSystemEntries = null;
-                        foreach (var type in required)
-                        {
-                            if (type == DocumentType.TableOfContents)
-                                continue;
-                            if (entriesByType.ContainsKey(type))
-                                continue;
-                            if (ReadPresentReportPages(project).ContainsKey(type))
-                                continue;
+                    // 7. Fill missing titles and plot frames on all non-TitlePage reports before generating/updating TOC.
+                    EnsureReportPagesPlotFrame(project, defaultPlotFrame, embeddedPlotFrames);
+                    FillMissingReportTitles(project);
 
-                            CreateMissingReportBlock(
-                                project, masterdata, reports, type, effective, specLookup,
-                                embeddedForms, searchDirs, overrides, ref installedSystemEntries,
-                                entriesByType, errors);
-                        }
-
-                        // 7. Fill missing titles on all non-TitlePage reports before generating/updating TOC.
-                        FillMissingReportTitles(project);
-
-                        // 8. Generate or refresh TableOfContents LAST so TOC reflects every generated report page.
-                        if (requiredSet.Contains(DocumentType.TableOfContents))
-                        {
-                            HandleTableOfContentsLast(
-                                project, masterdata, reports, effective, specLookup,
-                                embeddedForms, searchDirs, overrides, ref installedSystemEntries,
-                                entriesByType, errors, templateWarnings);
-                        }
+                    // 8. Generate or refresh TableOfContents LAST so TOC reflects every generated report page.
+                    if (requiredSet.Contains(DocumentType.TableOfContents))
+                    {
+                        HandleTableOfContentsLast(
+                            project, reports, effective, specLookup,
+                            embeddedForms, searchDirs, overrides, initialPageCount,
+                            plcFilterData, defaultPlotFrame, embeddedPlotFrames,
+                            ref installedSystemEntries, entriesByType, errors, templateWarnings);
                     }
                 }
+
+                // 8b. Final plot-frame guard across all generated/refreshed report pages.
+                EnsureReportPagesPlotFrame(project, defaultPlotFrame, embeddedPlotFrames);
 
                 // 9. Final verification via PresentReportTypes.
                 var finalPresent = PresentReportTypes(project.Pages);
@@ -1028,13 +1108,16 @@ namespace EplanEngineering.Runtime
 
             private static void HandleTableOfContentsLast(
                 Project project,
-                Masterdata masterdata,
                 Reports reports,
                 StandardReportsConfig effective,
                 Dictionary<DocumentType, ReportFormSpec> specLookup,
                 HashSet<string> embeddedForms,
                 string[] searchDirs,
                 Dictionary<DocumentType, string> overrides,
+                int initialPageCount,
+                string plcFilterData,
+                string defaultPlotFrame,
+                HashSet<string> embeddedPlotFrames,
                 ref string[] installedSystemEntries,
                 Dictionary<DocumentType, StandardReportEntry> entriesByType,
                 List<string> errors,
@@ -1057,6 +1140,7 @@ namespace EplanEngineering.Runtime
                             catch (BaseException error) { templateWarnings.Add("TOC template: " + error.Message); }
                             catch (ApplicationException error) { templateWarnings.Add("TOC template: " + error.Message); }
 
+                            EnsureReportPagesPlotFrame(project, defaultPlotFrame, embeddedPlotFrames);
                             var afterTocTemplate = ReadPresentReportPages(project);
                             afterTocTemplate.TryGetValue(DocumentType.TableOfContents, out templateInfo);
                         }
@@ -1076,12 +1160,14 @@ namespace EplanEngineering.Runtime
                         else
                         {
                             CreateMissingReportBlock(
-                                project, masterdata, reports, DocumentType.TableOfContents, effective, specLookup,
-                                embeddedForms, searchDirs, overrides, ref installedSystemEntries,
-                                entriesByType, errors);
+                                project, reports, DocumentType.TableOfContents, effective, specLookup,
+                                embeddedForms, searchDirs, overrides, initialPageCount,
+                                plcFilterData, defaultPlotFrame, embeddedPlotFrames,
+                                ref installedSystemEntries, entriesByType, errors);
                         }
                     }
 
+                    EnsureReportPagesPlotFrame(project, defaultPlotFrame, embeddedPlotFrames);
                     FillMissingReportTitles(project);
                 }
 
@@ -1102,6 +1188,8 @@ namespace EplanEngineering.Runtime
                                 if (tocPage.IsValid)
                                     reports.Update(tocPage);
                             }
+
+                            EnsureReportPagesPlotFrame(project, defaultPlotFrame, embeddedPlotFrames);
 
                             StandardReportEntry tocEntry;
                             if (entriesByType.TryGetValue(DocumentType.TableOfContents, out tocEntry))
@@ -1126,7 +1214,6 @@ namespace EplanEngineering.Runtime
 
             private static void CreateMissingReportBlock(
                 Project project,
-                Masterdata masterdata,
                 Reports reports,
                 DocumentType type,
                 StandardReportsConfig effective,
@@ -1134,6 +1221,10 @@ namespace EplanEngineering.Runtime
                 HashSet<string> embeddedForms,
                 string[] searchDirs,
                 Dictionary<DocumentType, string> overrides,
+                int initialPageCount,
+                string plcFilterData,
+                string defaultPlotFrame,
+                HashSet<string> embeddedPlotFrames,
                 ref string[] installedSystemEntries,
                 Dictionary<DocumentType, StandardReportEntry> entriesByType,
                 List<string> errors)
@@ -1150,7 +1241,12 @@ namespace EplanEngineering.Runtime
                     if (resolvedForm == null && effective.AutoDiscoverInstalledForms && ext != null)
                     {
                         if (installedSystemEntries == null)
-                            installedSystemEntries = ReadSystemFormNames(masterdata);
+                        {
+                            using (var sysMd = new Masterdata())
+                            {
+                                installedSystemEntries = ReadSystemFormNames(sysMd);
+                            }
+                        }
                         var sysCandidates = installedSystemEntries
                             .Where(name => HasExtension(name, ext))
                             .Select(name => CreateCandidate(name, name, ext, 0))
@@ -1187,13 +1283,13 @@ namespace EplanEngineering.Runtime
                 try
                 {
                     bool refresh = formSource == SourceOverride && IsFilePathWithDirectory(resolvedForm);
-                    if (refresh || !embeddedForms.Contains(formFileName))
-                        ImportFormIntoProject(masterdata, project, resolvedForm, formFileName, embeddedForms, refresh);
+                    if (refresh || !ContainsFormName(embeddedForms, formFileName))
+                        ImportFormIntoProject(project, resolvedForm, formFileName, embeddedForms, refresh);
 
                     ReportFormSpec customSpec;
                     int preferredCounter = specLookup.TryGetValue(type, out customSpec) && customSpec.StartPageCounter >= 0
                         ? customSpec.StartPageCounter
-                        : DefaultStartPageCounter(type, effective);
+                        : DefaultStartPageCounter(type, effective, initialPageCount);
 
                     startPage = AllocateStartPage(project, type, preferredCounter, effective);
 
@@ -1201,10 +1297,12 @@ namespace EplanEngineering.Runtime
                     block.Create(project);
                     block.Type = type;
                     block.FormName = Path.GetFileNameWithoutExtension(formFileName);
-                    block.ManualPageDescription = CreateLocalized(ReportTypeTitle(type));
+                    block.ManualPageDescription = CreateReportTitle(type);
                     SetUpdateUsingThisForm(block, true);
+                    ApplyReportBlockFilters(block, type, plcFilterData, effective.PruneUnusedArticles);
 
                     bool created = reports.CreateReport(block, startPage);
+                    EnsureReportPagesPlotFrame(project, defaultPlotFrame, embeddedPlotFrames);
                     if (created && PresentReportTypes(project.Pages).Contains(type))
                     {
                         entriesByType[type] = new StandardReportEntry
@@ -1360,30 +1458,581 @@ namespace EplanEngineering.Runtime
                 return dirs.ToArray();
             }
 
+            private static string NormalizeArticleKey(string partNr, string variantNr)
+            {
+                string part = String.IsNullOrWhiteSpace(partNr) ? "" : partNr.Trim();
+                string variant = String.IsNullOrWhiteSpace(variantNr) ? "1" : variantNr.Trim();
+                return part + "\0" + variant;
+            }
+
+            private static void CollectArticleReferencesFromFunction(Function fn, HashSet<string> referencedKeys)
+            {
+                if (fn == null || !fn.IsValid || fn.IsTemplate || !fn.IsPlaced)
+                    return;
+                ArticleReference[] refs = null;
+                try { refs = fn.ArticleReferences; }
+                catch (BaseException) { refs = null; }
+                if (refs == null) return;
+                for (int i = 0; i < refs.Length; i++)
+                {
+                    ArticleReference ar = refs[i];
+                    if (ar == null || !ar.IsValid || String.IsNullOrWhiteSpace(ar.PartNr))
+                        continue;
+                    referencedKeys.Add(NormalizeArticleKey(ar.PartNr, ar.VariantNr));
+                }
+            }
+
+            private static int PruneUnusedProjectArticles(Project project)
+            {
+                Article[] storedArticles = null;
+                try { storedArticles = project.Articles; }
+                catch (BaseException) { storedArticles = null; }
+                if (storedArticles == null || storedArticles.Length == 0)
+                    return 0;
+
+                var referencedKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                var finder = new DMObjectsFinder(project);
+
+                ArticleReference[] allRefs = null;
+                try { allRefs = finder.GetArticleReferences(null); }
+                catch (BaseException) { allRefs = null; }
+                if (allRefs != null)
+                {
+                    for (int i = 0; i < allRefs.Length; i++)
+                    {
+                        ArticleReference ar = allRefs[i];
+                        if (ar == null || !ar.IsValid || String.IsNullOrWhiteSpace(ar.PartNr))
+                            continue;
+                        bool isActiveRef = false;
+                        if (ar.BelongsToArticlePlacement)
+                        {
+                            isActiveRef = true;
+                        }
+                        else
+                        {
+                            StorableObject parent = null;
+                            try { parent = ar.ParentObject; }
+                            catch (BaseException) { parent = null; }
+                            var fnParent = parent as Function;
+                            if (fnParent != null)
+                            {
+                                isActiveRef = fnParent.IsValid && !fnParent.IsTemplate && fnParent.IsPlaced;
+                            }
+                            else
+                            {
+                                var plParent = parent as Placement;
+                                if (plParent != null)
+                                    isActiveRef = plParent.IsValid && plParent.IsPlaced;
+                            }
+                        }
+                        if (isActiveRef)
+                            referencedKeys.Add(NormalizeArticleKey(ar.PartNr, ar.VariantNr));
+                    }
+                }
+
+                Function[] allFunctions = null;
+                try { allFunctions = finder.GetFunctions(null); }
+                catch (BaseException) { allFunctions = null; }
+                if (allFunctions != null)
+                {
+                    for (int i = 0; i < allFunctions.Length; i++)
+                        CollectArticleReferencesFromFunction(allFunctions[i], referencedKeys);
+                }
+
+                Page[] pages = GetValidPages(project);
+                for (int p = 0; p < pages.Length; p++)
+                {
+                    Function[] pageFuncs = null;
+                    try { pageFuncs = pages[p].Functions; }
+                    catch (BaseException) { pageFuncs = null; }
+                    if (pageFuncs == null) continue;
+                    for (int f = 0; f < pageFuncs.Length; f++)
+                        CollectArticleReferencesFromFunction(pageFuncs[f], referencedKeys);
+                }
+
+                int pruned = 0;
+                for (int i = 0; i < storedArticles.Length; i++)
+                {
+                    Article art = storedArticles[i];
+                    if (art == null || !art.IsValid || String.IsNullOrWhiteSpace(art.PartNr))
+                        continue;
+                    string key = NormalizeArticleKey(art.PartNr, art.VariantNr);
+                    if (referencedKeys.Contains(key))
+                        continue;
+                    try
+                    {
+                        art.Remove();
+                        pruned++;
+                    }
+                    catch (BaseException) { }
+                    catch (InvalidOperationException) { }
+                }
+                return pruned;
+            }
+
+            private static string StripDevicePinSuffix(string fullTag)
+            {
+                if (String.IsNullOrWhiteSpace(fullTag)) return "";
+                string trimmed = fullTag.Trim();
+                int colon = trimmed.IndexOf(':');
+                return colon >= 0 ? trimmed.Substring(0, colon).Trim() : trimmed;
+            }
+
+            private static bool TryReadFunctionDefinition(
+                Function item,
+                out Eplan.EplApi.Base.Enums.FunctionCategory category,
+                out short group,
+                out short id)
+            {
+                category = Eplan.EplApi.Base.Enums.FunctionCategory.Undefined;
+                group = 0;
+                id = 0;
+                if (item == null) return false;
+                try
+                {
+                    FunctionDefinition fd = item.FunctionDefinition;
+                    if (fd == null) return false;
+                    category = fd.FunctionCategory;
+                    group = fd.Group;
+                    id = fd.Id;
+                    return true;
+                }
+                catch (BaseException) { return false; }
+                catch (NullReferenceException) { return false; }
+            }
+
+            private static bool IsBusPortFunction(Function item)
+            {
+                if (item == null) return false;
+                if (item is BusTerminal) return true;
+                string sym = ReadSymbolName(item);
+                if (sym.StartsWith("NWB", StringComparison.OrdinalIgnoreCase))
+                    return true;
+                Eplan.EplApi.Base.Enums.FunctionCategory cat;
+                short group, id;
+                return TryReadFunctionDefinition(item, out cat, out group, out id) &&
+                       cat == Eplan.EplApi.Base.Enums.FunctionCategory.PLCTerminal && group == 4;
+            }
+
+            private static bool IsPlcCardPowerSupplyFunction(Function item)
+            {
+                if (item == null) return false;
+                Eplan.EplApi.Base.Enums.FunctionCategory cat;
+                short group, id;
+                return TryReadFunctionDefinition(item, out cat, out group, out id) &&
+                       cat == Eplan.EplApi.Base.Enums.FunctionCategory.PLCTerminal && group == 2;
+            }
+
+            private static bool HasNonEmptyPlcAddress(Function item)
+            {
+                if (item == null) return false;
+                string addr = SafeReadString(() => item.Properties.FUNC_PLCADDRESS);
+                return !String.IsNullOrWhiteSpace(addr);
+            }
+
+            private static bool IsRealPlcIoChannelFunction(Function item)
+            {
+                if (item == null || IsBusPortFunction(item) || IsPlcCardPowerSupplyFunction(item))
+                    return false;
+                if (HasNonEmptyPlcAddress(item))
+                    return true;
+
+                Eplan.EplApi.Base.Enums.FunctionCategory cat;
+                short group, id;
+                if (TryReadFunctionDefinition(item, out cat, out group, out id) &&
+                    cat == Eplan.EplApi.Base.Enums.FunctionCategory.PLCTerminal)
+                {
+                    // Group 1 = real PLC I/O connection points (DI/DO/AI/AO/multifunction);
+                    // Group 2 (PLC card power supply) and Group 4 (bus ports) are excluded above.
+                    return group == 1;
+                }
+
+                string sym = ReadSymbolName(item);
+                if (String.Equals(sym, "PLCCP", StringComparison.OrdinalIgnoreCase) ||
+                    sym.StartsWith("PLCCP", StringComparison.OrdinalIgnoreCase))
+                    return true;
+
+                var plc = item as PLC;
+                if (plc != null)
+                {
+                    Terminal[] plcTerms = null;
+                    try { plcTerms = plc.PLCTerminals; }
+                    catch (BaseException) { plcTerms = null; }
+                    if (plcTerms != null)
+                    {
+                        for (int i = 0; i < plcTerms.Length; i++)
+                        {
+                            Terminal t = plcTerms[i];
+                            if (t != null && t.IsValid && !t.IsTemplate &&
+                                !IsBusPortFunction(t) && !IsPlcCardPowerSupplyFunction(t) &&
+                                IsRealPlcIoChannelFunction(t))
+                                return true;
+                        }
+                    }
+                }
+                return false;
+            }
+
+            private static string BuildPlcTagFilterSchemaData(HashSet<string> realPlcIoDevices)
+            {
+                if (realPlcIoDevices == null || realPlcIoDevices.Count == 0)
+                    return null;
+
+                var cleanTags = new List<string>();
+                foreach (string raw in realPlcIoDevices.OrderBy(t => t, StringComparer.OrdinalIgnoreCase))
+                {
+                    if (String.IsNullOrWhiteSpace(raw))
+                        continue;
+                    string tag = raw.Trim();
+                    // EPLAN encodes FilterSchemaData criteria using '|' and '#' delimiters.
+                    if (tag.IndexOf('|') >= 0 || tag.IndexOf('#') >= 0)
+                        return null;
+                    cleanTags.Add(tag);
+                }
+
+                if (cleanTags.Count == 0)
+                    return null;
+
+                var clauses = new List<string>(cleanTags.Count * 2 - 1);
+                for (int i = 0; i < cleanTags.Count; i++)
+                {
+                    if (i > 0)
+                        clauses.Add("3|1|0|;0|0||0|1|1|0|0|0;0||");
+                    // Native EPLAN ReportBlock FilterSchemaData criterion:
+                    // CriteriaType=0 (property), Activ=1, Negation=0, PropDescr=20006;0 (Full DT), Operator=0 (=)
+                    clauses.Add("0|1|0|20006;0|0|" + cleanTags[i] + "|0|1|1|0|0|0;0||");
+                }
+                return String.Join("#", clauses.ToArray());
+            }
+
+            private static bool ApplyReportBlockFilters(
+                ReportBlock block,
+                DocumentType type,
+                string plcFilterData,
+                bool pruneUnusedArticles)
+            {
+                if (block == null || !block.IsValid)
+                    return false;
+                if ((type == DocumentType.PLCCardOverview || type == DocumentType.PLCDiagram) &&
+                    !String.IsNullOrWhiteSpace(plcFilterData))
+                {
+                    string existing = SafeReadString(() => block.FilterSchemaData);
+                    if (String.Equals(existing, plcFilterData, StringComparison.Ordinal))
+                        return false;
+                    try
+                    {
+                        block.FilterSchemaData = plcFilterData;
+                        return true;
+                    }
+                    catch (BaseException) { return false; }
+                    catch (InvalidOperationException) { return false; }
+                }
+                if (pruneUnusedArticles &&
+                    (type == DocumentType.PartsSumList || type == DocumentType.PartsList))
+                {
+                    string existing = SafeReadString(() => block.FilterSchemaData);
+                    if (!String.IsNullOrWhiteSpace(existing))
+                        return false;
+                    try
+                    {
+                        block.FilterSchemaData = BomNonEmptyPartFilterSchemaData;
+                        return true;
+                    }
+                    catch (BaseException) { return false; }
+                    catch (InvalidOperationException) { return false; }
+                }
+                return false;
+            }
+
+            private static void ApplyReportFiltersToExistingPages(
+                Project project,
+                string plcFilterData,
+                bool pruneUnusedArticles)
+            {
+                foreach (var page in GetValidPages(project))
+                {
+                    var block = page.ReportBlock;
+                    if (block != null && block.IsValid)
+                        ApplyReportBlockFilters(block, block.Type, plcFilterData, pruneUnusedArticles);
+                }
+            }
+
+            private static void ApplyReportFiltersAndUpdatePages(
+                Project project,
+                Reports reports,
+                string plcFilterData,
+                bool pruneUnusedArticles)
+            {
+                var candidatePages = GetValidPages(project)
+                    .Where(p => p.ReportBlock != null && p.ReportBlock.IsValid &&
+                                (p.ReportBlock.Type == DocumentType.PLCCardOverview ||
+                                 p.ReportBlock.Type == DocumentType.PLCDiagram ||
+                                 p.ReportBlock.Type == DocumentType.PartsSumList ||
+                                 p.ReportBlock.Type == DocumentType.PartsList))
+                    .ToArray();
+                foreach (var page in candidatePages)
+                {
+                    if (!page.IsValid || page.ReportBlock == null || !page.ReportBlock.IsValid)
+                        continue;
+                    if (!ApplyReportBlockFilters(page.ReportBlock, page.ReportBlock.Type, plcFilterData, pruneUnusedArticles))
+                        continue;
+                    try
+                    {
+                        reports.Update(page);
+                    }
+                    catch (BaseException) { }
+                    catch (ApplicationException) { }
+                }
+            }
+
+            private static void AnalyzePlcDeviceCapabilities(
+                Project project,
+                out HashSet<string> realPlcIoDevices,
+                out HashSet<string> busOnlyDevices,
+                out bool hasRealPlc)
+            {
+                realPlcIoDevices = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                busOnlyDevices = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                hasRealPlc = false;
+
+                var functions = new DMObjectsFinder(project).GetFunctions(null);
+                if (functions == null) return;
+
+                var hasIoByTag = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                var hasBusByTag = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                var hasPlcObjByTag = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                var allTags = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+                for (int i = 0; i < functions.Length; i++)
+                {
+                    Function item = functions[i];
+                    if (item == null || !item.IsValid || item.IsTemplate)
+                        continue;
+
+                    string tag = StripDevicePinSuffix(item.Name);
+                    bool isBus = IsBusPortFunction(item);
+                    bool isRealIo = IsRealPlcIoChannelFunction(item);
+                    bool isPlcObj = item is PLC;
+
+                    if (tag.Length == 0)
+                    {
+                        if (isRealIo || (isPlcObj && !isBus))
+                            hasRealPlc = true;
+                        continue;
+                    }
+
+                    if (isBus || isRealIo || isPlcObj)
+                        allTags.Add(tag);
+                    if (isRealIo)
+                        hasIoByTag.Add(tag);
+                    if (isBus)
+                        hasBusByTag.Add(tag);
+                    if (isPlcObj)
+                        hasPlcObjByTag.Add(tag);
+                }
+
+                foreach (string tag in allTags)
+                {
+                    bool hasIo = hasIoByTag.Contains(tag);
+                    bool hasBus = hasBusByTag.Contains(tag);
+                    bool hasPlcObj = hasPlcObjByTag.Contains(tag);
+
+                    if (hasIo || (hasPlcObj && !hasBus))
+                    {
+                        realPlcIoDevices.Add(tag);
+                        hasRealPlc = true;
+                    }
+                    else if (hasBus)
+                    {
+                        busOnlyDevices.Add(tag);
+                    }
+                }
+            }
+
+            private static bool TextContainsDeviceTag(string text, string fullTag)
+            {
+                if (String.IsNullOrWhiteSpace(text) || String.IsNullOrWhiteSpace(fullTag))
+                    return false;
+                if (text.IndexOf(fullTag, StringComparison.OrdinalIgnoreCase) >= 0)
+                    return true;
+                int dash = fullTag.LastIndexOf('-');
+                string shortTag = dash >= 0 && dash < fullTag.Length - 1 ? fullTag.Substring(dash + 1) : fullTag;
+                if (shortTag.Length < 3)
+                    return false;
+                int idx = 0;
+                while ((idx = text.IndexOf(shortTag, idx, StringComparison.OrdinalIgnoreCase)) >= 0)
+                {
+                    bool leftOk = idx == 0 || !Char.IsLetterOrDigit(text[idx - 1]);
+                    int after = idx + shortTag.Length;
+                    bool rightOk = after >= text.Length || !Char.IsLetterOrDigit(text[after]);
+                    if (leftOk && rightOk)
+                        return true;
+                    idx = after;
+                }
+                return false;
+            }
+
+            private static HashSet<string> CollectPlcReportPageDeviceTags(
+                Page page,
+                HashSet<string> realPlcIoDevices,
+                HashSet<string> busOnlyDevices)
+            {
+                var found = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+                Placement[] placements = null;
+                try { placements = page.AllPlacements; }
+                catch (BaseException) { placements = null; }
+
+                if (placements != null)
+                {
+                    for (int i = 0; i < placements.Length; i++)
+                    {
+                        var pht = placements[i] as PlaceHolderText;
+                        if (pht == null || !pht.IsValid) continue;
+                        StorableObject src = null;
+                        try { src = pht.SourceObject; }
+                        catch (BaseException) { src = null; }
+                        var srcFn = src as Function;
+                        if (srcFn != null && srcFn.IsValid)
+                        {
+                            string tag = StripDevicePinSuffix(srcFn.Name);
+                            if (tag.Length > 0)
+                                found.Add(tag);
+                        }
+                    }
+                }
+
+                if (found.Count > 0)
+                    return found;
+
+                ReportBlock block = page.ReportBlock;
+                if (block != null && block.IsValid)
+                {
+                    string blockTag = StripDevicePinSuffix(SafeReadString(() => block.DeviceTag));
+                    if (blockTag.Length > 0)
+                    {
+                        found.Add(blockTag);
+                        return found;
+                    }
+                }
+
+                if (placements != null)
+                {
+                    for (int i = 0; i < placements.Length; i++)
+                    {
+                        Placement pl = placements[i];
+                        if (pl == null || !pl.IsValid) continue;
+                        string content = "";
+                        var pht = pl as PlaceHolderText;
+                        if (pht != null)
+                            content = SafeReadString(() => pht.Contents);
+                        else
+                        {
+                            var txt = pl as G.Text;
+                            if (txt != null)
+                                content = SafeReadString(() => txt.Contents);
+                        }
+                        if (String.IsNullOrWhiteSpace(content)) continue;
+
+                        foreach (string tag in realPlcIoDevices)
+                        {
+                            if (TextContainsDeviceTag(content, tag))
+                                found.Add(tag);
+                        }
+                        foreach (string tag in busOnlyDevices)
+                        {
+                            if (TextContainsDeviceTag(content, tag))
+                                found.Add(tag);
+                        }
+                    }
+                }
+
+                return found;
+            }
+
+            private static int PruneEmptyBusOnlyPlcReportPages(
+                Project project,
+                HashSet<string> realPlcIoDevices,
+                HashSet<string> busOnlyDevices,
+                Dictionary<DocumentType, StandardReportEntry> entriesByType)
+            {
+                if (busOnlyDevices == null || busOnlyDevices.Count == 0)
+                    return 0;
+
+                int removed = 0;
+                Page[] pages = GetValidPages(project);
+                for (int i = 0; i < pages.Length; i++)
+                {
+                    Page page = pages[i];
+                    ReportBlock block = page.ReportBlock;
+                    DocumentType effectiveType = (block != null && block.IsValid) ? block.Type : page.PageType;
+                    if (effectiveType != DocumentType.PLCDiagram && effectiveType != DocumentType.PLCCardOverview)
+                        continue;
+
+                    HashSet<string> pageDevices = CollectPlcReportPageDeviceTags(page, realPlcIoDevices, busOnlyDevices);
+                    if (pageDevices.Count == 0)
+                        continue;
+
+                    bool anyRealPlc = pageDevices.Any(tag => realPlcIoDevices.Contains(tag));
+                    bool allBusOnly = pageDevices.All(tag => busOnlyDevices.Contains(tag));
+                    if (!anyRealPlc && allBusOnly)
+                    {
+                        try
+                        {
+                            page.Remove();
+                            removed++;
+                        }
+                        catch (BaseException) { }
+                        catch (InvalidOperationException) { }
+                    }
+                }
+
+                if (removed > 0 && entriesByType != null)
+                {
+                    var remaining = ReadPresentReportPages(project);
+                    DocumentType[] plcTypes = new[] { DocumentType.PLCDiagram, DocumentType.PLCCardOverview };
+                    for (int i = 0; i < plcTypes.Length; i++)
+                    {
+                        DocumentType t = plcTypes[i];
+                        StandardReportEntry entry;
+                        ReportPageInfo info;
+                        if (entriesByType.TryGetValue(t, out entry) && remaining.TryGetValue(t, out info))
+                            entry.StartPage = info.PageName;
+                    }
+                }
+
+                return removed;
+            }
+
             private static void ScanReportableCapabilities(
-                Project project, out bool hasTerminals, out bool hasCables, out bool hasPlc)
+                Project project,
+                out bool hasTerminals,
+                out bool hasCables,
+                out bool hasPlc,
+                out HashSet<string> realPlcIoDevices,
+                out HashSet<string> busOnlyDevices)
             {
                 hasTerminals = false;
                 hasCables = false;
                 hasPlc = false;
 
                 var functions = new DMObjectsFinder(project).GetFunctions(null);
-                if (functions == null) return;
-
-                foreach (var item in functions)
+                if (functions != null)
                 {
-                    if (item == null || !item.IsValid || item.IsTemplate)
-                        continue;
-                    if (!hasTerminals && (item is Terminal || item is TerminalStrip))
-                        hasTerminals = true;
-                    if (!hasCables && item is Cable)
-                        hasCables = true;
-                    if (!hasPlc && (item is PLC ||
-                        String.Equals(ReadSymbolName(item), "PLCCP", StringComparison.OrdinalIgnoreCase)))
-                        hasPlc = true;
-                    if (hasTerminals && hasCables && hasPlc)
-                        break;
+                    foreach (var item in functions)
+                    {
+                        if (item == null || !item.IsValid || item.IsTemplate)
+                            continue;
+                        if (!hasTerminals && (item is Terminal || item is TerminalStrip) && !(item is BusTerminal))
+                            hasTerminals = true;
+                        if (!hasCables && item is Cable)
+                            hasCables = true;
+                        if (hasTerminals && hasCables)
+                            break;
+                    }
                 }
+
+                AnalyzePlcDeviceCapabilities(project, out realPlcIoDevices, out busOnlyDevices, out hasPlc);
             }
 
             private static HashSet<DocumentType> PresentReportTypes(IEnumerable<Page> pages)
@@ -1473,7 +2122,7 @@ namespace EplanEngineering.Runtime
                     string currentTitle = SafeReadString(() => page.Properties.PAGE_NOMINATIOMN);
                     if (!String.IsNullOrWhiteSpace(currentTitle))
                         continue;
-                    var localized = CreateLocalized(ReportTypeTitle(block.Type));
+                    var localized = CreateReportTitle(block.Type);
                     block.ManualPageDescription = localized;
                     page.Properties.PAGE_NOMINATIOMN = localized;
                 }
@@ -1487,7 +2136,7 @@ namespace EplanEngineering.Runtime
                     pages.Select(p => p.Name ?? ""), StringComparer.OrdinalIgnoreCase);
 
                 bool isCover = type == DocumentType.TitlePage;
-                string prefix = ResolveStructurePrefix(pages, isCover, config);
+                string prefix = ResolveStructurePrefix(pages, config);
 
                 if (isCover)
                 {
@@ -1537,12 +2186,13 @@ namespace EplanEngineering.Runtime
                 return true;
             }
 
-            private static string ResolveStructurePrefix(Page[] pages, bool useFirstDesignPage, StandardReportsConfig config)
+            private static string ResolveStructurePrefix(Page[] pages, StandardReportsConfig config)
             {
                 var designPages = pages.Where(IsDeliveryDesignPage).ToArray();
+                // Always prefer explicit config.Plant/config.Location; otherwise fall back to the first (primary) design cabinet.
                 Page anchor = designPages.Length != 0
-                    ? (useFirstDesignPage ? designPages[0] : designPages[designPages.Length - 1])
-                    : (pages.Length != 0 ? (useFirstDesignPage ? pages[0] : pages[pages.Length - 1]) : null);
+                    ? designPages[0]
+                    : (pages.Length != 0 ? pages[0] : null);
 
                 string detectedPlant = "";
                 string detectedLocation = "";
@@ -1638,38 +2288,265 @@ namespace EplanEngineering.Runtime
                 return list.ToArray();
             }
 
+            private static HashSet<string> ExtractPlotFrameStems(HashSet<string> masterdataEntries)
+            {
+                var stems = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                if (masterdataEntries == null) return stems;
+                foreach (string entry in masterdataEntries)
+                {
+                    if (String.IsNullOrWhiteSpace(entry)) continue;
+                    string fileName = Path.GetFileName(entry.Trim());
+                    if (String.Equals(Path.GetExtension(fileName), ".fn1", StringComparison.OrdinalIgnoreCase))
+                    {
+                        string stem = Path.GetFileNameWithoutExtension(fileName);
+                        if (!String.IsNullOrWhiteSpace(stem))
+                            stems.Add(stem);
+                    }
+                }
+                return stems;
+            }
+
+            private static string NormalizeFrameStem(string raw)
+            {
+                if (String.IsNullOrWhiteSpace(raw)) return "";
+                string fileName = Path.GetFileName(raw.Trim());
+                string stem = Path.GetFileNameWithoutExtension(fileName);
+                return String.IsNullOrWhiteSpace(stem) ? "" : stem.Trim();
+            }
+
+            private static string ReadProjectDefaultPlotFrameStem(Project project)
+            {
+                try
+                {
+                    using (var settings = new ProjectSettings(project))
+                    {
+                        string[] keys = new[] { "TrDMProject.Frame", "PROJECT.TrDMProject.Frame" };
+                        for (int i = 0; i < keys.Length; i++)
+                        {
+                            if (!settings.ExistSetting(keys[i]))
+                                continue;
+                            string val = settings.GetStringSetting(keys[i], 0);
+                            string stem = NormalizeFrameStem(val);
+                            if (stem.Length > 0)
+                                return stem;
+                        }
+                    }
+                }
+                catch (BaseException) { }
+                catch (InvalidOperationException) { }
+                catch (NullReferenceException) { }
+                return "";
+            }
+
+            private static string ReadPagePlotFrameName(Page page)
+            {
+                if (page == null || !page.IsValid) return "";
+                try
+                {
+                    return SafeReadString(() => page.PlotFrame.Name);
+                }
+                catch (BaseException) { return ""; }
+                catch (InvalidOperationException) { return ""; }
+                catch (NullReferenceException) { return ""; }
+            }
+
+            private static string ResolveDefaultPlotFrame(Project project, HashSet<string> embeddedPlotFrames)
+            {
+                var candidates = new List<string>();
+                string fromSettings = ReadProjectDefaultPlotFrameStem(project);
+                if (fromSettings.Length > 0)
+                    candidates.Add(fromSettings);
+
+                Page[] pages = GetValidPages(project);
+                for (int i = 0; i < pages.Length; i++)
+                {
+                    if (!IsDeliveryDesignPage(pages[i]))
+                        continue;
+                    string fromProp = NormalizeFrameStem(SafeReadString(() => pages[i].Properties.PAGE_FORMPLOT));
+                    if (fromProp.Length > 0)
+                    {
+                        candidates.Add(fromProp);
+                        break;
+                    }
+                    string fromLive = NormalizeFrameStem(ReadPagePlotFrameName(pages[i]));
+                    if (fromLive.Length > 0)
+                    {
+                        candidates.Add(fromLive);
+                        break;
+                    }
+                }
+
+                candidates.Add("STANDARD_IEC_A4_LANDSCAPE");
+
+                if (embeddedPlotFrames != null && embeddedPlotFrames.Count > 0)
+                {
+                    for (int i = 0; i < candidates.Count; i++)
+                    {
+                        if (embeddedPlotFrames.Contains(candidates[i]))
+                            return candidates[i];
+                    }
+                    return embeddedPlotFrames.OrderBy(s => s, StringComparer.OrdinalIgnoreCase).First();
+                }
+
+                return candidates[0];
+            }
+
+            private static void EnsureProjectDefaultPlotFrameSetting(Project project, string defaultPlotFrameStem)
+            {
+                if (String.IsNullOrWhiteSpace(defaultPlotFrameStem))
+                    return;
+                try
+                {
+                    using (var settings = new ProjectSettings(project))
+                    {
+                        string[] keys = new[] { "TrDMProject.Frame", "PROJECT.TrDMProject.Frame" };
+                        for (int i = 0; i < keys.Length; i++)
+                        {
+                            if (!settings.ExistSetting(keys[i]))
+                                continue;
+                            string existing = settings.GetStringSetting(keys[i], 0);
+                            if (String.IsNullOrWhiteSpace(existing))
+                                settings.SetStringSetting(keys[i], defaultPlotFrameStem + ".fn1", 0);
+                            break;
+                        }
+                    }
+                }
+                catch (BaseException) { }
+                catch (InvalidOperationException) { }
+                catch (NullReferenceException) { }
+            }
+
+            private static bool IsReportOrTitlePage(Page page)
+            {
+                if (page == null || !page.IsValid)
+                    return false;
+                if (page.ReportBlock != null && page.ReportBlock.IsValid)
+                    return true;
+                if (page.PageType == DocumentType.TitlePage)
+                    return true;
+                return DocumentTypeManager.IsEvaluationPage(page.PageType);
+            }
+
+            private static void EnsureReportPagesPlotFrame(
+                Project project,
+                string defaultPlotFrameStem,
+                HashSet<string> embeddedPlotFrames)
+            {
+                if (String.IsNullOrWhiteSpace(defaultPlotFrameStem))
+                    return;
+                bool hasKnownFrames = embeddedPlotFrames != null && embeddedPlotFrames.Count > 0;
+                foreach (var page in GetValidPages(project))
+                {
+                    if (!IsReportOrTitlePage(page))
+                        continue;
+                    string propStem = NormalizeFrameStem(SafeReadString(() => page.Properties.PAGE_FORMPLOT));
+                    string liveStem = NormalizeFrameStem(ReadPagePlotFrameName(page));
+                    bool missingProp = propStem.Length == 0;
+                    bool missingLive = liveStem.Length == 0;
+                    bool invalidProp = hasKnownFrames && propStem.Length > 0 && !embeddedPlotFrames.Contains(propStem);
+                    if (missingProp || missingLive || invalidProp)
+                    {
+                        try
+                        {
+                            page.Properties.PAGE_FORMPLOT = defaultPlotFrameStem;
+                        }
+                        catch (BaseException) { }
+                        catch (InvalidOperationException) { }
+                    }
+                }
+            }
+
+            private static bool ContainsFormName(HashSet<string> formNames, string formFileName)
+            {
+                if (formNames == null || String.IsNullOrWhiteSpace(formFileName))
+                    return false;
+                string cleanFile = Path.GetFileName(formFileName.Trim());
+                if (String.IsNullOrWhiteSpace(cleanFile))
+                    return false;
+                if (formNames.Contains(cleanFile))
+                    return true;
+                string targetStem = Path.GetFileNameWithoutExtension(cleanFile);
+                string targetExt = Path.GetExtension(cleanFile);
+                if (!String.IsNullOrWhiteSpace(targetStem) && formNames.Contains(targetStem))
+                    return true;
+                foreach (string entry in formNames)
+                {
+                    if (String.IsNullOrWhiteSpace(entry))
+                        continue;
+                    string entryFile = Path.GetFileName(entry.Trim());
+                    if (String.Equals(entryFile, cleanFile, StringComparison.OrdinalIgnoreCase))
+                        return true;
+                    string entryStem = Path.GetFileNameWithoutExtension(entryFile);
+                    string entryExt = Path.GetExtension(entryFile);
+                    if (!String.IsNullOrWhiteSpace(targetStem) &&
+                        String.Equals(entryStem, targetStem, StringComparison.OrdinalIgnoreCase) &&
+                        (String.IsNullOrEmpty(entryExt) || String.IsNullOrEmpty(targetExt) ||
+                         String.Equals(entryExt, targetExt, StringComparison.OrdinalIgnoreCase)))
+                    {
+                        return true;
+                    }
+                }
+                return false;
+            }
+
             private static void ImportFormIntoProject(
-                Masterdata masterdata,
                 Project project,
                 string resolvedForm,
                 string formFileName,
                 HashSet<string> embeddedForms,
                 bool refresh)
             {
-                if (!refresh && embeddedForms.Contains(formFileName))
+                bool alreadyEmbedded = ContainsFormName(embeddedForms, formFileName);
+                bool hasExternalPath = IsFilePathWithDirectory(resolvedForm);
+
+                if (!refresh && alreadyEmbedded)
+                    return;
+                if (alreadyEmbedded && !hasExternalPath)
                     return;
 
-                if (IsFilePathWithDirectory(resolvedForm))
+                HashSet<string> refreshed;
+                if (hasExternalPath)
                 {
                     string fullPath = Path.GetFullPath(resolvedForm);
                     if (!File.Exists(fullPath))
                         throw new FileNotFoundException("The requested report form file does not exist.", fullPath);
 
                     string directory = Path.GetDirectoryName(fullPath);
-                    InMasterDataFormsDirectory(directory, () =>
+                    refreshed = InMasterDataFormsDirectory(directory, () =>
                     {
-                        ExecuteAddToProject(masterdata, project, formFileName);
-                        return true;
+                        using (var localMd = new Masterdata())
+                        {
+                            try
+                            {
+                                ExecuteAddToProject(localMd, project, formFileName);
+                            }
+                            catch (IOException)
+                            {
+                                if (!alreadyEmbedded)
+                                    throw;
+                            }
+                            catch (BaseException)
+                            {
+                                if (!alreadyEmbedded)
+                                    throw;
+                            }
+                            return ReadProjectFormNames(localMd, project);
+                        }
                     });
                 }
                 else
                 {
-                    ExecuteAddToProject(masterdata, project, formFileName);
+                    using (var localMd = new Masterdata())
+                    {
+                        ExecuteAddToProject(localMd, project, formFileName);
+                        refreshed = ReadProjectFormNames(localMd, project);
+                    }
                 }
 
-                var refreshed = ReadProjectFormNames(masterdata, project);
-                if (!refreshed.Contains(formFileName))
+                if (!ContainsFormName(refreshed, formFileName))
                 {
+                    if (alreadyEmbedded)
+                        return;
                     throw new IOException(
                         "Imported report form '" + formFileName + "' could not be read back from project master data.");
                 }
@@ -1850,15 +2727,46 @@ namespace EplanEngineering.Runtime
                 catch (NullReferenceException) { return ""; }
             }
 
-            private static MultiLangString CreateLocalized(string text)
+            private static MultiLangString CreateReportTitle(DocumentType type)
             {
+                string en = ReportTypeTitleEn(type);
+                string zh = ReportTypeTitleZh(type);
                 var localized = new MultiLangString();
-                localized.AddString(ISOCode.Language.L_en_US, text);
-                localized.AddString(ISOCode.Language.L_zh_CN, text);
+                localized.AddString(ISOCode.Language.L_en_US, en);
+                localized.AddString(ISOCode.Language.L_zh_CN, zh);
+                localized.AddString(ISOCode.Language.L___, en);
                 return localized;
             }
 
-            private static string ReportTypeTitle(DocumentType type)
+            private static string ReportTypeTitleEn(DocumentType type)
+            {
+                switch (type)
+                {
+                    case DocumentType.TitlePage: return "Title Page";
+                    case DocumentType.TableOfContents: return "Table of Contents";
+                    case DocumentType.PartsSumList: return "Parts Summary";
+                    case DocumentType.PartsList: return "Parts List";
+                    case DocumentType.InterconnectDiagram: return "Cable Connection Diagram";
+                    case DocumentType.CableOverview: return "Cable Overview";
+                    case DocumentType.CableConnectionDiagram: return "Cable Wiring Diagram";
+                    case DocumentType.TerminalConnectiondiagram: return "Terminal Connection Diagram";
+                    case DocumentType.TerminalLineupDiagram: return "Terminal Line-up Diagram";
+                    case DocumentType.TerminalStripOverview: return "Terminal Strip Overview";
+                    case DocumentType.TerminalDiagram: return "Terminal Diagram";
+                    case DocumentType.PLCDiagram: return "PLC Diagram";
+                    case DocumentType.PLCCardOverview: return "PLC Card Overview";
+                    case DocumentType.ConnectionList: return "Connection List";
+                    case DocumentType.StructIdentifierOverview: return "Structure Identifier Overview";
+                    case DocumentType.DeviceList: return "Device List";
+                    case DocumentType.PlugOverview: return "Plug Overview";
+                    case DocumentType.PlugConnectionDiagram: return "Plug Connection Diagram";
+                    case DocumentType.PotentialOverview: return "Potential Overview";
+                    case DocumentType.RevisionOverview: return "Revision Overview";
+                    default: return type.ToString();
+                }
+            }
+
+            private static string ReportTypeTitleZh(DocumentType type)
             {
                 switch (type)
                 {

@@ -24,9 +24,11 @@ namespace EplanEngineering.Runtime
         {
             if (arguments.Length < 4)
                 throw new ArgumentException(
-                    "Usage: build-project-dsl BLUEPRINT.json WORKING.elk REPORT.json [--resolved-parts FILE.json] [--macro-dir DIR] [--no-backup] [--allow-procedural-fallback].");
+                    "Usage: build-project-dsl BLUEPRINT.json WORKING.elk REPORT.json [--resolved-parts FILE.json] [--macro-dir DIR] [--no-backup] [--allow-procedural-fallback] [--run-reports] [--throw-on-unpaired].");
 
             bool allowProceduralFallback = false;
+            bool runReports = false;
+            bool throwOnUnpaired = false;
             var filteredArgs = new List<string>(arguments.Length);
             for (int i = 0; i < arguments.Length; i++)
             {
@@ -35,6 +37,20 @@ namespace EplanEngineering.Runtime
                     if (allowProceduralFallback)
                         throw new ArgumentException("Unknown or duplicate option: --allow-procedural-fallback");
                     allowProceduralFallback = true;
+                    continue;
+                }
+                if (i >= 4 && String.Equals(arguments[i], "--run-reports", StringComparison.Ordinal))
+                {
+                    if (runReports)
+                        throw new ArgumentException("Unknown or duplicate option: --run-reports");
+                    runReports = true;
+                    continue;
+                }
+                if (i >= 4 && String.Equals(arguments[i], "--throw-on-unpaired", StringComparison.Ordinal))
+                {
+                    if (throwOnUnpaired)
+                        throw new ArgumentException("Unknown or duplicate option: --throw-on-unpaired");
+                    throwOnUnpaired = true;
                     continue;
                 }
                 filteredArgs.Add(arguments[i]);
@@ -133,6 +149,16 @@ namespace EplanEngineering.Runtime
                         {
                             phase = "build";
                             var preExistingPages = SnapshotProjectPageNames(project);
+                            var buildOptions = new EplanSchematicDsl.ProjectBlueprintBuildOptions
+                            {
+                                ResolvedPartsPath = resolvedParts,
+                                MacroDirectory = macroDir,
+                                BaseDirectory = Path.GetDirectoryName(blueprintPath),
+                                RunStandardReports = runReports,
+                                ThrowOnUnpairedInterruptions = throwOnUnpaired,
+                                AllowProceduralFallback = allowProceduralFallback,
+                                DeferReportsToPostCommit = true
+                            };
                             bool buildSucceeded = false;
                             var previousBuilder = activeBuilder;
                             activeBuilder = transactions;
@@ -142,13 +168,7 @@ namespace EplanEngineering.Runtime
                                 buildResult = EplanSchematicDsl.BuildProjectFromBlueprintFile(
                                     project,
                                     blueprintPath,
-                                    new EplanSchematicDsl.ProjectBlueprintBuildOptions
-                                    {
-                                        ResolvedPartsPath = resolvedParts,
-                                        MacroDirectory = macroDir,
-                                        BaseDirectory = Path.GetDirectoryName(blueprintPath),
-                                        AllowProceduralFallback = allowProceduralFallback
-                                    });
+                                    buildOptions);
                                 transactions.Commit(true);
                                 buildSucceeded = true;
                             }
@@ -184,6 +204,8 @@ namespace EplanEngineering.Runtime
                             phase = "generate-connections";
                             new Generate().Connections(project, true);
                             RestoreCableCoreColorsAfterGenerate(project);
+                            phase = "reports";
+                            EplanSchematicDsl.ExecuteDeferredStandardReports(project, blueprintPath, buildOptions, buildResult);
                             phase = "close";
                         }
                         finally { CloseBuilderProject(project); }

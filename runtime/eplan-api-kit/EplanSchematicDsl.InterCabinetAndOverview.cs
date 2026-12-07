@@ -743,10 +743,13 @@ namespace EplanEngineering.Runtime
             int firstPageMaxRows = 20,
             int continuationPageMaxRows = 26)
         {
+            const int MaxIpRowsPerPage = 35;
             if (firstPageMaxRows < 1)
                 throw new ArgumentOutOfRangeException("firstPageMaxRows");
             if (continuationPageMaxRows < 1)
                 throw new ArgumentOutOfRangeException("continuationPageMaxRows");
+            int effectiveFirstMaxRows = Math.Min(MaxIpRowsPerPage, firstPageMaxRows);
+            int effectiveContinuationMaxRows = Math.Min(MaxIpRowsPerPage, continuationPageMaxRows);
 
             string baseCounter = String.IsNullOrWhiteSpace(basePageCounter) ? "100" : basePageCounter.Trim();
             var combined = new List<NetworkIpEntry>();
@@ -824,7 +827,7 @@ namespace EplanEngineering.Runtime
             int pageIdx = 0;
             while (offset < sorted.Count)
             {
-                int capacity = pageIdx == 0 ? firstPageMaxRows : continuationPageMaxRows;
+                int capacity = pageIdx == 0 ? effectiveFirstMaxRows : effectiveContinuationMaxRows;
                 int take = Math.Min(capacity, sorted.Count - offset);
                 var slice = new IpTablePageSlice
                 {
@@ -1834,7 +1837,7 @@ namespace EplanEngineering.Runtime
 
             // 1. Left zone: master PLC outline / macro + power wiring.
             double plcZoneLeft = left + 8.0;
-            double plcZoneRight = left + 122.0;
+            double plcZoneRight = left + Math.Min(122.0, Math.Max(60.0, (right - left) * 0.34));
             double plcBottom = bottom + 64.0;
             double plcTop = top - 28.0;
 
@@ -1956,8 +1959,8 @@ namespace EplanEngineering.Runtime
             double rowHeight = config.RowHeightMm > 0 ? config.RowHeightMm : 8.0;
             double tableTop = top - 16.0;
             double tableBottomMin = bottom + 14.0;
-            int fitFirst = Math.Max(1, Math.Min(config.FirstPageMaxRows, (int)Math.Floor((tableTop - tableBottomMin) / rowHeight) - 1));
-            int fitCont = Math.Max(1, Math.Min(config.ContinuationPageMaxRows, (int)Math.Floor((tableTop - tableBottomMin) / rowHeight) - 1));
+            int fitFirst = Math.Max(1, Math.Min(35, Math.Min(config.FirstPageMaxRows, (int)Math.Floor((tableTop - tableBottomMin) / rowHeight) - 1)));
+            int fitCont = Math.Max(1, Math.Min(35, Math.Min(config.ContinuationPageMaxRows, (int)Math.Floor((tableTop - tableBottomMin) / rowHeight) - 1)));
 
             var plan = PlanIpAddressTable(scanned, external, config.PageCounter, fitFirst, fitCont);
             result.Plan = plan;
@@ -1979,13 +1982,17 @@ namespace EplanEngineering.Runtime
                         frame);
                 if (p > 0) result.Pages.Add(targetPage);
 
-                double tLeft = p == 0 ? plcZoneRight + 10.0 : left + 8.0;
-                double tRight = right - 6.0;
+                double pLeft = left, pBottom = bottom, pRight = right, pTop = top;
+                if (p > 0)
+                    ResolveDrawingArea(targetPage, 28.0, 40.0, 400.0, 268.0, out pLeft, out pBottom, out pRight, out pTop);
+                double pTableTop = pTop - 16.0;
+                double tLeft = p == 0 ? plcZoneRight + 10.0 : pLeft + 8.0;
+                double tRight = pRight - 6.0;
                 string title = p == 0
                     ? config.TableTitle
                     : config.TableTitle + " (续 " + p.ToString(CultureInfo.InvariantCulture) + ")";
 
-                DrawIpScheduleTable(targetPage, title, slice.Rows, tLeft, tRight, tableTop, rowHeight, ref globalSeq, plan.DuplicateIps);
+                DrawIpScheduleTable(targetPage, title, slice.Rows, tLeft, tRight, pTableTop, rowHeight, ref globalSeq, plan.DuplicateIps);
             }
 
             return result;
@@ -2217,11 +2224,9 @@ namespace EplanEngineering.Runtime
                 config.PageType,
                 frame);
 
-            // 0. R05 neat outer border frame enclosing the overview area.
-            double frameLeft = 18.0;
-            double frameBottom = 42.0;
-            double frameRight = 402.0;
-            double frameTop = 274.0;
+            // 0. Frame-derived outer border enclosing the verified drawing area (fallback: 18, 42, 402, 274).
+            double frameLeft, frameBottom, frameRight, frameTop;
+            ResolveDrawingArea(page, 18.0, 42.0, 402.0, 274.0, out frameLeft, out frameBottom, out frameRight, out frameTop);
             var outerBorder = new G.Rectangle();
             outerBorder.Create(page);
             outerBorder.SetArea(new PointD(frameLeft, frameBottom), new PointD(frameRight, frameTop));
@@ -2350,8 +2355,9 @@ namespace EplanEngineering.Runtime
             }
 
             // 5. Standard "符号 | 名称" legend box.
+            double legendBoxLeft = config.LegendOriginX;
             if (plan.LegendRows.Count > 0)
-                DrawRoutingLegendBox(page, config, plan.LegendRows);
+                legendBoxLeft = DrawRoutingLegendBox(page, config, plan.LegendRows, frameLeft, frameBottom, frameRight, frameTop);
 
             // 6. Optional bordered summary & footnote box.
             if (config.Notes != null && config.Notes.Length > 0)
@@ -2359,10 +2365,10 @@ namespace EplanEngineering.Runtime
                 var cleanNotes = config.Notes.Where(n => !String.IsNullOrWhiteSpace(n)).Select(n => n.Trim()).ToArray();
                 if (cleanNotes.Length > 0)
                 {
-                    double boxLeft = 24.0;
-                    double boxRight = Math.Min(config.LegendOriginX - 6.0, 224.0);
-                    if (boxRight - boxLeft < 60.0) boxRight = boxLeft + 110.0;
-                    double boxBottom = 45.0;
+                    double boxLeft = frameLeft + 6.0;
+                    double boxRight = Math.Min(legendBoxLeft - 6.0, frameLeft + 206.0);
+                    if (boxRight - boxLeft < 60.0) boxRight = Math.Min(frameRight - 6.0, boxLeft + 110.0);
+                    double boxBottom = frameBottom + 3.0;
                     double headerBand = 5.6;
                     double boxTop = boxBottom + headerBand + cleanNotes.Length * 4.2 + 2.6;
                     var noteBorder = new G.Rectangle();
@@ -2399,14 +2405,30 @@ namespace EplanEngineering.Runtime
             };
         }
 
-        private static void DrawRoutingLegendBox(Page page, RoutingOverviewConfig config, IList<RoutingLegendRow> rows)
+        private static double DrawRoutingLegendBox(
+            Page page,
+            RoutingOverviewConfig config,
+            IList<RoutingLegendRow> rows,
+            double frameLeft,
+            double frameBottom,
+            double frameRight,
+            double frameTop)
         {
-            double tx = config.LegendOriginX;
-            double ty = config.LegendTopY;
             double col1 = config.LegendCol1WidthMm;
             double col2 = config.LegendCol2WidthMm;
             double rowH = config.LegendRowHeightMm;
+            double totalW = col1 + col2;
             double totalH = (rows.Count + 1) * rowH;
+            double tx = config.LegendOriginX;
+            double ty = config.LegendTopY;
+            if (tx + totalW > frameRight - 2.0)
+                tx = Math.Max(frameLeft + 2.0, frameRight - 2.0 - totalW);
+            if (tx < frameLeft + 2.0)
+                tx = frameLeft + 2.0;
+            if (ty > frameTop - 2.0)
+                ty = frameTop - 2.0;
+            if (ty - totalH < frameBottom + 2.0)
+                ty = Math.Min(frameTop - 2.0, frameBottom + 2.0 + totalH);
 
             var border = new G.Rectangle();
             border.Create(page);
@@ -2463,6 +2485,7 @@ namespace EplanEngineering.Runtime
                 c2.Justification = G.TextBase.JustificationType.MiddleLeft;
                 c2.TextColorId = 5;
             }
+            return tx;
         }
 
         private static Page FindOrCreateBuilderPage(

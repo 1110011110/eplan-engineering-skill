@@ -3,6 +3,8 @@
     "name": "A4_Landscape_Custom",
     "paper": "A4",
     "orientation": "landscape",
+    "logicalSizeMm": {"width": 420, "height": 297},
+    "coordinateSpaceNote": "drawingFrame.innerBoxMm and qa.visual margins use physical PDF paper mm (A4 landscape = 297x210 mm, top-left origin); EPLAN native schematic coordinates (bottomLeft/topRight) use logical plot-frame model mm (420x297 mm, bottom-left origin).",
     "innerBoxMm": {
       "x": null,
       "y": null,

@@ -37,7 +37,7 @@ python -B scripts/query_catalog.py --starter-bom --role cable-control-shielded
 ~~~
 
 1. **原理图。** 例如项目核算后选用 120 W 档 24 V 电源，可在审图版绑定 `MW.NDR-120-24`，按公版针表绘出 `L`、`N`、`FG`、`+V`、`-V` 的实际去向。在功能说明、R01 与待核清单标记 **待核（公版初选）**，记录负载、待确认参数和受影响位号。安全继电器还须按批准的安全功能和该变体的原厂针表核定通道、复位与反馈。
-2. **安装板。** 将 `catalogKey` 作为初选部件号，尺寸取 `verifiedPart.dimensionsMm`。以交换机 `SIE.6GK5008-0BA10-1AB2` 为例，外形为 45 × 100 × 87 mm，目录对安装板表示 6 有单独证据。按所选部件和变体找到本机详细 `.ema`，检查其中的 `MacroFuncType="6"`。`macroProfile.category` 供选择宏类别，`verified2d` 的具体证据见原记录。缺宏时可按已核实的外形和端口特征生成详细宏，重开验证比例、包围盒和锚点。[详细宏制作与核查](05-eplan-api-playbook.md)
+2. **安装板。** 将 `catalogKey` 作为初选部件号，尺寸取 `verifiedPart.dimensionsMm`。以交换机 `SIE.6GK5008-0BA10-1AB2` 为例，外形为 45 × 100 × 87 mm，目录对安装板表示 6 有单独证据。先经 `resolve_parts.py` 按所选部件和变体检索本机库与官方 Data Portal 详细 `.ema`，检查其中的 `MacroFuncType="6"`。`macroProfile.category` 供选择宏类别，`verified2d` 的具体证据见原记录。**仅在 `resolve_parts.py` 返回 `needs_user_decision` 且获用户明确授权后执行**离线自绘：按已核实的外形和端口特征生成详细宏，重开验证比例、包围盒和锚点。[详细宏制作与核查](05-eplan-api-playbook.md)
 3. **工程回读。** 在授权工程副本规格中写入实际设备、`partNumber` 和 `orderNumber`，在放置项指定核验后的 `panelMacroPath`，或用 `macroFromArticle` 引用部件宏。执行下列同步并检查 `changes`、`unresolved`、`readbackErrors`。生成安装板后，在 `/800` 回读该器件的原生 `PANP`、所用 RT=6 变体和四列清单。宏尚未核准时继续已知回路，将安装板缺口与位号一并记录。
 4. **电缆与发版。** `cableReferences` 提供屏蔽控制缆、动力缆等参考规格。按载流量、压降、敷设、屏蔽和端接核定截面及长度，在原生 `CABDL` 上填型号、芯数与长度。进入 `full-release` 前，按每项 `replaceNote` 将初选件替换为客户实采料号或确认同号，复核变体、针表、附件、宏和安装空间，再对账 R01、图纸与 BOM。[输入资料与采购对账](02-excel-intake-schema.md)
 

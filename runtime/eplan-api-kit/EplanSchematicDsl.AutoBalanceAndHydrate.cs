@@ -8,6 +8,7 @@ using System.Runtime.CompilerServices;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Web.Script.Serialization;
+using System.Xml;
 using Eplan.EplApi.Base;
 using Eplan.EplApi.DataModel;
 using Eplan.EplApi.DataModel.MasterData;
@@ -1106,12 +1107,18 @@ namespace EplanEngineering.Runtime
                     string source = needsUserDecision && String.IsNullOrWhiteSpace(rawSource)
                         ? "needs_user_decision"
                         : rawSource;
-                    string macroPath = ResolvePathAgainstBase(
+                    string schematicMacroPath = ResolvePathAgainstBase(
+                        JsonString(row, "schematicMacroPath"),
+                        baseDirectory);
+                    string generalMacroPath = ResolvePathAgainstBase(
                         JsonString(row, "macroPath", "macro2dPath", "selectedMacro", "macro", "symbolMacro"),
                         baseDirectory);
+                    string macroPath = schematicMacroPath ?? generalMacroPath;
                     string groupSymbolMacroPath = ResolvePathAgainstBase(
                         JsonString(row, "groupSymbolMacroPath", "groupSymbolMacro", "panelMacroPath"),
                         baseDirectory);
+                    if (groupSymbolMacroPath == null && schematicMacroPath != null && generalMacroPath != null)
+                        groupSymbolMacroPath = generalMacroPath;
 
                     parsed.Add(new ResolvedPartRecord
                     {
@@ -1283,29 +1290,99 @@ namespace EplanEngineering.Runtime
                 return null;
             }
 
+            private static bool HasMacroFuncType(string path, string funcType)
+            {
+                if (String.IsNullOrWhiteSpace(path) || String.IsNullOrWhiteSpace(funcType))
+                    return false;
+                string fullPath;
+                if (!IsExistingEmaFile(path, out fullPath))
+                    return false;
+                try
+                {
+                    var settings = new XmlReaderSettings
+                    {
+                        DtdProcessing = DtdProcessing.Prohibit,
+                        XmlResolver = null
+                    };
+                    using (var reader = XmlReader.Create(fullPath, settings))
+                    {
+                        if (reader.MoveToContent() != XmlNodeType.Element || reader.LocalName != "EplanPxfRoot")
+                            return false;
+                        while (reader.Read())
+                        {
+                            if (reader.Depth == 1 && reader.NodeType == XmlNodeType.Element &&
+                                reader.LocalName == "MacroVariant" &&
+                                String.Equals(reader.GetAttribute("MacroFuncType"), funcType, StringComparison.Ordinal))
+                                return true;
+                        }
+                    }
+                    return false;
+                }
+                catch (XmlException) { return false; }
+                catch (IOException) { return false; }
+                catch (UnauthorizedAccessException) { return false; }
+                catch (ArgumentException) { return false; }
+            }
+
+            private static bool IsExistingFileMissingRt1(string currentValue)
+            {
+                if (String.IsNullOrWhiteSpace(currentValue))
+                    return false;
+                string expanded = SafeSubstitutePath(currentValue.Trim());
+                if (String.IsNullOrWhiteSpace(expanded) || expanded.IndexOf("$(", StringComparison.Ordinal) >= 0)
+                    return false;
+                string fullPath;
+                if (!IsExistingEmaFile(expanded, out fullPath))
+                    return false;
+                return !HasMacroFuncType(fullPath, "1") && HasMacroFuncType(fullPath, "6");
+            }
+
             private static string FindFallbackMacroInDirectory(
                 string macroDirectory,
                 string partNumber,
                 string orderNumber,
-                string variant)
+                string variant,
+                string requiredFuncType = null)
             {
                 if (String.IsNullOrWhiteSpace(macroDirectory) || !Directory.Exists(macroDirectory))
                     return null;
                 string suffix = String.Equals(variant, "1", StringComparison.OrdinalIgnoreCase) ? "" : "-" + variant;
-                string[] stems = new[] { partNumber, orderNumber };
-                char[] invalidChars = Path.GetInvalidFileNameChars();
+                var stems = new List<string>();
+                if (!String.IsNullOrWhiteSpace(partNumber))
+                    stems.Add(partNumber.Trim());
+                if (!String.IsNullOrWhiteSpace(orderNumber))
+                    stems.Add(orderNumber.Trim());
+                if (!String.IsNullOrWhiteSpace(partNumber))
+                {
+                    int dot = partNumber.IndexOf('.');
+                    if (dot > 0 && dot < partNumber.Length - 1)
+                        stems.Add(partNumber.Substring(dot + 1).Trim());
+                }
 
-                for (int i = 0; i < stems.Length; i++)
+                char[] invalidChars = Path.GetInvalidFileNameChars();
+                var seenNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+                for (int i = 0; i < stems.Count; i++)
                 {
                     string stem = stems[i];
                     if (String.IsNullOrWhiteSpace(stem)) continue;
-                    string candidateName = stem.Trim() + suffix + ".ema";
-                    if (candidateName.IndexOfAny(invalidChars) >= 0) continue;
-                    if (!String.Equals(candidateName, Path.GetFileName(candidateName), StringComparison.Ordinal))
-                        continue;
-                    string fullPath;
-                    if (IsExistingEmaFile(Path.Combine(macroDirectory, candidateName), out fullPath))
+                    string[] candidateNames = suffix.Length > 0
+                        ? new[] { stem + suffix + ".ema", stem + ".ema" }
+                        : new[] { stem + ".ema" };
+                    for (int c = 0; c < candidateNames.Length; c++)
+                    {
+                        string candidateName = candidateNames[c];
+                        if (!seenNames.Add(candidateName)) continue;
+                        if (candidateName.IndexOfAny(invalidChars) >= 0) continue;
+                        if (!String.Equals(candidateName, Path.GetFileName(candidateName), StringComparison.Ordinal))
+                            continue;
+                        string fullPath;
+                        if (!IsExistingEmaFile(Path.Combine(macroDirectory, candidateName), out fullPath))
+                            continue;
+                        if (requiredFuncType != null && !HasMacroFuncType(fullPath, requiredFuncType))
+                            continue;
                         return fullPath;
+                    }
                 }
                 return null;
             }
@@ -1520,20 +1597,37 @@ namespace EplanEngineering.Runtime
                             }
                         }
 
-                        if (!hasExplicitMacro && !hasExplicitGroupMacro)
+                        if (resolvedMacro == null)
                         {
+                            // Always probe MacroDirectory for an RT=1 schematic macro even when groupSymbolMacroPath/panelMacroPath is set.
                             resolvedMacro = FindFallbackMacroInDirectory(
-                                opts.MacroDirectory, partNr, orderNr, variant);
+                                opts.MacroDirectory, partNr, orderNr, variant, "1");
+                            if (resolvedMacro == null && !hasExplicitMacro && !hasExplicitGroupMacro)
+                            {
+                                resolvedMacro = FindFallbackMacroInDirectory(
+                                    opts.MacroDirectory, partNr, orderNr, variant, null);
+                            }
+                            if (resolvedMacro == null && resolvedGroupMacro != null &&
+                                HasMacroFuncType(resolvedGroupMacro, "1"))
+                            {
+                                resolvedMacro = resolvedGroupMacro;
+                            }
                         }
 
                         string targetPrimary = resolvedMacro;
-                        string targetGroup = hasExplicitGroupMacro ? resolvedGroupMacro : resolvedMacro;
+                        string targetGroup = hasExplicitGroupMacro
+                            ? resolvedGroupMacro
+                            : (hasExplicitMacro
+                                ? resolvedMacro
+                                : (FindFallbackMacroInDirectory(opts.MacroDirectory, partNr, orderNr, variant, "6") ?? resolvedMacro));
                         bool boundAny = false;
 
                         if (targetPrimary != null)
                         {
                             string currentPrimary = ReadPropertyString(props.ARTICLE_MACRO);
-                            if (!IsExistingValidMacroBinding(currentPrimary) &&
+                            bool canWritePrimary = !IsExistingValidMacroBinding(currentPrimary) ||
+                                (HasMacroFuncType(targetPrimary, "1") && IsExistingFileMissingRt1(currentPrimary));
+                            if (canWritePrimary &&
                                 !String.Equals(currentPrimary, targetPrimary, StringComparison.OrdinalIgnoreCase))
                             {
                                 props.ARTICLE_MACRO = targetPrimary;

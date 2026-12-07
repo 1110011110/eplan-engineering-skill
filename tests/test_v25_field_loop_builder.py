@@ -78,6 +78,7 @@ namespace EplanEngineering.Runtime
 
     public static partial class EplanSchematicDsl
     {
+        public enum TerminalKind { FeedThrough, ProtectiveEarth, Neutral }
         public enum SensorOutput { Pnp, Npn }
         public enum ButtonDiContact { PushButton, Selector, DoorSwitch, EmergencyStop, EmergencyStopAuxiliary }
         public enum FieldOutputSide { HighSide, LowSide }
@@ -527,6 +528,113 @@ public static class FieldLoopPaginationSmoke
         Reject<ArgumentException>(() => Dsl.PlanFieldLoopPagination(BaseConfig(new[] { dupCableA, dupCableB })), "duplicate cable tag");
     }
 
+    static void TestV270UniversalFieldLoopPagination()
+    {
+        // 1) CJK width 2.4 mm/char: 12 Chinese chars (28.8 mm + 4 = 32.8 mm) in 32 mm pitch MUST rotate 90 degrees!
+        //    (Previously 2.0 * 12 + 4 = 28 <= 32 failed to rotate and overflowed horizontally.)
+        var cjkEntries = new Dsl.FieldLoopEntry[8];
+        for (int i = 0; i < 8; i++)
+        {
+            cjkEntries[i] = SingleValve(i + 1, "F1",
+                i == 0 ? "十二个汉字标签用于测试旋转" : ("阀" + (i + 1).ToString(CultureInfo.InvariantCulture)));
+        }
+        var cjkCfg = BaseConfig(cjkEntries);
+        cjkCfg.BottomLeft = new EplanEngineering.Runtime.PointD(0, 24);
+        cjkCfg.TopRight = new EplanEngineering.Runtime.PointD(248, 240);
+        cjkCfg.MarginMm = 4;
+        cjkCfg.MinColumnPitchMm = 32;
+        cjkCfg.MaxColumnPitchMm = 32;
+        var cjkPages = Dsl.PlanFieldLoopPagination(cjkCfg);
+        Check(cjkPages.Length == 1 && cjkPages[0].ColumnPitchMm == 32.0, "exact 32mm pitch page");
+        Check(cjkPages[0].Slots[0].RotateLabel90, "12 CJK chars at 2.4mm/char in 32mm pitch must rotate 90 degrees");
+        Check(!cjkPages[0].Slots[1].RotateLabel90, "short 2-char label in 32mm pitch stays horizontal");
+
+        // 2) Rightmost 2-column relay check uses actual column pitch (32mm), NOT hardcoded 40mm!
+        var relayEntries = new Dsl.FieldLoopEntry[4];
+        for (int i = 0; i < 4; i++)
+        {
+            var rv = SingleValve(i + 1, "F1");
+            rv.Relay = new Dsl.ValveRelayConfig
+            {
+                Tag = "-200KA" + (i + 1).ToString(CultureInfo.InvariantCulture),
+                CoilCommonNet = "0V0101",
+                ValveFeedNet = "24V0201",
+                CoilPins = new[] { "A1", "A2" },
+                ContactPins = new[] { "13", "14" }
+            };
+            relayEntries[i] = rv;
+        }
+        var relayCfg = BaseConfig(relayEntries);
+        relayCfg.BottomLeft = new EplanEngineering.Runtime.PointD(0, 24);
+        relayCfg.TopRight = new EplanEngineering.Runtime.PointD(236, 240);
+        relayCfg.MarginMm = 4;
+        relayCfg.GridMm = 4;
+        relayCfg.MinColumnPitchMm = 32;
+        relayCfg.MaxColumnPitchMm = 32;
+        var relayPages = Dsl.PlanFieldLoopPagination(relayCfg);
+        Check(relayPages.Length == 1 && relayPages[0].TotalColumns == 8, "4 x 2-col relay valves fit on 236mm frame at 32mm pitch");
+        var lastRelaySlot = relayPages[0].Slots[3];
+        Check(lastRelaySlot.SecondaryColumnX.HasValue && lastRelaySlot.SecondaryColumnX.Value <= relayCfg.TopRight.X - relayCfg.GridMm + 1e-6,
+            "rightmost relay coil column stays within TopRight - GridMm");
+        Check(lastRelaySlot.ColumnX + 40.0 > relayCfg.TopRight.X - relayCfg.GridMm,
+            "test actually exercises primaryX + 40 > TopRight - GridMm regression case");
+
+        // 3) Adjacent cyan LocationBoxes enforce >= 4.0 mm clearance even at narrow 24mm pitch!
+        var boxEntries = new[]
+        {
+            SingleValve(1, "ST01", "阀1"),
+            SingleValve(2, "ST02", "阀2"),
+            SingleValve(3, "ST03", "阀3")
+        };
+        var boxCfg = BaseConfig(boxEntries);
+        boxCfg.MinColumnPitchMm = 24;
+        boxCfg.MaxColumnPitchMm = 24;
+        var boxPages = Dsl.PlanFieldLoopPagination(boxCfg);
+        Check(boxPages[0].LocationBoxes.Length == 3, "3 adjacent location boxes");
+        for (int b = 1; b < boxPages[0].LocationBoxes.Length; b++)
+        {
+            double gap = boxPages[0].LocationBoxes[b].LeftX - boxPages[0].LocationBoxes[b - 1].RightX;
+            Check(gap >= 4.0 - 1e-6, "adjacent planned LocationBoxes gap >= 4.0mm, got " + gap.ToString(CultureInfo.InvariantCulture));
+        }
+
+        // 4) AC 230V solenoid valve with NeutralNet + IncludePe validates cleanly and rejects PE in live nets
+        var acValve = new Dsl.FieldLoopEntry
+        {
+            Kind = Dsl.FieldLoopKind.SingleSolenoidValve,
+            Tag = "-205YV1",
+            Description = "AC230V蒸汽电磁阀",
+            StripTag = "-205XT1",
+            TerminalNumbers = new[] { "1", "2", "PE1" },
+            ControlNet = "DO_AC_V1",
+            NeutralNet = "N",
+            SupplyKind = "AC230V",
+            IncludePe = true,
+            EarthNet = "PE",
+            CableTag = "-205W1",
+            CableType = "3G0.75 mm²",
+            CableWireCount = 3,
+            CableCoreIds = new[] { "1", "2", "GNYE" },
+            LocationGroup = "ST05"
+        };
+        var acPages = Dsl.PlanFieldLoopPagination(BaseConfig(new[] { acValve }));
+        Check(acPages.Length == 1 && acPages[0].Slots[0].ResolvedCommonNet == "N" && acPages[0].Slots[0].ResolvedPeTerminal == "PE1",
+            "AC 230V valve resolves NeutralNet and PE terminal");
+
+        var badPeValve = new Dsl.FieldLoopEntry
+        {
+            Kind = Dsl.FieldLoopKind.SingleSolenoidValve,
+            Tag = "-205YV2",
+            Description = "错误PE接入阀",
+            StripTag = "-205XT1",
+            TerminalNumbers = new[] { "1", "2", "PE1" },
+            ControlNet = "PE",
+            NeutralNet = "N",
+            SupplyKind = "AC230V",
+            IncludePe = true
+        };
+        Reject<ArgumentException>(() => Dsl.PlanFieldLoopPagination(BaseConfig(new[] { badPeValve })), "PE in ControlNet rejected");
+    }
+
     public static int Main()
     {
         try
@@ -534,6 +642,7 @@ public static class FieldLoopPaginationSmoke
             Test22SingleSolenoidValvesAutoSplit3Pages();
             Test6DualCoilCylindersNeverSplit();
             TestMixedSensorsButtonsRelaysAndLocationGrouping();
+            TestV270UniversalFieldLoopPagination();
             TestInvalidParameterRejections();
             return 0;
         }
@@ -574,6 +683,10 @@ namespace Eplan.EplApi.Base
         public PointD UpperRight;
         public RectangleD(PointD ll, PointD ur) { LowerLeft = ll; UpperRight = ur; }
     }
+    public static class Enums
+    {
+        public enum PinPotentialType { Undefined, PE, N, SH }
+    }
 }
 
 namespace Eplan.EplApi.DataModel
@@ -603,6 +716,7 @@ namespace Eplan.EplApi.DataModel
         public enum Directions { Up, Down, Left, Right }
         public PointD Location;
         public Directions Direction;
+        public Enums.PinPotentialType PinPotential { get; set; }
         public PinBase(double x, double y, Directions d) { Location = new PointD(x, y); Direction = d; }
     }
 
@@ -726,6 +840,7 @@ namespace EplanEngineering.Runtime
 
     public static partial class EplanSchematicDsl
     {
+        public enum TerminalKind { FeedThrough, ProtectiveEarth, Neutral }
         public enum SensorOutput { Pnp, Npn }
         public enum ButtonDiContact { PushButton, Selector, DoorSwitch, EmergencyStop, EmergencyStopAuxiliary }
         public enum FieldOutputSide { HighSide, LowSide }
@@ -864,9 +979,23 @@ namespace EplanEngineering.Runtime
                 pins ?? new[] { "X1", "X2" }, main, articleVariant);
         }
 
-        public static Terminal AddTerminal(Page page, string stripTag, string designation, PointD origin, int variant = 0)
+        public static Terminal AddTerminal(Page page, string stripTag, string designation, PointD origin,
+            TerminalKind kind = TerminalKind.FeedThrough, bool isMainTerminal = true, string description = null,
+            string symbol = null, int variant = 0)
         {
-            var term = new Terminal { Page = page, Name = stripTag + ":" + designation, Location = origin, Symbol = "X2_NB", IsMainFunction = true };
+            var term = new Terminal
+            {
+                Page = page,
+                Name = stripTag + ":" + designation,
+                Location = origin,
+                Symbol = kind == TerminalKind.ProtectiveEarth ? "X2_PE" : "X2_NB",
+                IsMainFunction = isMainTerminal
+            };
+            if (kind == TerminalKind.ProtectiveEarth)
+            {
+                term.Pins[0].PinPotential = Enums.PinPotentialType.PE;
+                term.Pins[1].PinPotential = Enums.PinPotentialType.PE;
+            }
             page.Functions.Add(term);
             return term;
         }
@@ -1225,6 +1354,155 @@ public static class FieldLoopBuilderRecordingSmoke
         sparseCfg.NoteLines = new string[0];
         Dsl.BuildFieldLoopPages(optOutProj, sparseCfg);
         Check(optOutProj.Pages[0].NoteRectangles.Count == 0, "empty NoteLines array suppresses note box");
+
+        // === v2.7.0 FieldLoopBuilder universal generality checks ===
+        // 1) 90-degree vertical bottom caption NEVER rises into FeedbackY or devices!
+        Dsl.RecordedZoneLabels.Clear();
+        var vertProj = new Project();
+        var longFbCyl = new Dsl.FieldLoopEntry
+        {
+            Kind = Dsl.FieldLoopKind.DualCoilCylinder,
+            Tag = "-210YV1",
+            Description = "高精度自动上料工位双控推料定位夹紧气缸超长中文说明用于验证垂直文字防撞",
+            PartNumber = "VALVE-52",
+            StripTag = "-210XT1",
+            TerminalNumbers = new[] { "1", "2", "3", "4" },
+            ControlNet = "DO_FB_EXT",
+            CoilBDoNet = "DO_FB_RET",
+            CommonNet = "0V0101",
+            SupplyNet = "24V0101",
+            FeedbackStripTag = "-211XT1",
+            ExtendFeedbackTag = "-210B1A", ExtendFeedbackDiNet = "DI_FB_EXT", ExtendFeedbackTerminalNumbers = new[] { "1", "2", "3" },
+            RetractFeedbackTag = "-210B1B", RetractFeedbackDiNet = "DI_FB_RET", RetractFeedbackTerminalNumbers = new[] { "4", "5", "6" },
+            LocationGroup = "ST10"
+        };
+        var vertCfg = new Dsl.FieldLoopBatchConfig
+        {
+            Plant = "DEMO", Location = "C1", FieldLocation = "F1",
+            Frame = "STANDARD_IEC_A4_LANDSCAPE", StartPageCounter = 210,
+            BottomLeft = new PointD(16, 24), TopRight = new PointD(360, 212),
+            GridMm = 4, MaxColumnsPerPage = 8, MinColumnPitchMm = 32, MaxColumnPitchMm = 32,
+            NoteLines = new string[0],
+            Entries = new[] { longFbCyl }
+        };
+        var vertRes = Dsl.BuildFieldLoopPages(vertProj, vertCfg);
+        double feedbackY = vertRes.Plan[0].Slots[0].FeedbackY.Value;
+        Check(vertRes.Plan[0].Slots[0].RotateLabel90, "long Chinese dual cylinder caption must rotate 90 degrees");
+        var rotCaption = Dsl.RecordedZoneLabels.FirstOrDefault(l => Math.Abs(l.Rotation - Math.PI / 2) < 0.01);
+        Check(rotCaption != null, "rotated vertical caption recorded");
+        double maxRenderedLineMm = 0.0;
+        foreach (string line in rotCaption.Value.Split('\n'))
+        {
+            double w = 0.0;
+            for (int ci = 0; ci < line.Length; ci++)
+                w += line[ci] > 0x7F ? rotCaption.Height * 1.5 : rotCaption.Height * 0.875;
+            if (w > maxRenderedLineMm) maxRenderedLineMm = w;
+        }
+        double verticalTextTopY = rotCaption.Location.Y + maxRenderedLineMm;
+        Check(verticalTextTopY <= feedbackY - 6.0,
+            "90-deg vertical bottom caption top (" + verticalTextTopY.ToString("0.0", CultureInfo.InvariantCulture) +
+            ") must stay strictly below FeedbackY (" + feedbackY.ToString("0.0", CultureInfo.InvariantCulture) + ")");
+
+        // 2) Rightmost 2-column relay coil placed at actual column pitch (32mm), not hardcoded +40mm
+        var tightRelayProj = new Project();
+        var tightRelayEntries = new Dsl.FieldLoopEntry[4];
+        for (int i = 0; i < 4; i++)
+        {
+            string idx = (i + 1).ToString(CultureInfo.InvariantCulture);
+            tightRelayEntries[i] = new Dsl.FieldLoopEntry
+            {
+                Kind = Dsl.FieldLoopKind.SingleSolenoidValve,
+                Tag = "-215YV" + idx, Description = "中继阀" + idx, PartNumber = "VLV-24",
+                StripTag = "-215XT1", TerminalNumbers = new[] { (i * 2 + 1).ToString(CultureInfo.InvariantCulture), (i * 2 + 2).ToString(CultureInfo.InvariantCulture) },
+                ControlNet = "DO_TR" + idx, CommonNet = "0V0101",
+                Relay = new Dsl.ValveRelayConfig
+                {
+                    Tag = "-215KA" + idx, PartNumber = "RLY-24",
+                    CoilCommonNet = "0V0101", ValveFeedNet = "24V0201",
+                    CoilPins = new[] { "A1", "A2" }, ContactPins = new[] { "13", "14" }
+                },
+                LocationGroup = "ST" + idx
+            };
+        }
+        var tightRelayCfg = new Dsl.FieldLoopBatchConfig
+        {
+            Plant = "DEMO", Location = "C1", FieldLocation = "F1",
+            Frame = "STANDARD_IEC_A4_LANDSCAPE", StartPageCounter = 215,
+            BottomLeft = new PointD(0, 24), TopRight = new PointD(236, 240),
+            GridMm = 4, MarginMm = 4, MaxColumnsPerPage = 8, MinColumnPitchMm = 32, MaxColumnPitchMm = 32,
+            Entries = tightRelayEntries
+        };
+        var tightRelayRes = Dsl.BuildFieldLoopPages(tightRelayProj, tightRelayCfg);
+        var lastRelayCoil = tightRelayRes.Functions.Single(f => f.Name == "=DEMO+C1-215KA4" && f.Symbol == "K");
+        Check(Math.Abs(lastRelayCoil.Location.X - tightRelayRes.Plan[0].Slots[3].SecondaryColumnX.Value) < 0.01,
+            "rightmost relay coil shifted to actual pitch SecondaryColumnX (" + tightRelayRes.Plan[0].Slots[3].SecondaryColumnX.Value + "), got " + lastRelayCoil.Location.X);
+        Check(lastRelayCoil.Location.X <= tightRelayCfg.TopRight.X - tightRelayCfg.GridMm + 0.01,
+            "rightmost relay coil stays inside right frame bound");
+
+        // 3) Adjacent cyan LocationBoxes at narrow 24mm pitch enforce >= 4.0mm separation
+        var adjProj = new Project();
+        var adjCfg = new Dsl.FieldLoopBatchConfig
+        {
+            Plant = "DEMO", Location = "C1", FieldLocation = "F1",
+            Frame = "STANDARD_IEC_A4_LANDSCAPE", StartPageCounter = 218,
+            BottomLeft = new PointD(16, 24), TopRight = new PointD(360, 240),
+            GridMm = 4, MaxColumnsPerPage = 8, MinColumnPitchMm = 24, MaxColumnPitchMm = 24,
+            NoteLines = new string[0],
+            Entries = new[]
+            {
+                new Dsl.FieldLoopEntry { Kind = Dsl.FieldLoopKind.SingleSolenoidValve, Tag = "-218YV1", Description = "阀1", StripTag = "-218XT1", TerminalNumbers = new[] { "1", "2" }, ControlNet = "DO_A1", CommonNet = "0V", LocationGroup = "Z1" },
+                new Dsl.FieldLoopEntry { Kind = Dsl.FieldLoopKind.SingleSolenoidValve, Tag = "-218YV2", Description = "阀2", StripTag = "-218XT1", TerminalNumbers = new[] { "3", "4" }, ControlNet = "DO_A2", CommonNet = "0V", LocationGroup = "Z2" },
+                new Dsl.FieldLoopEntry { Kind = Dsl.FieldLoopKind.SingleSolenoidValve, Tag = "-218YV3", Description = "阀3", StripTag = "-218XT1", TerminalNumbers = new[] { "5", "6" }, ControlNet = "DO_A3", CommonNet = "0V", LocationGroup = "Z3" }
+            }
+        };
+        var adjRes = Dsl.BuildFieldLoopPages(adjProj, adjCfg);
+        Check(adjRes.LocationBoxes.Count == 3, "3 built adjacent location boxes");
+        for (int bi = 1; bi < adjRes.LocationBoxes.Count; bi++)
+        {
+            double gap = adjRes.LocationBoxes[bi].BottomLeft.X - adjRes.LocationBoxes[bi - 1].TopRight.X;
+            Check(gap >= 4.0 - 0.001, "built adjacent LocationBox gap >= 4.0mm, got " + gap.ToString(CultureInfo.InvariantCulture));
+        }
+
+        // 4) AC 230V solenoid valve with NeutralNet + IncludePe + interposing DC24V relay
+        var acProj = new Project();
+        var acCfg = new Dsl.FieldLoopBatchConfig
+        {
+            Plant = "DEMO", Location = "C1", FieldLocation = "F1",
+            Frame = "STANDARD_IEC_A4_LANDSCAPE", StartPageCounter = 220,
+            BottomLeft = new PointD(16, 24), TopRight = new PointD(360, 240),
+            GridMm = 4, MaxColumnsPerPage = 8, MinColumnPitchMm = 32,
+            NoteLines = new string[0],
+            Entries = new[]
+            {
+                new Dsl.FieldLoopEntry
+                {
+                    Kind = Dsl.FieldLoopKind.SingleSolenoidValve,
+                    Tag = "-220YV1", Description = "AC230V高温蒸汽电磁阀", PartNumber = "VLV-AC230",
+                    StripTag = "-220XT1", TerminalNumbers = new[] { "1", "2", "PE1" },
+                    ControlNet = "DO_AC_V1", NeutralNet = "N", SupplyKind = "AC230V",
+                    IncludePe = true, EarthNet = "PE",
+                    Relay = new Dsl.ValveRelayConfig
+                    {
+                        Tag = "-220KA1", PartNumber = "RLY-24-AC230",
+                        CoilCommonNet = "0V0101", ValveFeedNet = "230V_L1",
+                        CoilPins = new[] { "A1", "A2" }, ContactPins = new[] { "13", "14" }
+                    },
+                    CableTag = "-220W1", CableType = "3G0.75 mm²", CableWireCount = 3,
+                    CableCoreIds = new[] { "1", "2", "GNYE" },
+                    LocationGroup = "ST20"
+                }
+            }
+        };
+        var acRes = Dsl.BuildFieldLoopPages(acProj, acCfg);
+        Check(acRes.Terminals.Any(t => t.Name == "=DEMO+C1-220XT1:PE1" && t.Symbol == "X2_PE"), "AC 230V valve creates native X2_PE terminal");
+        var acNeutralTerm = acRes.Terminals.Single(t => t.Name == "=DEMO+C1-220XT1:2");
+        Check(acNeutralTerm.Pins[0].PinPotential == Enums.PinPotentialType.N, "AC 230V valve return terminal has N potential");
+        Check(acRes.Functions.Any(f => f.Name == "=DEMO+ST20-220YV1" && f.Symbol == "Y1" && f.IsMainFunction), "AC valve main Y1 placed");
+        Check(acRes.Functions.Any(f => f.Name == "=DEMO+ST20-220YV1" && f.Symbol == "DCP" && !f.IsMainFunction), "AC valve auxiliary PE boundary pin placed");
+        Check(acRes.Interruptions.Any(ip => ip.Name == "PE"), "AC valve PE bypass interruption created");
+        Check(acRes.Interruptions.Any(ip => ip.Name == "N"), "AC valve Neutral interruption created");
+        var acCores = acRes.CoreMap.Recorded.Where(r => r.Item1 == "=DEMO+C1-220W1").Select(r => r.Item2).ToArray();
+        Check(acCores.SequenceEqual(new[] { "1", "2", "GNYE" }), "AC 230V valve 3 cable cores including GNYE registered");
     }
 }
 """

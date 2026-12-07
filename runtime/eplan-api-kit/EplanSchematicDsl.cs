@@ -31,7 +31,7 @@ namespace EplanEngineering.Runtime
             if (!String.IsNullOrWhiteSpace(location)) properties.DESIGNATION_LOCATION = location;
             var page = new Page();
             page.Create(project, type, properties);
-            if (!String.IsNullOrWhiteSpace(title)) page.Properties.PAGE_NOMINATIOMN = Localized(title);
+            if (!String.IsNullOrWhiteSpace(title)) page.Properties.PAGE_NOMINATIOMN = Localized(FormatPageTitle(title));
             if (!String.IsNullOrWhiteSpace(frame)) page.Properties.PAGE_FORMPLOT = Path.GetFileNameWithoutExtension(frame);
             page.Properties.PAGE_SCALE = scale;
             return page;
@@ -91,10 +91,31 @@ namespace EplanEngineering.Runtime
                 box.Properties.FUNC_TEXT = Localized(description);
             if (!String.IsNullOrWhiteSpace(partNumber))
             {
-                box.AddArticleReference(partNumber, articleVariant, 1);
+                BindArticleReferenceSafe(box, partNumber, articleVariant);
                 ShowArticlePartNr(box, new PointD(6, -4));
             }
             return box;
+        }
+
+        internal static void BindArticleReferenceSafe(Function function, string partNumber, string articleVariant = "1")
+        {
+            if (function == null || String.IsNullOrWhiteSpace(partNumber)) return;
+            string variant = String.IsNullOrWhiteSpace(articleVariant) ? "1" : articleVariant;
+            bool alreadyAttached = function.ArticleReferences != null &&
+                function.ArticleReferences.Any(a =>
+                    String.Equals(a.PartNr, partNumber, StringComparison.OrdinalIgnoreCase) &&
+                    String.Equals(String.IsNullOrWhiteSpace(a.VariantNr) ? "1" : a.VariantNr, variant, StringComparison.OrdinalIgnoreCase));
+            if (alreadyAttached) return;
+            try
+            {
+                function.AddArticleReference(partNumber, variant, 1);
+            }
+            catch (CannotAddArticleException)
+            {
+                function.Properties.FUNC_ARTICLE_PARTNR[1] = partNumber;
+                function.Properties.FUNC_ARTICLE_VARIANT[1] = variant;
+                function.Properties.FUNC_ARTICLE_COUNT[1] = 1;
+            }
         }
 
         public static G.PropertyPlacement ShowArticlePartNr(SymbolReference symbol, PointD offset, double height = 1.6,
@@ -131,8 +152,26 @@ namespace EplanEngineering.Runtime
             AnyPropertyId text = function.Properties.FUNC_TEXT.IsEmpty ?
                 Properties.Function.FUNC_TEXT_AUTOMATIC : Properties.Function.FUNC_TEXT;
             EplanApiToolkit.AppendProperty(function, text, new PointD(left, top - spacing), height, align);
+            int extraDescLines = 0;
+            if (!function.Properties.FUNC_TEXT.IsEmpty)
+            {
+                string rawDesc = ((object)function.Properties.FUNC_TEXT).ToString() ?? "";
+                string[] segments = rawDesc.Split(';');
+                for (int s = 0; s < segments.Length; s++)
+                {
+                    int segNewlines = 0;
+                    string seg = segments[s];
+                    for (int i = 0; i < seg.Length; i++)
+                        if (seg[i] == '\n') segNewlines++;
+                    if (segNewlines > extraDescLines) extraDescLines = segNewlines;
+                }
+                if (extraDescLines > 4) extraDescLines = 4;
+            }
+            double partOffset = extraDescLines > 0
+                ? spacing + (extraDescLines + 1) * Math.Max(spacing, height * 1.9)
+                : 2 * spacing;
             if (function.ArticleReferences.Length != 0 || !function.Properties.FUNC_ARTICLE_PARTNR[1].IsEmpty)
-                ShowArticlePartNr(function, new PointD(left, top - 2 * spacing), height, align);
+                ShowArticlePartNr(function, new PointD(left, top - partOffset), height, align);
         }
 
         private static bool IsLeftLabelProperty(int id)
@@ -163,7 +202,7 @@ namespace EplanEngineering.Runtime
             string partNumber = null, string description = null, string[] pins = null, int variant = 0,
             string articleVariant = "1", bool pendingArticle = false)
         {
-            if (poles < 1 || poles > 3) throw new ArgumentOutOfRangeException("poles");
+            if (poles < 1 || poles > 4) throw new ArgumentOutOfRangeException("poles");
             string symbol = "FA" + poles.ToString(CultureInfo.InvariantCulture);
             return PlaceDevice(page, fullTag, "IEC_symbol", symbol, variant, origin, description, partNumber,
                 pins ?? Enumerable.Range(1, 2 * poles).Select(pin => pin.ToString(CultureInfo.InvariantCulture)).ToArray(),
@@ -241,9 +280,19 @@ namespace EplanEngineering.Runtime
             if (output != SensorOutput.Pnp && output != SensorOutput.Npn)
                 throw new ArgumentOutOfRangeException("output");
             string polarity = output == SensorOutput.Pnp ? "PNP" : "NPN";
-            string text = String.IsNullOrWhiteSpace(description) ?
-                (magnetic ? "Magnetic sensor" : "Proximity sensor") + " (" + polarity + ")" :
-                description + " (" + polarity + ")";
+            string text;
+            if (String.IsNullOrWhiteSpace(description))
+            {
+                text = (magnetic ? "Magnetic sensor" : "Proximity sensor") + " (" + polarity + ")";
+            }
+            else
+            {
+                string trimmedDesc = description.Trim();
+                bool hasPolarity = Regex.IsMatch(trimmedDesc,
+                    @"(?:^|[^A-Za-z0-9])" + polarity + @"(?:$|[^A-Za-z0-9])",
+                    RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+                text = hasPolarity ? trimmedDesc : (trimmedDesc + " (" + polarity + ")");
+            }
             var sensor = PlaceDevice(page, fullTag, "IEC_symbol", normallyClosed ? "SOLR" : "SSLR", variant,
                 origin, text, partNumber, pins ?? new[] { "1", "4", "3" }, true, articleVariant);
             ReplaceLabel(sensor, Properties.Function.FUNC_TEXT, new PointD(0, -6), 1.6,
@@ -261,13 +310,15 @@ namespace EplanEngineering.Runtime
             if (String.IsNullOrWhiteSpace(text))
                 throw new ArgumentException("Supply the warning text.", "text");
 
-            string[] lines = text.Replace("\r\n", "\n").Replace('\r', '\n').Split('\n');
             double width = topRight.X - bottomLeft.X, height = topRight.Y - bottomLeft.Y;
             double triangle = Math.Min(width * .22, height * .65);
             double inset = triangle / 5;
-            double textWidth = width - triangle - 3 * inset;
-            double size = Math.Min(textHeight, Math.Min(textWidth / (lines.Max(line => line.Length) + 1),
-                (height - 2 * inset) / (1.65 * lines.Length)));
+            double textWidth = Math.Max(4.0, width - triangle - 3 * inset);
+            string wrapped = WrapTextToWidth(text.Replace("\r\n", "\n").Replace('\r', '\n'), textWidth, Math.Min(textHeight, 2.0), 4);
+            string[] lines = wrapped.Split('\n');
+            double size = Math.Min(
+                FitTextHeightMm(wrapped, textWidth, textHeight, 1.1),
+                Math.Max(1.1, (height - 2 * inset) / (1.65 * Math.Max(1, lines.Length))));
 
             var frame = new G.Rectangle();
             frame.Create(page);
@@ -456,10 +507,8 @@ namespace EplanEngineering.Runtime
         {
             var point = (InterruptionPoint)PlaceSymbol(page, symbol, variant, origin);
             string normalized = String.IsNullOrWhiteSpace(name) ? name : name.Trim();
-            if (!String.IsNullOrEmpty(normalized)
-                && !normalized.Contains("=")
-                && !normalized.Contains("+")
-                && !normalized.StartsWith("-", StringComparison.Ordinal))
+            if (!String.IsNullOrEmpty(normalized) &&
+                !System.Text.RegularExpressions.Regex.IsMatch(normalized, @"^(=[^+=-]*)?(\+[^+-]*)?-"))
             {
                 normalized = "=+-" + normalized;
             }
@@ -491,7 +540,7 @@ namespace EplanEngineering.Runtime
                 if (description != null) cable.Properties.FUNC_TEXT = Localized(description);
                 if (!String.IsNullOrWhiteSpace(partNumber))
                 {
-                    cable.AddArticleReference(partNumber, articleVariant, 1);
+                    BindArticleReferenceSafe(cable, partNumber, articleVariant);
                     if (Math.Abs(end.X - start.X) >= Math.Abs(end.Y - start.Y))
                         ShowArticlePartNr(cable, new PointD(-3.5, -1.2), 1.4, G.TextBase.JustificationType.TopRight);
                     else
@@ -518,7 +567,9 @@ namespace EplanEngineering.Runtime
             box.Create(page, Variant(page, "SPECIAL", "SC", 0));
             box.Location = new PointD(bottomLeft.X, topRight.Y);
             box.SetLogicalArea(bottomLeft, topRight);
-            box.Name = "=" + plant + "+" + location;
+            string normalizedPlant = String.IsNullOrWhiteSpace(plant) ? "" : plant.Trim().TrimStart('=');
+            string normalizedLocation = String.IsNullOrWhiteSpace(location) ? "" : location.Trim().TrimStart('+');
+            box.Name = "=" + normalizedPlant + "+" + normalizedLocation;
             ReplaceLabel(box, Property(20010), new PointD(3, -2), 2.1, G.TextBase.JustificationType.TopLeft);
             if (!String.IsNullOrWhiteSpace(label))
                 AddZoneLabel(page, label, new PointD(bottomLeft.X + 3, topRight.Y - 6), 1.8);
@@ -571,6 +622,262 @@ namespace EplanEngineering.Runtime
             function.Properties.FUNC_TEXT = Localized(String.IsNullOrWhiteSpace(description) ?
                 PendingArticleText : PendingArticleText + " · " + description);
             ReplaceLabel(function, Properties.Function.FUNC_TEXT, offset, height, G.TextBase.JustificationType.TopLeft);
+        }
+
+        internal static bool IsWideCjkChar(char ch)
+        {
+            return (ch >= 0x2E80 && ch <= 0x9FFF) ||
+                (ch >= 0xF900 && ch <= 0xFAFF) ||
+                (ch >= 0xFE30 && ch <= 0xFE6F) ||
+                (ch >= 0xFF00 && ch <= 0xFF60) ||
+                (ch >= 0xFFE0 && ch <= 0xFFE6) ||
+                (ch >= 0xAC00 && ch <= 0xD7AF);
+        }
+
+        internal static double EstimateTextWidthMm(string text, double heightMm)
+        {
+            if (String.IsNullOrEmpty(text) || !(heightMm > 0) || Double.IsInfinity(heightMm))
+                return 0.0;
+            string normalized = text.Replace("\r\n", "\n").Replace('\r', '\n');
+            double maxWidth = 0.0;
+            double current = 0.0;
+            for (int i = 0; i < normalized.Length; i++)
+            {
+                char ch = normalized[i];
+                if (ch == '\n')
+                {
+                    if (current > maxWidth) maxWidth = current;
+                    current = 0.0;
+                }
+                else
+                {
+                    current += IsWideCjkChar(ch) ? (1.45 * heightMm) : (0.78 * heightMm);
+                }
+            }
+            if (current > maxWidth) maxWidth = current;
+            return maxWidth;
+        }
+
+        internal static string WrapTextToWidth(string text, double maxWidthMm, double heightMm, int maxLines = 3)
+        {
+            if (String.IsNullOrWhiteSpace(text)) return text ?? "";
+            if (!(maxWidthMm > 0) || Double.IsInfinity(maxWidthMm) || !(heightMm > 0) || Double.IsInfinity(heightMm))
+                return text;
+            if (maxLines < 1) maxLines = 1;
+            string normalized = text.Replace("\r\n", "\n").Replace('\r', '\n');
+            if (EstimateTextWidthMm(normalized, heightMm) <= maxWidthMm)
+                return text;
+
+            var outputLines = new List<string>();
+            string[] paragraphs = normalized.Split('\n');
+            for (int p = 0; p < paragraphs.Length; p++)
+            {
+                string para = paragraphs[p].Trim();
+                if (para.Length == 0)
+                {
+                    outputLines.Add("");
+                    continue;
+                }
+                if (EstimateTextWidthMm(para, heightMm) <= maxWidthMm)
+                {
+                    outputLines.Add(para);
+                    continue;
+                }
+
+                // Tokenize into CJK single-char units, ASCII words, and whitespace separators.
+                var tokens = new List<string>();
+                int idx = 0;
+                while (idx < para.Length)
+                {
+                    char ch = para[idx];
+                    if (Char.IsWhiteSpace(ch))
+                    {
+                        while (idx < para.Length && Char.IsWhiteSpace(para[idx])) idx++;
+                        tokens.Add(" ");
+                    }
+                    else if (IsWideCjkChar(ch))
+                    {
+                        tokens.Add(ch.ToString());
+                        idx++;
+                    }
+                    else
+                    {
+                        int start = idx;
+                        while (idx < para.Length && !Char.IsWhiteSpace(para[idx]) && !IsWideCjkChar(para[idx]))
+                            idx++;
+                        tokens.Add(para.Substring(start, idx - start));
+                    }
+                }
+
+                string current = "";
+                for (int t = 0; t < tokens.Count; t++)
+                {
+                    string tok = tokens[t];
+                    if (tok == " " && current.Length == 0) continue;
+                    string candidate = current + tok;
+                    if (EstimateTextWidthMm(candidate, heightMm) <= maxWidthMm)
+                    {
+                        current = candidate;
+                        continue;
+                    }
+                    if (current.Trim().Length > 0)
+                    {
+                        outputLines.Add(current.TrimEnd());
+                        current = tok == " " ? "" : tok;
+                        if (current.Length > 0 && EstimateTextWidthMm(current, heightMm) > maxWidthMm)
+                        {
+                            // Single ASCII token wider than maxWidthMm: split by character.
+                            string piece = "";
+                            for (int c = 0; c < current.Length; c++)
+                            {
+                                string next = piece + current[c];
+                                if (piece.Length > 0 && EstimateTextWidthMm(next, heightMm) > maxWidthMm)
+                                {
+                                    outputLines.Add(piece);
+                                    piece = current[c].ToString();
+                                }
+                                else
+                                {
+                                    piece = next;
+                                }
+                            }
+                            current = piece;
+                        }
+                    }
+                    else
+                    {
+                        // Current line is empty and token itself exceeds maxWidthMm: split by character.
+                        string piece = "";
+                        for (int c = 0; c < tok.Length; c++)
+                        {
+                            string next = piece + tok[c];
+                            if (piece.Length > 0 && EstimateTextWidthMm(next, heightMm) > maxWidthMm)
+                            {
+                                outputLines.Add(piece);
+                                piece = tok[c].ToString();
+                            }
+                            else
+                            {
+                                piece = next;
+                            }
+                        }
+                        current = piece;
+                    }
+                }
+                if (current.Trim().Length > 0)
+                    outputLines.Add(current.TrimEnd());
+            }
+
+            if (outputLines.Count > maxLines)
+            {
+                var merged = new List<string>();
+                for (int i = 0; i < maxLines - 1; i++)
+                    merged.Add(outputLines[i]);
+                var tailParts = new List<string>();
+                for (int i = maxLines - 1; i < outputLines.Count; i++)
+                {
+                    if (!String.IsNullOrWhiteSpace(outputLines[i]))
+                        tailParts.Add(outputLines[i].Trim());
+                }
+                merged.Add(String.Join(" ", tailParts.ToArray()));
+                outputLines = merged;
+            }
+            return String.Join("\n", outputLines.ToArray());
+        }
+
+        internal static double FitTextHeightMm(string text, double maxWidthMm, double preferredHeightMm, double minHeightMm = 1.2)
+        {
+            if (!(preferredHeightMm > 0) || Double.IsInfinity(preferredHeightMm))
+                return minHeightMm > 0 ? minHeightMm : 1.2;
+            double floor = minHeightMm > 0 ? Math.Min(minHeightMm, preferredHeightMm) : 1.0;
+            if (String.IsNullOrWhiteSpace(text) || !(maxWidthMm > 0) || Double.IsInfinity(maxWidthMm))
+                return preferredHeightMm;
+            double widthAtPref = EstimateTextWidthMm(text, preferredHeightMm);
+            if (widthAtPref <= maxWidthMm || widthAtPref <= 0.0)
+                return preferredHeightMm;
+            double scaled = preferredHeightMm * (maxWidthMm / widthAtPref);
+            return Math.Max(floor, Math.Min(preferredHeightMm, scaled));
+        }
+
+        internal static string FormatPageTitle(string title)
+        {
+            if (String.IsNullOrWhiteSpace(title)) return title;
+            string normalized = title.Replace("\r\n", "\n").Replace('\r', '\n');
+            if (normalized.IndexOf('\n') >= 0) return title;
+            const double maxTitleWidthMm = 84.0;
+            const double titleFontHeightMm = 3.5;
+            double totalWidth = EstimateTextWidthMm(normalized, titleFontHeightMm);
+            if (totalWidth <= maxTitleWidthMm) return title;
+            if (totalWidth <= maxTitleWidthMm * 2.0)
+            {
+                double balancedWidth = Math.Min(maxTitleWidthMm, Math.Max(42.0, totalWidth / 2.0 + 1.45 * titleFontHeightMm));
+                string balanced = WrapTextToWidth(normalized, balancedWidth, titleFontHeightMm, 2);
+                if (EstimateTextWidthMm(balanced, titleFontHeightMm) <= maxTitleWidthMm)
+                    return balanced;
+            }
+            return WrapTextToWidth(normalized, maxTitleWidthMm, titleFontHeightMm, 2);
+        }
+
+        internal static string FitTextToSingleLineWidth(string text, double maxMm, double fontHeightMm)
+        {
+            if (String.IsNullOrWhiteSpace(text)) return text ?? "";
+            string norm = text.Replace("\r\n", "\n").Replace('\r', '\n').Trim();
+            var sb = new System.Text.StringBuilder(norm.Length);
+            bool prevSpace = false;
+            for (int i = 0; i < norm.Length; i++)
+            {
+                char ch = norm[i];
+                if (ch == '\n' || ch == '\t')
+                {
+                    bool prevCjk = sb.Length > 0 && IsWideCjkChar(sb[sb.Length - 1]);
+                    int nextIdx = i + 1;
+                    while (nextIdx < norm.Length && Char.IsWhiteSpace(norm[nextIdx])) nextIdx++;
+                    bool nextCjk = nextIdx < norm.Length && IsWideCjkChar(norm[nextIdx]);
+                    if (prevCjk && nextCjk)
+                    {
+                        prevSpace = false;
+                    }
+                    else if (!prevSpace && sb.Length > 0 && nextIdx < norm.Length)
+                    {
+                        sb.Append(' ');
+                        prevSpace = true;
+                    }
+                }
+                else if (Char.IsWhiteSpace(ch))
+                {
+                    if (!prevSpace && sb.Length > 0)
+                    {
+                        sb.Append(' ');
+                        prevSpace = true;
+                    }
+                }
+                else
+                {
+                    sb.Append(ch);
+                    prevSpace = false;
+                }
+            }
+            string singleLine = sb.ToString().Trim();
+            if (!(maxMm > 0.0) || Double.IsInfinity(maxMm) || !(fontHeightMm > 0.0) || Double.IsInfinity(fontHeightMm))
+                return singleLine;
+            if (EstimateTextWidthMm(singleLine, fontHeightMm) <= maxMm)
+                return singleLine;
+            double ellipsisW = Math.Max(EstimateTextWidthMm("…", fontHeightMm), 1.45 * fontHeightMm);
+            double budget = maxMm - ellipsisW;
+            if (budget <= 0.0) return "…";
+            double acc = 0.0;
+            int cut = 0;
+            for (int i = 0; i < singleLine.Length; i++)
+            {
+                double cw = IsWideCjkChar(singleLine[i]) ? (1.45 * fontHeightMm) : (0.78 * fontHeightMm);
+                if (acc + cw > budget) break;
+                acc += cw;
+                cut = i + 1;
+            }
+            if (cut <= 0) return "…";
+            string prefix = singleLine.Substring(0, cut).TrimEnd(' ', '\t', '（', '(', '【', '[', '·', '-', '/', '、', '，', ',');
+            if (prefix.Length == 0) prefix = singleLine.Substring(0, cut).TrimEnd();
+            return prefix + "…";
         }
 
         internal static MultiLangString Localized(string value)

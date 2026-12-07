@@ -211,7 +211,9 @@ class InstallerTests(unittest.TestCase):
                 "runtime/prebuilt/eplan2027/EplanApiLauncher.exe": "fixture",
                 "scripts/utility.py": "",
                 "templates/frames/STANDARD_IEC_A4_LANDSCAPE.fn1": "public frame fixture",
+                "templates/frames/CUSTOM_A3.fn1": "additional frame under templates/frames",
                 "templates/forms/STANDARD_PANEL_4COL.f18": "public panel report form fixture",
+                "templates/forms/CUSTOM_PANEL.f18": "additional form under templates/forms",
             }
             private_files = {
                 ".git": "private metadata",
@@ -221,7 +223,9 @@ class InstallerTests(unittest.TestCase):
                 "runtime/prebuilt/eplan2027/other.exe": "unapproved binary",
                 "templates/customer.ema": "private project asset",
                 "templates/customer.fn1": "private plot frame",
-                "templates/forms/customer.f18": "private report form",
+                "templates/forms/stray.fn1": "frame inside forms directory is blocked",
+                "templates/frames/stray.f18": "form inside frames directory is blocked",
+                "templates/forms/private.local.f18": "local form blocked by *.local.* rule",
                 "templates/STANDARD_PANEL_4COL.f18": "lookalike outside the public form directory",
                 "templates/STANDARD_IEC_A4_LANDSCAPE.fn1": "lookalike outside the public frame directory",
             }
@@ -334,3 +338,118 @@ class InstallerTests(unittest.TestCase):
                     self.assertEqual(entry["configStatus"], "generated", entry)
                     self.assertEqual(entry["setupStatus"], status, entry)
                     self.assertTrue((target / CONFIG).is_file())
+
+    def run_installer_raw(self, *args, script=ROOT / "install-skill.ps1", env=None, shell=None):
+        ps = shell or POWERSHELL
+        command = [ps, "-NoProfile", "-NonInteractive"]
+        if os.name == "nt":
+            command += ["-ExecutionPolicy", "Bypass"]
+        return subprocess.run([*command, "-File", str(script), *map(str, args)], env=env,
+                              capture_output=True, encoding="utf-8", errors="replace", timeout=45)
+
+    @unittest.skipUnless(os.name == "nt", "Windows NTFS junctions require Windows")
+    def test_onedrive_junction_ancestor_allowed_while_reparse_target_rejected(self):
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            real_profile = root / "real-profile"
+            real_profile.mkdir()
+            profile_junction = root / "OneDriveProfile"
+            mklink = subprocess.run(["cmd", "/c", "mklink", "/J", str(profile_junction), str(real_profile)],
+                                    capture_output=True, encoding="utf-8", errors="replace")
+            self.assertEqual(mklink.returncode, 0, mklink.stdout + mklink.stderr)
+
+            # Installing UNDER a junctioned ancestor (OneDrive / redirected $HOME / %LOCALAPPDATA%) succeeds.
+            target = profile_junction / "skills" / SKILL_NAME
+            backups = profile_junction / "backups"
+            receipt = self.run_installer("-Clients", "codex", "-TargetDir", target, "-BackupRoot", backups)
+            entry, = receipt["installations"]
+            self.assertTrue(receipt["passed"], receipt)
+            self.assertEqual(entry["action"], "install")
+            self.assertTrue((target / "SKILL.md").is_file())
+
+            # A junction AT $TargetDir itself must still be rejected.
+            real_target = root / "real-target"
+            real_target.mkdir()
+            reparse_target = root / "link-target"
+            mklink2 = subprocess.run(["cmd", "/c", "mklink", "/J", str(reparse_target), str(real_target)],
+                                     capture_output=True, encoding="utf-8", errors="replace")
+            self.assertEqual(mklink2.returncode, 0, mklink2.stdout + mklink2.stderr)
+            failed = self.run_installer_raw("-Clients", "codex", "-TargetDir", reparse_target,
+                                            "-BackupRoot", root / "plain-backups")
+            self.assertNotEqual(failed.returncode, 0)
+            self.assertIn("reparse point", (failed.stdout + failed.stderr).lower())
+
+            # A junction inside an existing target's child config dir must be rejected on -Force upgrade.
+            real_cfg = root / "real-cfg"
+            real_cfg.mkdir()
+            (real_cfg / "eplan-skill.config.json").write_text("{}", encoding="utf-8")
+            shutil.rmtree(target / "config")
+            mklink3 = subprocess.run(["cmd", "/c", "mklink", "/J", str(target / "config"), str(real_cfg)],
+                                     capture_output=True, encoding="utf-8", errors="replace")
+            self.assertEqual(mklink3.returncode, 0, mklink3.stdout + mklink3.stderr)
+            failed_child = self.run_installer_raw("-Clients", "codex", "-TargetDir", target,
+                                                  "-BackupRoot", backups, "-Force")
+            self.assertNotEqual(failed_child.returncode, 0)
+            self.assertIn("reparse point", (failed_child.stdout + failed_child.stderr).lower())
+
+    @unittest.skipUnless(os.name == "nt", "WindowsApps stub & PowerShell 5.1 tests require Windows")
+    def test_windowsapps_python_stub_filtered_and_stderr_safe_in_ps51(self):
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            # Fake WindowsApps stub ahead of real Python on PATH (exits non-zero if accidentally invoked)
+            stub_dir = root / "Microsoft" / "WindowsApps"
+            stub_dir.mkdir(parents=True)
+            for stub_name in ("python.exe", "python3.exe"):
+                (stub_dir / stub_name).write_bytes(b"MZstub-not-real-python")
+
+            source = root / "release"
+            (source / "scripts").mkdir(parents=True)
+            (source / "config").mkdir()
+            (source / "config/eplan-skill.config.example.json").write_text("{}", encoding="utf-8")
+            (source / "SKILL.md").write_text("name: eplan-engineering\n", encoding="utf-8")
+            install_script = source / "install-skill.ps1"
+            setup_script = source / "setup.ps1"
+            shutil.copyfile(ROOT / "install-skill.ps1", install_script)
+            shutil.copyfile(ROOT / "setup.ps1", setup_script)
+            (source / "scripts/init_local_config.py").write_text(
+                "import json, sys\n"
+                "from pathlib import Path\n"
+                "print('INFO: init stderr noise', file=sys.stderr)\n"
+                "config = {'eplanPlatformBin': 'fixture', 'eplanVariantBin': 'fixture'}\n"
+                "Path(sys.argv[3]).write_text(json.dumps(config), encoding='utf-8')\n"
+                "print(json.dumps({'config': config}))\n",
+                encoding="utf-8",
+            )
+            (source / "scripts/bootstrap_runtime.py").write_text(
+                "import json, sys\n"
+                "print('WARNING: pip offline warning on stderr', file=sys.stderr)\n"
+                "print(json.dumps({'ready': True, 'warnings': ['offline']}))\n",
+                encoding="utf-8",
+            )
+            env = {
+                **os.environ,
+                "PATH": os.pathsep.join([str(stub_dir), str(Path(sys.executable).parent), os.environ.get("PATH", "")]),
+            }
+            shells = [sh for sh in (shutil.which("powershell"), shutil.which("pwsh")) if sh]
+            seen = []
+            for sh in shells:
+                key = str(Path(sh).resolve()).lower()
+                if key in seen:
+                    continue
+                seen.append(key)
+                with self.subTest(shell=Path(sh).name):
+                    target = root / f"out-{len(seen)}" / SKILL_NAME
+                    run = self.run_installer_raw("-TargetDir", target, "-BackupRoot", root / f"bk-{len(seen)}",
+                                                 "-RunSetup", script=install_script, env=env, shell=sh)
+                    self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+                    receipt = json.loads(run.stdout)
+                    entry, = receipt["installations"]
+                    self.assertEqual(entry["setupStatus"], "ready", entry)
+
+                    setup_run = subprocess.run(
+                        [sh, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+                         "-File", str(setup_script), "-DryRun"],
+                        env=env, capture_output=True, encoding="utf-8", errors="replace", timeout=45,
+                    )
+                    self.assertEqual(setup_run.returncode, 0, setup_run.stdout + setup_run.stderr)
+                    self.assertTrue(json.loads(setup_run.stdout)["ready"])

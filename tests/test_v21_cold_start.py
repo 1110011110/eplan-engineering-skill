@@ -13,6 +13,7 @@ from xml.etree import ElementTree
 ROOT = Path(__file__).resolve().parents[1]
 KIT = ROOT / "runtime" / "eplan-api-kit"
 FORM = ROOT / "templates" / "forms" / "STANDARD_PANEL_4COL.f18"
+FRAME = ROOT / "templates" / "frames" / "STANDARD_IEC_A4_LANDSCAPE.fn1"
 CSC = Path(os.environ.get("WINDIR", "")) / "Microsoft.NET" / "Framework64" / "v4.0.30319" / "csc.exe"
 sys.path.insert(0, str(ROOT))
 from scripts import privacy_audit
@@ -48,10 +49,62 @@ class ColdStartAssets(unittest.TestCase):
                          key=x_position)
         self.assertEqual([node.get("A511").split(";")[0] for node in headers],
                          ["zh_CN@项号", "zh_CN@设备标识符", "zh_CN@部件说明", "zh_CN@类型号"])
+        for header in headers:
+            self.assertIn("en_US@", header.get("A511"))
+            self.assertIn("de_DE@", header.get("A511"))
+            self.assertEqual(header.find("S54x505").get("A961"), "1.9")
+
+        title = next(node for node in form.findall("O30") if node.get("A1") == "30/80700")
+        self.assertEqual(title.get("A414"), "L")
+        self.assertIn("de_DE@", title.get("A511"))
+        title_style = title.find("S54x505")
+        self.assertEqual((title_style.get("A961"), title_style.get("A966")), ("3.4", "7"))
+        header_area = next(node for node in form.findall("O128") if node.get("A2096") == "0")
+        self.assertEqual((header_area.get("A1651"), header_area.get("A1652")), ("12/267", "172/280"))
+
         fields = sorted(form.findall("O52"), key=x_position)
         self.assertEqual([(node.get("A941"), node.get("A943")) for node in fields],
-                         [("20450", "20000"), ("20008", "20063"), ("20011", "20063"), ("22002", "117")])
-        self.assertEqual([x_position(node) for node in fields], [21.5, 25.5, 55.5, 117.5])
+                         [("20450", "20000"), ("20008", "20063"), ("20011", "20000"), ("22002", "117")])
+        self.assertEqual([x_position(node) for node in fields], [19.5, 22.5, 46.5, 124.5])
+        for text_field, expected_w, expected_h in zip(fields[1:], ("21.5", "75", "46.5"), ("1.7", "1.50", "1.55")):
+            self.assertEqual(text_field.get("A404"), "33")
+            style = text_field.find("S54x505")
+            self.assertEqual((style.get("A961"), style.get("A965"), style.get("A967"), style.get("A968")),
+                             (expected_h, "144", expected_w, "3.6"))
+
+    def test_standard_frame_localization_and_structure_boxes(self):
+        root = ElementTree.parse(FRAME).getroot()
+        frame = root.find("O21")
+        self.assertIsNotNone(frame)
+        cjk = re.compile(r"[\u4e00-\u9fff]")
+        for label in frame.findall("O30"):
+            raw = label.get("A511") or ""
+            entries = dict(part.split("@", 1) for part in raw.split(";") if "@" in part)
+            self.assertIn("zh_CN", entries)
+            self.assertIn("en_US", entries)
+            self.assertIn("de_DE", entries)
+            self.assertIsNone(cjk.search(entries["en_US"]),
+                              f"Untranslated CJK in en_US@ on {label.get('A1')}: {entries['en_US']}")
+
+        # Structure fields = / + / & and page title (11011) must use alignment-box auto-fit inside cell borders.
+        structure_limits = {
+            "53/76631": 305.0,  # page title (11011) inside x=201..305 before '=' divider
+            "53/76632": 325.0,  # '=' field inside x=305..325
+            "53/76633": 339.0,  # '+' field before '/' at x=339
+            "53/76634": 384.0,  # '&' field before '/' at x=384
+        }
+        by_id = {node.get("A1"): node for node in frame.findall("O53")}
+        for obj_id, max_x in structure_limits.items():
+            node = by_id[obj_id]
+            self.assertEqual(node.get("A404"), "33")
+            style = node.find("S54x505")
+            self.assertEqual(style.get("A965"), "144")
+            x_start = float(node.get("A501").split("/")[0])
+            box_w = float(style.get("A967"))
+            box_h = float(style.get("A968"))
+            self.assertGreater(box_w, 0.0)
+            self.assertGreater(box_h, 0.0)
+            self.assertLess(x_start + box_w, max_x)
 
     def test_form_payload_is_private_data_free(self):
         text = privacy_audit.scan_text(FORM)
@@ -65,7 +118,7 @@ class ColdStartAssets(unittest.TestCase):
                 self.assertIsNone(pattern.search(text))
         # Pin the reviewed public asset without distributing private example identifiers.
         self.assertEqual(hashlib.sha256(FORM.read_bytes()).hexdigest(),
-                         "c0fe038bc1d9b2c1f081fc6c613c09d2a896e46b82905c0fc37a297448bef213")
+                         "bca3bbdf36042128c2529bdf6e9eb1c2ca41697a994d6ef13cd70deac3efc588")
         for value in ("公司", "F18_005_CN4"):
             self.assertNotIn(value, text)
 
@@ -122,9 +175,11 @@ class ColdStartLogic(unittest.TestCase):
             "EplanProjectCli.ProjectArticles.cs": ("ArticleRows", "ArticleText", "ArticlePartNumber",
                                                   "ArticleVariantNumber", "ArticleIdentity", "MatchCatalogArticle",
                                                   "PlanArticleMetadata", "ArticleDimension", "IsRt6ArticleMacro",
-                                                  "HasMacroVariant",
+                                                  "IsRt1ArticleMacro", "HasSchematicVariantContent", "HasMacroVariant",
                                                   "AddArticleDimensions", "MissingArticleMetadata", "ArticleMetadataMatches"),
             "EplanProjectCli.Deliverables.cs": ("IsInCabinetFace",),
+            "EplanSchematicDsl.cs": ("IsWideCjkChar", "EstimateTextWidthMm", "WrapTextToWidth",
+                                     "FormatPageTitle", "FitTextToSingleLineWidth"),
         }
         article_source = source("EplanProjectCli.ProjectArticles.cs")
         metadata = article_source[article_source.index("        private sealed class ArticleMetadata"):
@@ -151,6 +206,9 @@ class ColdStartLogic(unittest.TestCase):
 
     def test_bilingual_cabinet_faces(self):
         self.run_case("faces")
+
+    def test_page_title_wrapping_and_single_line_legend_fit(self):
+        self.run_case("textfit")
 
 
 HARNESS_HEADER = r"""
@@ -195,6 +253,7 @@ HARNESS_CASES = r"""
             case "seed": TestSeed(args[1]); break;
             case "articles": TestArticles(args[1], args[2]); break;
             case "faces": TestFaces(); break;
+            case "textfit": TestTextFit(); break;
             default: throw new ArgumentException(args[0]);
         }
     }
@@ -285,6 +344,34 @@ HARNESS_CASES = r"""
     {
         Check(new[] { "柜内", " In-Cabinet ", "INSIDE", " Panel", "cAbInEt " }.All(IsInCabinetFace), "cabinet aliases");
         Check(!new[] { null, "", "柜门", "设备现场", "outside", "cabinet-door" }.Any(IsInCabinetFace), "other mounting faces");
+    }
+
+    private static void TestTextFit()
+    {
+        // Short titles remain single-line untouched.
+        Check(FormatPageTitle("+MCC1 控制柜安装板布局") == "+MCC1 控制柜安装板布局", "short title unchanged");
+        Check(FormatPageTitle("手工换行\n长标题保留原样测试") == "手工换行\n长标题保留原样测试", "explicit newline preserved");
+
+        // 21-char Chinese title wraps cleanly into 2 balanced lines <= 84 mm at 3.5 mm font.
+        string wrappedTitle = FormatPageTitle("直流二十四伏高频稳压控制电源与双梳分配网络");
+        string[] titleLines = wrappedTitle.Split('\n');
+        Check(titleLines.Length == 2, "21-char title should wrap into 2 lines");
+        Check(EstimateTextWidthMm(wrappedTitle, 3.5) <= 84.0 + 1e-6, "wrapped title must fit <= 84 mm");
+        Check(Math.Abs(titleLines[0].Length - titleLines[1].Length) <= 3, "2-line title should be balanced");
+
+        // 27-32 char Chinese descriptions stay verbatim untouched in 73 mm @ 1.50 mm font.
+        string long27 = "主动力三相五线总进线隔离开关及短路保护断路器（十六安）";
+        Check(FitTextToSingleLineWidth(long27, 73.0, 1.50) == long27, "27-char CJK fits verbatim");
+        string wrappedSrc = "绿色齐平式常开瞬动启动\n复位操作按钮开关（二十二毫米）";
+        Check(FitTextToSingleLineWidth(wrappedSrc, 73.0, 1.50) == "绿色齐平式常开瞬动启动复位操作按钮开关（二十二毫米）",
+            "newline between CJK collapses cleanly without spurious spaces");
+
+        // 42-char monster description truncates cleanly with ellipsis <= 73 mm.
+        string monster = "这是一个超过四十个汉字的超长工业电气控制柜设备部件说明用于验证单行截断保护机制";
+        string fitted = FitTextToSingleLineWidth(monster, 73.0, 1.50);
+        Check(fitted.EndsWith("…"), "monster description must truncate with ellipsis");
+        Check(fitted.IndexOf('\n') < 0, "fitted legend description must stay single-line");
+        Check(EstimateTextWidthMm(fitted, 1.50) <= 73.0 + 1e-6, "fitted description must fit <= 73 mm");
     }
 }
 """

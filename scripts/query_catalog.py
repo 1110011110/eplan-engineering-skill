@@ -7,25 +7,61 @@ from copy import deepcopy
 import json
 import math
 from pathlib import Path
+import re
 import sys
 
 if __package__:
     from ._common import SKILL_ROOT, configure_stdio
-    from .partscheck_match import BRAND_CODES, write_report
+    from .partscheck_match import BRAND_CODES, normalize_brand, write_report
 else:
     from _common import SKILL_ROOT, configure_stdio
-    from partscheck_match import BRAND_CODES, write_report
+    from partscheck_match import BRAND_CODES, normalize_brand, write_report
 
 
 DEFAULT_CATALOG = SKILL_ROOT / "catalog/verified-parts.json"
 STARTER_BOM = DEFAULT_CATALOG.with_name("starter-bom.json")
 SYMBOL_CHEATSHEET = DEFAULT_CATALOG.with_name("symbol-pin-cheatsheet.json")
+BRAND_PRESETS = DEFAULT_CATALOG.with_name("brand-pinout-presets.json")
 LOCAL_CATALOG = "project-parts.local.json"
+
+_DECIMAL_COMMA = re.compile(r"(?<=\d),(?=\d)")
+_TOKEN_SEPARATORS = re.compile(r"[,\s/_-]+")
+_CATEGORY_ALIASES = {
+    "psu": {"psu", "power-supply", "powersupply"},
+    "power-supply": {"psu", "power-supply", "powersupply"},
+    "servo": {"servo", "servo-drive", "servodrive"},
+    "servo-drive": {"servo", "servo-drive", "servodrive"},
+    "io": {"io", "io-module", "remote-io"},
+    "io-module": {"io", "io-module", "remote-io"},
+    "remote-io": {"io", "io-module", "remote-io"},
+    "safety": {"safety", "safety-relay"},
+    "safety-relay": {"safety", "safety-relay"},
+    "valve": {"valve", "solenoid", "valve-terminal"},
+    "solenoid": {"valve", "solenoid", "valve-terminal"},
+    "valve-terminal": {"valve", "solenoid", "valve-terminal"},
+    "switch": {"switch", "network", "ethernet-switch"},
+    "network": {"switch", "network", "ethernet-switch"},
+}
 
 
 def brand_key(value):
     name = value.strip().upper()
-    return BRAND_CODES.get(name, name)
+    return normalize_brand(name, BRAND_CODES) or name
+
+
+def _normalize_token(value):
+    text = _DECIMAL_COMMA.sub(".", str(value or "").casefold())
+    return _TOKEN_SEPARATORS.sub("", text)
+
+
+def _category_matches(actual: str, requested: str) -> bool:
+    if not requested:
+        return True
+    req = requested.strip().casefold()
+    act = (actual or "").strip().casefold()
+    if act == req:
+        return True
+    return act in _CATEGORY_ALIASES.get(req, set())
 
 
 def macro_category(row):
@@ -146,18 +182,121 @@ def symbol_cheatsheet(symbol, library):
     return {**guide, "symbols": symbols, "unresolvedMentions": mentions}
 
 
+def load_presets(path=BRAND_PRESETS):
+    """Load public brand pinout presets from catalog/brand-pinout-presets.json."""
+    return read_collections(path, "presets")["presets"]
+
+
+def find_preset(order_number="", brand="", family="", presets=None):
+    """Find a unique pinout preset by exact orderNumber (preferred) or family."""
+    rows = load_presets() if presets is None else presets
+    wanted_brand = brand_key(brand) if brand else ""
+    order_token = _normalize_token(order_number)
+    if order_token:
+        exact = [
+            row for row in rows
+            if row.get("orderNumber") and _normalize_token(row["orderNumber"]) == order_token
+            and (not wanted_brand or brand_key(row["brand"]) == wanted_brand)
+        ]
+        if len(exact) == 1:
+            return deepcopy(exact[0])
+    family_token = _normalize_token(family)
+    if family_token:
+        fam_matches = [
+            row for row in rows
+            if _normalize_token(row.get("family", "")) == family_token
+            and (not wanted_brand or brand_key(row["brand"]) == wanted_brand)
+        ]
+        if len(fam_matches) == 1:
+            return deepcopy(fam_matches[0])
+    return None
+
+
+def filter_presets(presets, *, order_numbers=(), brand=None, category=None, family=None,
+                   preset_id=None, exact_only=False, compact=False):
+    order_tokens = {_normalize_token(value) for value in order_numbers if _normalize_token(value)}
+    wanted_brand = brand_key(brand) if brand else ""
+    family_raw = family.strip().casefold() if family else ""
+    family_token = _normalize_token(family) if family else ""
+    wanted_id = preset_id.strip().casefold() if preset_id else ""
+    matched = []
+    for row in presets:
+        if exact_only and row.get("exact") is not True:
+            continue
+        if wanted_id and str(row.get("id", "")).casefold() != wanted_id:
+            continue
+        if wanted_brand and brand_key(str(row.get("brand", ""))) != wanted_brand:
+            continue
+        if category and not _category_matches(str(row.get("category", "")), category):
+            continue
+        if family_raw:
+            haystack = " ".join(str(row.get(k) or "") for k in ("family", "name", "id"))
+            if family_raw not in haystack.casefold() and family_token not in _normalize_token(haystack):
+                continue
+        if order_tokens:
+            candidates = {
+                _normalize_token(row.get("orderNumber") or ""),
+                _normalize_token(row.get("id") or ""),
+                _normalize_token(row.get("family") or ""),
+            } - {""}
+            if not (order_tokens & candidates):
+                continue
+        matched.append(deepcopy(row))
+    if compact:
+        fields = ("id", "brand", "brandName", "family", "name", "orderNumber", "category", "exact")
+        matched = [{key: row[key] for key in fields if key in row} for row in matched]
+    return matched
+
+
+def query_presets(args):
+    doc = read_collections(BRAND_PRESETS, "presets")
+    matched = filter_presets(
+        doc["presets"],
+        order_numbers=args.order_number,
+        brand=args.brand,
+        category=args.category,
+        family=args.family,
+        preset_id=args.preset_id,
+        exact_only=args.exact_only,
+        compact=args.list,
+    )
+    return {"schemaVersion": 1, "notes": doc.get("notes", ""), "presets": matched}
+
+
 def query_parts(args, project):
     rows = load_catalog(args.catalog or DEFAULT_CATALOG, project)
     orders = {value.strip().upper() for value in args.order_number}
     category = args.category.strip().casefold() if args.category else ""
-    parts = [row for (brand, order), row in sorted(rows.items())
+    parts = [deepcopy(row) for (brand, order), row in sorted(rows.items())
              if (not orders or order in orders)
              and (not args.brand or brand == brand_key(args.brand))
              and (not category or category in {row.get("category", "").casefold(), macro_category(row)})]
+    presets_all = load_presets() if BRAND_PRESETS.is_file() else []
+    if presets_all and not args.list:
+        preset_by_key = {
+            (brand_key(row["brand"]), _normalize_token(row["orderNumber"])): row
+            for row in presets_all if row.get("orderNumber")
+        }
+        for part in parts:
+            preset = preset_by_key.get((brand_key(part["brand"]), _normalize_token(part["orderNumber"])))
+            if preset:
+                part["pinoutPreset"] = {
+                    "id": preset["id"],
+                    "family": preset["family"],
+                    "pinGroups": deepcopy(preset["pinGroups"]),
+                    "evidence": deepcopy(preset["evidence"]),
+                }
     if args.list:
         fields = ("orderNumber", "brand", "category", "name", "exact", "catalogScope")
         parts = [{key: row[key] for key in fields if key in row} for row in parts]
-    return {"schemaVersion": 1, "parts": parts}
+    matched_presets = filter_presets(
+        presets_all,
+        order_numbers=args.order_number,
+        brand=args.brand,
+        category=args.category,
+        compact=args.list,
+    ) if presets_all else []
+    return {"schemaVersion": 1, "parts": parts, "presets": matched_presets}
 
 
 def main(argv=None):
@@ -166,9 +305,14 @@ def main(argv=None):
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--starter-bom", action="store_true", help="Show public candidates with verified part records")
     modes.add_argument("--symbol-cheatsheet", action="store_true", help="Show native symbol variants and pin evidence")
+    modes.add_argument("--presets", "--pinout-presets", action="store_true",
+                       help="Show verified brand pinout presets from brand-pinout-presets.json")
     parser.add_argument("--role", help="Filter starter parts and cable references by role")
     parser.add_argument("--symbol", help="Filter the cheatsheet by exact symbol name")
     parser.add_argument("--library", help="Filter the cheatsheet by library")
+    parser.add_argument("--family", help="Filter brand pinout presets by product family or series")
+    parser.add_argument("--preset-id", help="Filter brand pinout presets by exact preset id")
+    parser.add_argument("--exact-only", action="store_true", help="Return only exact-SKU brand pinout presets")
     parser.add_argument("--order-number", "--model", action="append", default=[])
     parser.add_argument("--brand")
     parser.add_argument("--category", help="Catalog category or macro profile category")
@@ -182,18 +326,24 @@ def main(argv=None):
         parser.error("--role requires --starter-bom")
     if (args.symbol is not None or args.library is not None) and not args.symbol_cheatsheet:
         parser.error("--symbol and --library require --symbol-cheatsheet")
+    if (args.family is not None or args.preset_id is not None or args.exact_only) and not args.presets:
+        parser.error("--family, --preset-id, and --exact-only require --presets")
     if (args.starter_bom or args.symbol_cheatsheet) and any((
             args.order_number, args.brand, args.category, args.list, args.catalog, args.overrides)):
         parser.error("Part lookup options apply only to the default catalog query")
+    if args.presets and any((args.catalog, args.overrides)):
+        parser.error("--catalog and --overrides apply only to the default catalog query")
     try:
         project = args.overrides or (Path(LOCAL_CATALOG) if Path(LOCAL_CATALOG).is_file() else None)
-        inputs = (args.catalog, project, DEFAULT_CATALOG, STARTER_BOM, SYMBOL_CHEATSHEET)
+        inputs = (args.catalog, project, DEFAULT_CATALOG, STARTER_BOM, SYMBOL_CHEATSHEET, BRAND_PRESETS)
         if args.output and any(args.output.resolve() == p.resolve() for p in inputs if p):
             raise ValueError("Output must be distinct from catalog inputs.")
         if args.starter_bom:
             data = starter_bom(args.role)
         elif args.symbol_cheatsheet:
             data = symbol_cheatsheet(args.symbol, args.library)
+        elif args.presets:
+            data = query_presets(args)
         else:
             data = query_parts(args, project)
         result = json.dumps(data, ensure_ascii=False, indent=2) + "\n"

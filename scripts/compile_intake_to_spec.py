@@ -28,15 +28,49 @@ DEFAULT_RULES = SKILL_ROOT / "rules/default-drawing-rules.json"
 STANDARD_OVERRIDES = "project-standard-overrides.json"
 IDENTITY = re.compile(r"[A-Za-z0-9_][-A-Za-z0-9_.]*")
 PAGE_NAME = re.compile(r"=[A-Za-z0-9_][-A-Za-z0-9_.]*\+[A-Za-z0-9_][-A-Za-z0-9_.]*/[1-9]\d*(?:\.\d+)?")
-POINT_TYPES = {"DI": "DI", "DO": "DO", "AI": "AI", "AO": "AO", "F-DI": "DI", "F-DO": "DO"}
-NETWORK_PURPOSES = {"PROFINET", "ETHERNET", "MODBUS TCP", "ETHERNET/IP", "工业以太网", "网络通信"}
+POINT_TYPES = {
+    "DI": "DI", "DO": "DO", "DQ": "DO",
+    "AI": "AI", "AO": "AO", "AQ": "AO",
+    "F-DI": "DI", "FDI": "DI",
+    "F-DO": "DO", "F-DQ": "DO", "FDO": "DO", "FDQ": "DO",
+    "RTD": "AI", "TC": "AI", "HSC": "DI",
+}
+NETWORK_PURPOSES = {"PROFINET", "ETHERNET", "ETHERCAT", "MODBUS TCP", "ETHERNET/IP", "工业以太网", "网络通信"}
 PAGE_BANDS = {
     "overviewPages": (1, 2), "acPowerPages": (10, 19), "powerPages": (20, 49),
     "motorPages": (50, 99), "servoPages": (50, 99), "networkPages": (105, 149),
     "plcModulePages": (150, 199), "fieldPages": (200, 599), "safetyPages": (600, 699),
-    "operatorPages": (700, 749), "panelPages": (800, 800), "doorPages": (805, 805),
+    "operatorPages": (700, 749), "panelPages": (800, 804), "doorPages": (805, 809),
 }
+RULE_BAND_KINDS = (
+    ("overviewPages",), ("acPowerPages", "powerPages"), ("motorPages", "servoPages"),
+    ("networkPages",), ("plcModulePages",), ("fieldPages",), ("safetyPages",),
+    ("operatorPages",), (), ("panelPages", "doorPages"), ("reportPages",),
+)
 PAGE_KINDS = tuple(PAGE_BANDS)
+PSU_PIN_PAIRS = (("+V", "-V"), ("L+", "M"), ("+", "-"), ("+24V", "0V"), ("V+", "V-"), ("DC+", "DC-"))
+
+
+def _is_psu_category(value):
+    return bool(re.search(r"电源|\bpsu\b|power", value or "", re.I))
+
+
+def _is_switch_category(value):
+    return bool(re.search(r"交换机|\bswitch\b", value or "", re.I))
+
+
+def _is_door_face(value):
+    return bool(re.search(r"柜门|门板|\bdoor\b", value or "", re.I))
+
+
+def _is_field_face(value):
+    return bool(re.search(r"设备现场|现场|\bfield\b|\bmachine\b|\bexternal\b", value or "", re.I))
+
+
+def _is_cabinet_face(value):
+    if _is_door_face(value) or _is_field_face(value):
+        return False
+    return bool(re.search(r"柜内|安装板|\bcabinet\b|\bpanel\b|\benclosure\b|\binternal\b", value or "", re.I))
 
 
 @dataclass
@@ -136,13 +170,21 @@ def compile_auto_power(page, source_id, roots, records, power_records, devices):
     source = devices[source_id]
     catalog = source.get("catalog") or {}
     cabinet = page["cabinet"]
-    return_endpoint = f"{source_id}:-V"
+    pins_map = catalog.get("pins") if isinstance(catalog.get("pins"), dict) else {}
+    matched_pins = next(
+        ((pos, ret) for pos, ret in PSU_PIN_PAIRS
+         if {pos, ret} <= pins_map.keys()
+         and root.at(5) == f"{source_id}:{pos}"
+         and root.at(12) == f"{source_id}:{ret}"),
+        None,
+    )
     evidence = catalog.get("source")
-    if (catalog.get("category") != "power-supply" or not {"+V", "-V"} <= catalog.get("pins", {}).keys()
+    if (catalog.get("category") != "power-supply" or matched_pins is None
             or not isinstance(evidence, dict) or not evidence.get("url") or not evidence.get("section")
-            or source["cabinet"] != cabinet or root.at(4) not in ("", cabinet)
-            or root.at(5) != f"{source_id}:+V" or root.at(12) != return_endpoint):
+            or source["cabinet"] != cabinet or root.at(4) not in ("", cabinet)):
         return "24v_auto_requires_exact_supply_and_return_pin_evidence"
+    pos_pin, ret_pin = matched_pins
+    return_endpoint = f"{source_id}:{ret_pin}"
 
     protectors = {row.at(11) for _, row, _, _ in records}
     if len(protectors) != 1 or (protector_id := next(iter(protectors))) not in devices or protector_id == source_id:
@@ -180,8 +222,8 @@ def compile_auto_power(page, source_id, roots, records, power_records, devices):
                 "pinEvidence": caption, "inheritDescription": role != "auxiliary"}
 
     source_caption = f"{catalog['orderNumber']}: {evidence['section']} ({evidence['url']})"
-    negative = dcp(source_id, "supply", "-V", source_caption, 2)
-    positive = dcp(source_id, "auxiliary", "+V", source_caption, 2)
+    negative = dcp(source_id, "supply", ret_pin, source_caption, 2)
+    positive = dcp(source_id, "auxiliary", pos_pin, source_caption, 2)
     placements = [negative, positive, {"id": protector_id, "deviceId": protector_id, "role": "main",
                    "library": "IEC_symbol", "symbol": "FA1", "variant": 0,
                    "pins": [protector_pins["input"], protector_pins["output"]],
@@ -197,8 +239,8 @@ def compile_auto_power(page, source_id, roots, records, power_records, devices):
                                  "positive": positive_row["id"], "positivePin": pins["positive"]})
     page.update({"group": page["proposedGroup"], "supplyId": negative["id"], "deviceIds": selected_ids,
                  "placements": placements, "powerTopology": {
-                     "sourceReturn": {"id": negative["id"], "pin": "-V"},
-                     "sourcePositive": {"id": positive["id"], "pin": "+V"},
+                     "sourceReturn": {"id": negative["id"], "pin": ret_pin},
+                     "sourcePositive": {"id": positive["id"], "pin": pos_pin},
                      "positiveProtection": {"input": {"id": protector_id, "pin": protector_pins["input"]},
                                             "output": {"id": protector_id, "pin": protector_pins["output"]}}}})
     return None
@@ -317,12 +359,12 @@ def compile_spec(path, rules, catalog, *, project_overrides=None, layout_mode=No
             issue(row, "cabinet", "unknown_cabinet", ident)
         if row.at(2) not in equipment:
             issue(row, "function", "unknown_function", ident)
-        if row.at(4) == "设备现场" and not row.at(5):
+        if _is_field_face(row.at(4)) and not row.at(5):
             issue(row, "actualLocation", "field_location_required", ident)
         devices[ident] = {"id": ident, "tag": row.at(13) or None, "cabinet": row.at(3),
                           "function": function(row.at(2)), "name": row.at(7), "category": row.at(6),
                           "mountingFace": row.at(4),
-                          "actualLocation": row.at(5) if row.at(4) == "设备现场" else row.at(3),
+                          "actualLocation": row.at(5) if _is_field_face(row.at(4)) else row.at(3),
                           "manufacturer": row.at(10), "orderNumber": model or None,
                           # An order number is not an EPLAN article ID and must not be used as one.
                           "partNumber": (match or {}).get("eplanPartNumber"),
@@ -349,11 +391,47 @@ def compile_spec(path, rules, catalog, *, project_overrides=None, layout_mode=No
     bands = rules.get("pageBands", [])
     numbering = rules.get("powerNumbering", {})
 
-    def band(first, last):
+    def band_for_kind(kind):
+        """Return (alloc_start, alloc_end, valid_start, valid_end) honoring custom pageBands without clamping."""
+        def_first, def_last = PAGE_BANDS[kind]
+        # 1. Explicit pageKinds override always wins without clamping.
         for entry in bands:
+            if not isinstance(entry, dict):
+                continue
+            kinds = entry.get("pageKinds")
             start, limit = entry.get("start"), entry.get("end")
-            if isinstance(start, int) and start <= first <= (limit if limit is not None else first):
-                return first, min(last, limit) if limit is not None else last
+            if isinstance(kinds, list) and kind in kinds and isinstance(start, int):
+                return start, limit, start, limit
+        # 2. Full ordered pageBands list (matching RULE_BAND_KINDS).
+        if len(bands) == len(RULE_BAND_KINDS):
+            for idx, entry in enumerate(bands):
+                if not isinstance(entry, dict) or kind not in RULE_BAND_KINDS[idx]:
+                    continue
+                start, limit = entry.get("start"), entry.get("end")
+                if not isinstance(start, int):
+                    return None
+                shared = len(RULE_BAND_KINDS[idx]) > 1
+                in_band = start <= def_first and (limit is None or def_first <= limit)
+                if shared and in_band:
+                    alloc_start = def_first
+                    if kind in ("acPowerPages", "panelPages") and (limit is None or limit > def_last):
+                        alloc_end = def_last
+                    else:
+                        alloc_end = limit
+                elif kind in ("overviewPages", "networkPages") and in_band and start == (1 if kind == "overviewPages" else 100):
+                    alloc_start = def_first
+                    alloc_end = limit
+                else:
+                    alloc_start = start
+                    alloc_end = limit
+                return alloc_start, alloc_end, start, limit
+        # 3. Partial custom pageBands without explicit pageKinds: honor configured start/end without clamping.
+        for entry in bands:
+            if not isinstance(entry, dict):
+                continue
+            start, limit = entry.get("start"), entry.get("end")
+            if isinstance(start, int) and start <= def_first <= (limit if limit is not None else def_first):
+                return def_first, limit, start, limit
         return None
 
     def proposed_numbers(group, branch, segment=0):
@@ -381,14 +459,15 @@ def compile_spec(path, rules, catalog, *, project_overrides=None, layout_mode=No
         preset = page_overrides.get(ident, {})
         if not isinstance(preset, dict):
             raise ValueError(f"Invalid override for {ident}")
-        first, last = band(*PAGE_BANDS[kind]) or (None, None)
+        resolved_band = band_for_kind(kind)
+        alloc_first, alloc_last, valid_first, valid_last = resolved_band or (None, None, None, None)
         if "page" in preset:
             name = preset["page"]
-        elif first is not None:
+        elif alloc_first is not None:
             page_id = (kind, func, cabinet)
             while True:
-                value = first + indices[page_id]
-                if value > last:
+                value = alloc_first + indices[page_id]
+                if alloc_last is not None and value > alloc_last:
                     issue(row, "page", "page_band_exhausted", ident)
                     return
                 name = f"={func}+{cabinet}/{value}"
@@ -402,7 +481,7 @@ def compile_spec(path, rules, catalog, *, project_overrides=None, layout_mode=No
             issue(row, "page", "invalid_or_mismatched_page_name", ident)
             return
         counter = int(name.rsplit("/", 1)[1].split(".", 1)[0])
-        if first is not None and not first <= counter <= last:
+        if valid_first is not None and (counter < valid_first or (valid_last is not None and counter > valid_last)):
             issue(row, "page", "page_outside_standard_family_band", ident)
             return
         if name in occupied:
@@ -436,7 +515,14 @@ def compile_spec(path, rules, catalog, *, project_overrides=None, layout_mode=No
                     not re.search(r"(?i)\bDC\b|直流", configuration))
 
     def control_supply(row):
-        return number(row.at(8)) == 24 and not alternating(row)
+        voltage = number(row.at(8))
+        if alternating(row):
+            return False
+        if voltage in (12, 24, 48):
+            return True
+        if voltage == 110 and re.search(r"(?i)\bDC\b|直流", " ".join((row.at(2), row.at(8), row.at(9)))):
+            return True
+        return False
 
     ac_rows = defaultdict(list)
     for ident, row in power.items():
@@ -451,9 +537,9 @@ def compile_spec(path, rules, catalog, *, project_overrides=None, layout_mode=No
         require_circuit(page, locations.get(cabinet), ident)
     groups = defaultdict(list)
     for ident, row in power.items():
-        if control_supply(row) and ("电源" in row.at(2) or "供电" in row.at(2)) and row.at(5):
+        if control_supply(row) and re.search(r"电源|供电|\bpsu\b|power|supply|\bdc\b", row.at(2), re.I) and row.at(5):
             supply = row.at(5).split(":", 1)[0].strip()
-            is_supply = supply in devices and devices[supply]["category"] == "电源"
+            is_supply = supply in devices and _is_psu_category(devices[supply]["category"])
             parent = power.get(row.at(3))
             if parent and control_supply(parent):
                 parent_supply = parent.at(5).split(":", 1)[0].strip()
@@ -520,7 +606,7 @@ def compile_spec(path, rules, catalog, *, project_overrides=None, layout_mode=No
         endpoints = (row.at(3), row.at(5))
         if any(endpoint not in devices and endpoint not in locations for endpoint in endpoints):
             issue(row, "endpoints", "unknown_cable_endpoint", key)
-        switches = [e for e in endpoints if e in devices and devices[e]["category"] == "交换机"]
+        switches = [e for e in endpoints if e in devices and _is_switch_category(devices[e]["category"])]
         purpose = row.at(2).upper()
         if purpose not in NETWORK_PURPOSES:
             if switches and purpose in {"", "其他"}:
@@ -648,10 +734,10 @@ def compile_spec(path, rules, catalog, *, project_overrides=None, layout_mode=No
     for cabinet in cabinets:
         ident = cabinet["id"]
         panel_devices = [dev["id"] for dev in devices.values()
-                         if dev["cabinet"] == ident and dev["mountingFace"] == "柜内"]
-        door_devices = [dev["id"] for dev in devices.values() if dev["cabinet"] == ident and dev["mountingFace"] == "柜门"]
+                         if dev["cabinet"] == ident and _is_cabinet_face(dev["mountingFace"])]
+        door_devices = [dev["id"] for dev in devices.values() if dev["cabinet"] == ident and _is_door_face(dev["mountingFace"])]
         field_devices = [dev["id"] for dev in devices.values() if dev["cabinet"] == ident and
-                         dev["mountingFace"] == "设备现场" and re.search(r"阀|传感器|检测|开关", dev["category"])]
+                         _is_field_face(dev["mountingFace"]) and re.search(r"阀|传感器|检测|开关|valve|sensor|switch|actuator", dev["category"], re.I)]
         for kind, prefix, title, ids in (
             ("fieldPages", "field", "Field actuators and sensors", field_devices),
             ("operatorPages", "operator", "Operator and door devices", door_devices),

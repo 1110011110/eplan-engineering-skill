@@ -38,15 +38,119 @@ PORTALS = {
     "global": "https://dataportal.eplan.com/api",
 }
 BRAND_CODES = {
+    # Major PLC / switchgear / industrial automation brands (40+ canonical codes)
     "SIE": "SIE", "SIEMENS": "SIE", "西门子": "SIE",
-    "SE": "SE", "SCHNEIDER": "SE", "SCHNEIDER ELECTRIC": "SE", "施耐德": "SE", "施耐德电气": "SE",
-    "PXC": "PXC", "PHOENIX CONTACT": "PXC", "菲尼克斯": "PXC", "菲尼克斯电气": "PXC",
-    "ABB": "ABB", "OMRON": "OMRON", "欧姆龙": "OMRON", "PILZ": "PILZ", "皮尔兹": "PILZ",
-    "MW": "MW", "MEAN WELL": "MW", "MEANWELL": "MW", "明纬": "MW",
+    "SE": "SE", "SCHNEIDER": "SE", "SCHNEIDER ELECTRIC": "SE", "TELEMECANIQUE": "SE",
+    "施耐德": "SE", "施耐德电气": "SE",
+    "PXC": "PXC", "PHOENIX": "PXC", "PHOENIX CONTACT": "PXC", "菲尼克斯": "PXC", "菲尼克斯电气": "PXC",
+    "ABB": "ABB", "ABB STOTZ-KONTAKT": "ABB", "爱必比": "ABB",
+    "OMRON": "OMRON", "OMR": "OMRON", "欧姆龙": "OMRON",
+    "PILZ": "PILZ", "皮尔兹": "PILZ",
+    "MW": "MW", "MWP": "MW", "MEAN WELL": "MW", "MEANWELL": "MW", "明纬": "MW",
     "RIT": "RIT", "RITTAL": "RIT", "威图": "RIT",
-    "INO": "INO", "INOVANCE": "INO", "汇川": "INO",
+    "INO": "INO", "INOVANCE": "INO", "汇川": "INO", "汇川技术": "INO",
     "WAGO": "WAGO", "万可": "WAGO",
+    "AB": "AB", "RA": "AB", "ROCKWELL": "AB", "ROCKWELL AUTOMATION": "AB",
+    "ALLEN-BRADLEY": "AB", "ALLEN BRADLEY": "AB", "罗克韦尔": "AB", "艾伦布拉德利": "AB",
+    "MIT": "MIT", "MEL": "MIT", "MITSUBISHI": "MIT", "MITSUBISHI ELECTRIC": "MIT",
+    "三菱": "MIT", "三菱电机": "MIT",
+    "KEY": "KEY", "KEYENCE": "KEY", "基恩士": "KEY",
+    "SMC": "SMC", "速睦喜": "SMC",
+    "FESTO": "FESTO", "FES": "FESTO", "费斯托": "FESTO",
+    "BEC": "BEC", "BECKHOFF": "BEC", "倍福": "BEC",
+    "WEI": "WEI", "WEIDMULLER": "WEI", "WEIDMUELLER": "WEI", "WEIDMÜLLER": "WEI", "魏德米勒": "WEI",
+    "EAT": "EAT", "EATON": "EAT", "MOELLER": "EAT", "EATON MOELLER": "EAT", "伊顿": "EAT", "穆勒": "EAT",
+    "CHINT": "CHINT", "正泰": "CHINT", "正泰电器": "CHINT",
+    "DLX": "DLX", "DELIXI": "DLX", "DELIXI ELECTRIC": "DLX", "德力西": "DLX", "德力西电气": "DLX",
+    "DEL": "DEL", "DELTA": "DEL", "DELTA ELECTRONICS": "DEL", "台达": "DEL", "台达电子": "DEL",
+    "YAS": "YAS", "YASKAWA": "YAS", "YASKAWA ELECTRIC": "YAS", "安川": "YAS", "安川电机": "YAS",
+    "SICK": "SICK", "西克": "SICK", "施克": "SICK",
+    "IFM": "IFM", "IFM ELECTRONIC": "IFM", "易福门": "IFM",
+    "TURCK": "TURCK", "图尔克": "TURCK",
+    "PF": "PF", "P+F": "PF", "PEPPERL+FUCHS": "PF", "PEPPERL & FUCHS": "PF",
+    "PEPPERL FUCHS": "PF", "倍加福": "PF",
+    "WIE": "WIE", "WIELAND": "WIE", "WIELAND ELECTRIC": "WIE", "威琅": "WIE", "威琅电气": "WIE",
+    "HAR": "HAR", "HARTING": "HAR", "浩亭": "HAR",
+    "MOXA": "MOXA", "摩莎": "MOXA",
+    "SEW": "SEW", "SEW-EURODRIVE": "SEW", "SEW EURODRIVE": "SEW", "赛威": "SEW",
+    "DAN": "DAN", "DANFOSS": "DAN", "丹佛斯": "DAN",
+    "BR": "BR", "B&R": "BR", "B&R AUTOMATION": "BR", "B&R INDUSTRIAL AUTOMATION": "BR",
+    "BERNECKER+RAINER": "BR", "贝加莱": "BR",
+    "PAN": "PAN", "PANASONIC": "PAN", "松下": "PAN", "松下电器": "PAN",
+    "FUJI": "FUJI", "FUJI ELECTRIC": "FUJI", "富士": "FUJI", "富士电机": "FUJI",
+    "FIN": "FIN", "FINDER": "FIN", "芬德": "FIN",
+    "IDEC": "IDEC", "和泉": "IDEC", "和泉电气": "IDEC",
+    "LEG": "LEG", "LEGRAND": "LEG", "罗格朗": "LEG",
+    "AUT": "AUT", "AUTONICS": "AUT", "奥托尼克斯": "AUT",
+    "LS": "LS", "LSIS": "LS", "LS ELECTRIC": "LS", "LS INDUSTRIAL SYSTEMS": "LS", "LS产电": "LS", "产电": "LS",
+    "BALLUFF": "BALLUFF", "BAL": "BALLUFF", "巴鲁夫": "BALLUFF",
+    "LAPP": "LAPP", "LAPP KABEL": "LAPP", "缆普": "LAPP",
+    "MURR": "MURR", "MURRELEKTRONIK": "MURR", "穆尔": "MURR", "穆尔电子": "MURR",
+    "BANNER": "BANNER", "BANNER ENGINEERING": "BANNER", "邦纳": "BANNER",
+    "LENZE": "LENZE", "伦茨": "LENZE",
+    "KUKA": "KUKA", "库卡": "KUKA",
+    "FANUC": "FANUC", "发那科": "FANUC",
+    "SCHMERSAL": "SCHMERSAL", "SCHM": "SCHMERSAL", "施迈赛": "SCHMERSAL",
+    "PULS": "PULS", "普尔世": "PULS",
+    "HIRSCHMANN": "HIRSCHMANN", "HIR": "HIRSCHMANN", "赫斯曼": "HIRSCHMANN",
+    "PROFACE": "PROFACE", "PRO-FACE": "PROFACE", "普洛菲斯": "PROFACE",
+    "WEINTEK": "WEINTEK", "WEINVIEW": "WEINTEK", "威纶通": "WEINTEK",
+    "AIRTAC": "AIRTAC", "亚德客": "AIRTAC",
+    "NADER": "NADER", "良信": "NADER", "良信电器": "NADER",
+    "TE": "TE", "TE CONNECTIVITY": "TE", "TYCO": "TE", "泰科": "TE",
+    "EMERSON": "EMERSON", "艾默生": "EMERSON",
+    "ENDRESS": "ENDRESS", "E+H": "ENDRESS", "ENDRESS+HAUSER": "ENDRESS", "恩德斯豪斯": "ENDRESS",
+    "HONEYWELL": "HONEYWELL", "霍尼韦尔": "HONEYWELL",
 }
+_CORP_PARENS = re.compile(r"[\(（][^()（）]{1,24}[\)）]\s*$")
+_CORP_SUFFIX = re.compile(
+    r"(?:[\s,./&-]+(?:"
+    r"co\.?\s*,?\s*ltd\.?|gmbh\s*&?\s*co\.?\s*kg|se\s*&?\s*co\.?\s*kg|co\.?\s*kg|"
+    r"gmbh|ag|kg|se|a/s|inc\.?|ltd\.?|llc|corp\.?|corporation|"
+    r"s\.?a\.?s?\.?|n\.?v\.?|b\.?v\.?|k\.?k\.?|pte\.?\s*ltd\.?|plc|group|enterprises?|"
+    r"electric(?:al)?|electronics?|automation|controls?|industrial|industries|technolog(?:y|ies)|systems?|"
+    r"china|holding(?:s)?"
+    r")|(?:"
+    r"股份有限公司|有限责任公司|有限公司|电气|电器|电子|自动化|控制|工业|科技|技术|集团|中国"
+    r"))\s*$",
+    re.IGNORECASE,
+)
+
+
+def _follow_brand_alias(code: str, brands: dict[str, str]) -> str:
+    seen: set[str] = set()
+    current = code
+    while current in brands and brands[current] != current and current not in seen:
+        seen.add(current)
+        current = brands[current]
+    return current
+
+
+def normalize_brand(name: str, brands: dict[str, str] = BRAND_CODES, known_codes: set[str] | None = None) -> str | None:
+    """Resolve a manufacturer name or supplier code after stripping corporate suffixes."""
+    raw = re.sub(r"\s+", " ", str(name or "").strip()).upper()
+    if not raw:
+        return None
+    if raw in brands:
+        return _follow_brand_alias(brands[raw], brands)
+    known = {code.upper() for code in known_codes} if known_codes else set()
+    if raw in known:
+        return raw
+    candidate = raw
+    for _ in range(6):
+        stripped = _CORP_PARENS.sub("", candidate).strip(" ,./-&")
+        if stripped and stripped != candidate:
+            candidate = stripped
+        else:
+            stripped = _CORP_SUFFIX.sub("", candidate).strip(" ,./-&")
+            if not stripped or stripped == candidate:
+                break
+            candidate = stripped
+        if candidate in brands:
+            return _follow_brand_alias(brands[candidate], brands)
+        if candidate in known:
+            return candidate
+    return None
 SHEETS = {
     "器件": ("器件ID*", "型号/母版部件键", "品牌", "型号状态*"),
     "箱柜": ("箱号/位置号*", "柜体型号"),
@@ -237,12 +341,13 @@ def result_rows(payload):
 def normalize_matches(model, rows, method, status):
     exact = {}
     rejected = 0
+    model_key = cell_text(model).casefold()
     for entry in rows:
         fields = attributes(entry)
         identity = tuple(cell_text(fields.get(key)) for key in ("partnr", "typenr", "ordernr"))
         if not any(identity):
             raise ValueError("Catalog response contains a record without model fields.")
-        if model not in identity:
+        if model_key not in {value.casefold() for value in identity}:
             rejected += 1
             continue
         raw_id = fields.get("partid")
@@ -463,11 +568,18 @@ def apply_match(item, result, brands, metadata=None):
     brand = item["manufacturer"]
     if brand and candidates:
         known_codes = {candidate["manufacturerCode"].upper() for candidate in candidates}
-        code = brands.get(brand.upper(), brand.upper() if brand.upper() in known_codes else None)
+        canonical_known = {
+            normalize_brand(candidate["manufacturerCode"], brands) or candidate["manufacturerCode"].upper()
+            for candidate in candidates
+        }
+        code = normalize_brand(brand, brands, known_codes | canonical_known)
         if code is None:
             item["matchStatus"] = "manufacturer_requires_review"
             return
-        candidates = [candidate for candidate in candidates if candidate["manufacturerCode"].upper() == code]
+        candidates = [
+            candidate for candidate in candidates
+            if (normalize_brand(candidate["manufacturerCode"], brands) or candidate["manufacturerCode"].upper()) == code
+        ]
         if not candidates:
             item["matchStatus"] = "manufacturer_mismatch"
             return

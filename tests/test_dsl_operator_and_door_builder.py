@@ -258,7 +258,14 @@ namespace Eplan.EplApi.DataModel
         public bool UseLocalPropertyPlacements;
         public readonly List<G.PropertyPlacement> PropertyPlacementsList = new List<G.PropertyPlacement>();
         public G.PropertyPlacement[] PropertyPlacements { get { return PropertyPlacementsList.Where(p => p.IsValid).ToArray(); } }
-        public void SwitchLocalPropertyPlacements(bool local) { UseLocalPropertyPlacements = local; }
+        public void SwitchLocalPropertyPlacements(bool local)
+        {
+            // Simulate real EPLAN behavior: calling SwitchLocalPropertyPlacements(true)
+            // when ALREADY using local placements resets them back to symbol defaults.
+            if (local && UseLocalPropertyPlacements)
+                PropertyPlacementsList.Clear();
+            UseLocalPropertyPlacements = local;
+        }
     }
 
     public class Function : SymbolReference
@@ -304,6 +311,7 @@ namespace Eplan.EplApi.DataModel
         public readonly List<LocationBox> LocationBoxes = new List<LocationBox>();
         public readonly List<InterruptionPoint> Interruptions = new List<InterruptionPoint>();
         public readonly List<string> WireNumbers = new List<string>();
+        public readonly List<Tuple<string, string>> WireNumberEntries = new List<Tuple<string, string>>();
         public Function[] Functions { get { return FunctionsList.Where(f => f.IsValid).ToArray(); } }
         public Placement[] AllFirstLevelPlacements { get { return PlacementsList.Where(p => p.IsValid).ToArray(); } }
         public void Create(Project project, DocumentTypeManager.DocumentType type, PagePropertyList props)
@@ -790,6 +798,7 @@ namespace EplanEngineering.Runtime
             string color = null, bool visible = true, int variant = 0)
         {
             page.WireNumbers.Add(designation);
+            page.WireNumberEntries.Add(Tuple.Create(designation, color));
             return new ConnectionDefinitionPoint { Page = page, Name = designation, Location = origin };
         }
 
@@ -916,7 +925,209 @@ namespace EplanEngineering.Runtime
             return EplanApiToolkit.AppendProperty(symbol, Properties.Function.FUNC_ARTICLE_PARTNR, offset, height, justification);
         }
 
-        public static void ArrangeLeftLabels(Function function, double left = -4, double top = 4, double spacing = 2.8, double height = 1.6) { }
+        public static void ArrangeLeftLabels(Function function, double left = -4, double top = 4, double spacing = 2.8, double height = 1.6)
+        {
+            if (function == null || !function.IsValid) return;
+            if (!function.UseLocalPropertyPlacements) function.SwitchLocalPropertyPlacements(true);
+            foreach (var old in function.PropertyPlacements.Where(p =>
+                p.DisplayedProperty.AsInt == 20005 || p.DisplayedProperty.AsInt == 20006 ||
+                p.DisplayedProperty.AsInt == 20009 || p.DisplayedProperty.AsInt == 20010 ||
+                p.DisplayedProperty.AsInt == 20012 || p.DisplayedProperty.AsInt == 20011 ||
+                p.DisplayedProperty.AsInt == 20031 || p.DisplayedProperty.AsInt == 20100 ||
+                p.DisplayedProperty.AsInt == 20101 || p.DisplayedProperty.AsInt == 20106).ToArray())
+                old.Remove();
+            var align = G.TextBase.JustificationType.TopRight;
+            EplanApiToolkit.AppendProperty(function, new AnyPropertyId { AsInt = 20010 }, new PointD(left, top), height, align);
+            EplanApiToolkit.AppendProperty(function, Properties.Function.FUNC_TEXT, new PointD(left, top - spacing), height, align);
+            int lines = 1;
+            if (!function.Properties.FUNC_TEXT.IsEmpty)
+            {
+                string norm = function.Properties.FUNC_TEXT.ToString().Replace("\r\n", "\n").Replace('\r', '\n');
+                for (int i = 0; i < norm.Length; i++) if (norm[i] == '\n') lines++;
+            }
+            if (function.ArticleReferences.Length != 0 || !function.Properties.FUNC_ARTICLE_PARTNR[1].IsEmpty)
+                ShowArticlePartNr(function, new PointD(left, top - (1 + lines) * spacing), height, align);
+        }
+
+        internal static bool IsWideCjkChar(char ch)
+        {
+            return (ch >= 0x2E80 && ch <= 0x9FFF) ||
+                (ch >= 0xF900 && ch <= 0xFAFF) ||
+                (ch >= 0xFE30 && ch <= 0xFE6F) ||
+                (ch >= 0xFF00 && ch <= 0xFF60) ||
+                (ch >= 0xFFE0 && ch <= 0xFFE6) ||
+                (ch >= 0xAC00 && ch <= 0xD7AF);
+        }
+
+        internal static double EstimateTextWidthMm(string text, double heightMm)
+        {
+            if (String.IsNullOrEmpty(text) || !(heightMm > 0) || Double.IsInfinity(heightMm))
+                return 0.0;
+            string normalized = text.Replace("\r\n", "\n").Replace('\r', '\n');
+            double maxWidth = 0.0;
+            double current = 0.0;
+            for (int i = 0; i < normalized.Length; i++)
+            {
+                char ch = normalized[i];
+                if (ch == '\n')
+                {
+                    if (current > maxWidth) maxWidth = current;
+                    current = 0.0;
+                }
+                else
+                {
+                    current += IsWideCjkChar(ch) ? (1.45 * heightMm) : (0.78 * heightMm);
+                }
+            }
+            if (current > maxWidth) maxWidth = current;
+            return maxWidth;
+        }
+
+        internal static string WrapTextToWidth(string text, double maxWidthMm, double heightMm, int maxLines = 3)
+        {
+            if (String.IsNullOrWhiteSpace(text)) return text ?? "";
+            if (!(maxWidthMm > 0) || Double.IsInfinity(maxWidthMm) || !(heightMm > 0) || Double.IsInfinity(heightMm))
+                return text;
+            if (maxLines < 1) maxLines = 1;
+            string normalized = text.Replace("\r\n", "\n").Replace('\r', '\n');
+            if (EstimateTextWidthMm(normalized, heightMm) <= maxWidthMm)
+                return text;
+            var outputLines = new List<string>();
+            string[] paragraphs = normalized.Split('\n');
+            for (int p = 0; p < paragraphs.Length; p++)
+            {
+                string para = paragraphs[p].Trim();
+                if (para.Length == 0) { outputLines.Add(""); continue; }
+                if (EstimateTextWidthMm(para, heightMm) <= maxWidthMm) { outputLines.Add(para); continue; }
+                var tokens = new List<string>();
+                int idx = 0;
+                while (idx < para.Length)
+                {
+                    char ch = para[idx];
+                    if (Char.IsWhiteSpace(ch))
+                    {
+                        while (idx < para.Length && Char.IsWhiteSpace(para[idx])) idx++;
+                        tokens.Add(" ");
+                    }
+                    else if (IsWideCjkChar(ch))
+                    {
+                        tokens.Add(ch.ToString());
+                        idx++;
+                    }
+                    else
+                    {
+                        int start = idx;
+                        while (idx < para.Length && !Char.IsWhiteSpace(para[idx]) && !IsWideCjkChar(para[idx])) idx++;
+                        tokens.Add(para.Substring(start, idx - start));
+                    }
+                }
+                string current = "";
+                for (int t = 0; t < tokens.Count; t++)
+                {
+                    string tok = tokens[t];
+                    if (tok == " " && current.Length == 0) continue;
+                    string candidate = current + tok;
+                    if (EstimateTextWidthMm(candidate, heightMm) <= maxWidthMm)
+                    {
+                        current = candidate;
+                        continue;
+                    }
+                    if (current.Trim().Length > 0)
+                    {
+                        outputLines.Add(current.TrimEnd());
+                        current = tok == " " ? "" : tok;
+                        if (current.Length > 0 && EstimateTextWidthMm(current, heightMm) > maxWidthMm)
+                        {
+                            string piece = "";
+                            for (int c = 0; c < current.Length; c++)
+                            {
+                                string next = piece + current[c];
+                                if (piece.Length > 0 && EstimateTextWidthMm(next, heightMm) > maxWidthMm)
+                                {
+                                    outputLines.Add(piece);
+                                    piece = current[c].ToString();
+                                }
+                                else piece = next;
+                            }
+                            current = piece;
+                        }
+                    }
+                    else
+                    {
+                        string piece = "";
+                        for (int c = 0; c < tok.Length; c++)
+                        {
+                            string next = piece + tok[c];
+                            if (piece.Length > 0 && EstimateTextWidthMm(next, heightMm) > maxWidthMm)
+                            {
+                                outputLines.Add(piece);
+                                piece = tok[c].ToString();
+                            }
+                            else piece = next;
+                        }
+                        current = piece;
+                    }
+                }
+                if (current.Trim().Length > 0) outputLines.Add(current.TrimEnd());
+            }
+            if (outputLines.Count > maxLines)
+            {
+                var merged = new List<string>();
+                for (int i = 0; i < maxLines - 1; i++) merged.Add(outputLines[i]);
+                var tailParts = new List<string>();
+                for (int i = maxLines - 1; i < outputLines.Count; i++)
+                    if (!String.IsNullOrWhiteSpace(outputLines[i])) tailParts.Add(outputLines[i].Trim());
+                merged.Add(String.Join(" ", tailParts.ToArray()));
+                outputLines = merged;
+            }
+            return String.Join("\n", outputLines.ToArray());
+        }
+
+        internal static string FitTextToSingleLineWidth(string text, double maxMm, double fontHeightMm)
+        {
+            if (String.IsNullOrWhiteSpace(text)) return text ?? "";
+            string norm = text.Replace("\r\n", "\n").Replace('\r', '\n').Trim();
+            var sb = new System.Text.StringBuilder(norm.Length);
+            bool prevSpace = false;
+            for (int i = 0; i < norm.Length; i++)
+            {
+                char ch = norm[i];
+                if (ch == '\n' || ch == '\t')
+                {
+                    bool prevCjk = sb.Length > 0 && IsWideCjkChar(sb[sb.Length - 1]);
+                    int nextIdx = i + 1;
+                    while (nextIdx < norm.Length && Char.IsWhiteSpace(norm[nextIdx])) nextIdx++;
+                    bool nextCjk = nextIdx < norm.Length && IsWideCjkChar(norm[nextIdx]);
+                    if (prevCjk && nextCjk) prevSpace = false;
+                    else if (!prevSpace && sb.Length > 0 && nextIdx < norm.Length) { sb.Append(' '); prevSpace = true; }
+                }
+                else if (Char.IsWhiteSpace(ch))
+                {
+                    if (!prevSpace && sb.Length > 0) { sb.Append(' '); prevSpace = true; }
+                }
+                else { sb.Append(ch); prevSpace = false; }
+            }
+            string singleLine = sb.ToString().Trim();
+            if (!(maxMm > 0.0) || Double.IsInfinity(maxMm) || !(fontHeightMm > 0.0) || Double.IsInfinity(fontHeightMm))
+                return singleLine;
+            if (EstimateTextWidthMm(singleLine, fontHeightMm) <= maxMm) return singleLine;
+            double ellipsisW = Math.Max(EstimateTextWidthMm("…", fontHeightMm), 1.45 * fontHeightMm);
+            double budget = maxMm - ellipsisW;
+            if (budget <= 0.0) return "…";
+            double acc = 0.0;
+            int cut = 0;
+            for (int i = 0; i < singleLine.Length; i++)
+            {
+                double cw = IsWideCjkChar(singleLine[i]) ? (1.45 * fontHeightMm) : (0.78 * fontHeightMm);
+                if (acc + cw > budget) break;
+                acc += cw;
+                cut = i + 1;
+            }
+            if (cut <= 0) return "…";
+            string prefix = singleLine.Substring(0, cut).TrimEnd(' ', '\t', '（', '(', '【', '[', '·', '-', '/', '、', '，', ',');
+            if (prefix.Length == 0) prefix = singleLine.Substring(0, cut).TrimEnd();
+            return prefix + "…";
+        }
 
         private static void RequireArea(PointD bottomLeft, PointD topRight)
         {
@@ -1120,7 +1331,7 @@ namespace EplanEngineering.Runtime
             project.EmbeddedLegends.Add(Tuple.Create(page, panel, formName, position));
             double s = page.Properties.PAGE_SCALE;
             if (s <= 0.0) s = 1.0;
-            // Simulate STANDARD_PANEL_4COL geometry (x = +12..+166 mm, y = -46..+10 mm paper).
+            // Simulate STANDARD_PANEL_4COL geometry (x = +12..+172 mm, y = -46..+10 mm paper).
             var legendStub = new ReportBlockReference
             {
                 Page = page,
@@ -1128,7 +1339,7 @@ namespace EplanEngineering.Runtime
                 Bounds = new[]
                 {
                     new PointD(position.X + 12.0 * s, position.Y - 46.0 * s),
-                    new PointD(position.X + 166.0 * s, position.Y + 10.0 * s)
+                    new PointD(position.X + 172.0 * s, position.Y + 10.0 * s)
                 }
             };
             page.PlacementsList.Add(legendStub);
@@ -2018,20 +2229,444 @@ public static class Program
                "Custom DoorNoteLines must be rendered on /805");
     }
 
+    private static void Case06_TallDoorEnvelopeDenseCalloutsAndAcSupply(string tempRoot)
+    {
+        // 1. Tall 800x1950 door on 420x297 (verified bounds [5, 32, 415, 292]):
+        //    unified vertical envelope selects 1:10 (never 1:8), clears header/subtitle/widthDim,
+        //    and dense Ø22.5 cutout callouts switch to compact "Ø22.5" with staggered Y.
+        var project = new Project
+        {
+            ProjectDirectoryPath = tempRoot,
+            VerifiedBoundsOverride = new[] { 5.0, 32.0, 415.0, 292.0 }
+        };
+        var cfg = new D.OperatorDoorConfig
+        {
+            Plant = "LINE04",
+            CabinetLocation = "MCC01",
+            DoorLocation = "D01",
+            DoorWidthMm = 800.0,
+            DoorHeightMm = 1950.0,
+            DoorMarginMm = 40.0,
+            HorizontalPitchMm = 45.0,
+            VerticalPitchMm = 55.0,
+            StripTag = "=LINE04+MCC01-700XT1",
+            DoorCableTag = "=LINE04+MCC01-700W1",
+            AllowProceduralFallback = true,
+            Devices = new[]
+            {
+                new D.OperatorDoorDeviceSpec
+                {
+                    DeviceTag = "=LINE04+D01-700HMI1",
+                    Kind = D.OperatorDeviceKind.HmiPanel,
+                    Description = "AC 触摸屏",
+                    PartNumber = "HMI-AC-230V",
+                    SupplyKind = "AC",
+                    SupplyVoltage = "230VAC",
+                    PositiveNet = "L1",
+                    ZeroNet = "N",
+                    EarthNet = "PE",
+                    SupplyBreakerTag = "=LINE04+MCC01-700QF1",
+                    SupplyBreakerPart = "MCB-1P-6A"
+                },
+                new D.OperatorDoorDeviceSpec
+                {
+                    DeviceTag = "=LINE04+D01-700P1",
+                    Kind = D.OperatorDeviceKind.PanelMeter,
+                    Description = "48V 直流仪表",
+                    PartNumber = "MTR-48VDC",
+                    SupplyKind = "DC",
+                    SupplyVoltage = "48VDC",
+                    PositiveNet = "48V",
+                    ZeroNet = "0V",
+                    SupplyBreakerTag = "=LINE04+MCC01-700QF2"
+                },
+                new D.OperatorDoorDeviceSpec
+                {
+                    DeviceTag = "=LINE04+D01-700P2",
+                    Kind = D.OperatorDeviceKind.PanelMeter,
+                    Description = "交流电表",
+                    PartNumber = "MTR-220VAC",
+                    PositiveNet = "220VAC",
+                    ZeroNet = "N",
+                    SupplyBreakerTag = "=LINE04+MCC01-700QF3"
+                },
+                new D.OperatorDoorDeviceSpec
+                {
+                    DeviceTag = "=LINE04+D01-700SB1",
+                    Kind = D.OperatorDeviceKind.PushButtonNO,
+                    Description = "启动 1",
+                    PartNumber = "PB-NO-22",
+                    SupplyKind = "AC",
+                    PositiveNet = "L1",
+                    DiNet = "AC_CMD1"
+                },
+                new D.OperatorDoorDeviceSpec
+                {
+                    DeviceTag = "=LINE04+D01-700SB2",
+                    Kind = D.OperatorDeviceKind.PushButtonNO,
+                    Description = "启动 2",
+                    PartNumber = "PB-NO-22",
+                    SupplyKind = "AC",
+                    PositiveNet = "L1",
+                    DiNet = "AC_CMD2"
+                },
+                new D.OperatorDoorDeviceSpec
+                {
+                    DeviceTag = "=LINE04+D01-700SB3",
+                    Kind = D.OperatorDeviceKind.PushButtonNO,
+                    Description = "启动 3",
+                    PartNumber = "PB-NO-22",
+                    SupplyKind = "AC",
+                    PositiveNet = "L1",
+                    DiNet = "AC_CMD3"
+                },
+                new D.OperatorDoorDeviceSpec
+                {
+                    DeviceTag = "=LINE04+D01-700SB4",
+                    Kind = D.OperatorDeviceKind.PushButtonNO,
+                    Description = "启动 4",
+                    PartNumber = "PB-NO-22",
+                    SupplyKind = "AC",
+                    PositiveNet = "L1",
+                    DiNet = "AC_CMD4"
+                }
+            }
+        };
+
+        var res = D.BuildOperatorAndDoorPages(project, cfg);
+
+        // AC / non-24V supply checks: zero hardcoded "+24V" labels or "BU" wire colors.
+        var allWireEntries = res.SchematicPages.SelectMany(p => p.WireNumberEntries).ToArray();
+        Assert(!allWireEntries.Any(w => w.Item1.Contains("+24V")),
+            "Non-24V/AC devices must NEVER receive hardcoded +24V wire labels");
+        Assert(!allWireEntries.Any(w => String.Equals(w.Item2, "BU", StringComparison.OrdinalIgnoreCase)),
+            "Non-24V/AC devices must NEVER receive hardcoded BU wire color");
+        Assert(allWireEntries.Any(w => w.Item1 == "700HMI1_230VAC" && w.Item2 == null),
+            "230VAC HMI breaker output wire label must reflect SupplyVoltage without BU color");
+        Assert(allWireEntries.Any(w => w.Item1 == "700P1_48VDC" && w.Item2 == null),
+            "48VDC meter breaker output wire label must reflect SupplyVoltage without BU color");
+        Assert(allWireEntries.Any(w => w.Item1 == "700P2_L" && w.Item2 == null),
+            "Inferred-AC meter breaker output wire label must use neutral _L suffix without BU color");
+        Assert(res.SchematicPages[0].ZoneLabels.Any(z => z.Contents.ToString().Contains("230VAC 供电")),
+            "AC HMI note box must show 230VAC 供电 instead of hardcoded 24V 供电");
+        Assert(!res.SchematicPages[0].ZoneLabels.Any(z => z.Contents.ToString().Contains("24V 供电")),
+            "AC HMI note box must not show hardcoded 24V 供电");
+
+        // Tall 800x1950 door envelope checks.
+        int scale = res.DoorPlan.Scale;
+        Assert(scale == 10, "Tall 800x1950 door on 420x297 must select 1:10 (got 1:" + scale + ")");
+        double doorBottomPaper = res.DoorPlan.OriginY / scale;
+        double doorTopPaper = (res.DoorPlan.OriginY + cfg.DoorHeightMm) / scale;
+        Assert(doorBottomPaper >= 59.0 - 1e-4, "Door bottom must stay >= safeBottomPaper + 4 mm (got " + doorBottomPaper + ")");
+        Assert(doorTopPaper <= 292.0 - 22.0 + 1e-4, "Door top must stay <= frameTop - 22 mm (got " + doorTopPaper + ")");
+
+        var headerLbl = res.DoorPage.ZoneLabels.Single(z => z.Contents.ToString().Contains("+D01 柜门正面布置与开孔加工图"));
+        var subLbl = res.DoorPage.ZoneLabels.Single(z => z.Contents.ToString().Contains("+D01 柜门正面布置与开孔图 ("));
+        var widthDim = res.DoorPage.ZoneLabels.Single(z => z.Contents.ToString() == "W = 800 mm");
+        double subTopPaper = (subLbl.Location.Y + subLbl.Height) / scale;
+        double headerBotPaper = (headerLbl.Location.Y - headerLbl.Height) / scale;
+        double widthDimBotPaper = (widthDim.Location.Y - widthDim.Height) / scale;
+        Assert(subTopPaper < headerBotPaper - 1.0,
+            "Tall door subtitle top (" + subTopPaper + ") must clear headerLbl bottom (" + headerBotPaper + ")");
+        Assert(widthDimBotPaper >= 55.0 - 1e-4,
+            "Tall door widthDim bottom (" + widthDimBotPaper + ") must clear safeBottomPaper (55 mm)");
+
+        // Dense Ø22.5 callouts at 1:10 (45/10 = 4.5 mm paper pitch < 9.0): compact "Ø22.5" + staggered Y.
+        var compactCallouts = res.DoorPage.ZoneLabels
+            .Where(z => z.Contents.ToString() == "Ø22.5")
+            .OrderBy(z => z.Location.X)
+            .ToArray();
+        Assert(compactCallouts.Length == 4, "Expected 4 compact Ø22.5 callouts at 1:10, got " + compactCallouts.Length);
+        Assert(!res.DoorPage.ZoneLabels.Any(z => z.Contents.ToString() == "开孔 Ø22.5 mm"),
+            "Verbose '开孔 Ø22.5 mm' callout must not be used when pitch/scale < 9.0");
+        Assert(Math.Abs(compactCallouts[0].Location.Y - compactCallouts[1].Location.Y) >= 0.5 * scale,
+            "Adjacent dense Ø22.5 callouts must stagger vertically to prevent overlap");
+
+        // [MAJOR #9] Tall 800x1950 door: scale-aware inter-row edge gap >= 8.5 * scale (85 mm at 1:10)
+        // and ergonomic top height (~0.82 * DoorHeightMm from door bottom instead of 0.95 * DoorHeightMm).
+        var doorRowGroups = res.DoorPlan.Cutouts
+            .GroupBy(c => Math.Round(c.CenterYMm, 1))
+            .OrderByDescending(g => g.Key)
+            .ToArray();
+        Assert(doorRowGroups.Length >= 2, "Expected >= 2 rows on tall door");
+        var row0Cutouts = doorRowGroups[0].ToArray();
+        var row1Cutouts = doorRowGroups[1].ToArray();
+        double row0Top = row0Cutouts.Max(c => c.CenterYMm + c.FaceHeightMm / 2.0);
+        double row0Bottom = row0Cutouts.Min(c => c.CenterYMm - c.FaceHeightMm / 2.0);
+        double row1Top = row1Cutouts.Max(c => c.CenterYMm + c.FaceHeightMm / 2.0);
+        double row01EdgeGap = row0Bottom - row1Top;
+        Assert(row01EdgeGap >= 8.5 * scale - 1e-4,
+            "Tall door inter-row edge gap must be >= 8.5*scale (85 mm at 1:10) so HMI cutout caption clears Row 1 item numbers, got " + row01EdgeGap);
+        Assert(row0Top <= cfg.DoorHeightMm * 0.85 + 1e-4 && row0Top >= cfg.DoorHeightMm * 0.72 - 1e-4,
+            "Tall 1950 mm door controls must start at ergonomic operator height (~0.82*H), got top=" + row0Top);
+        var tallDoorLegend = res.DoorPage.AllFirstLevelPlacements.OfType<ReportBlockReference>().Last();
+        double tallDoorLegendRight = tallDoorLegend.GetBoundingBox().Max(pt => pt.X) / scale;
+        Assert(tallDoorLegendRight <= 415.0 - 13.0 + 1e-4,
+            "Widened 160 mm door legend right edge (" + tallDoorLegendRight + ") must stay <= frameRight - 13 mm");
+
+        // 2. Wide 2400x2000 door (which previously failed on hardcoded 260x180 pre-plan) succeeds on real 420x297 frame.
+        var wideProject = new Project
+        {
+            ProjectDirectoryPath = tempRoot,
+            VerifiedBoundsOverride = new[] { 5.0, 32.0, 415.0, 292.0 }
+        };
+        var wideCfg = new D.OperatorDoorConfig
+        {
+            Plant = "LINE05",
+            CabinetLocation = "MCC02",
+            DoorLocation = "D02",
+            DoorWidthMm = 2400.0,
+            DoorHeightMm = 2000.0,
+            GenerateSchematic = false,
+            GenerateDoorLayout = true,
+            AllowProceduralFallback = true,
+            Devices = new[]
+            {
+                new D.OperatorDoorDeviceSpec
+                {
+                    DeviceTag = "=LINE05+D02-700HMI1",
+                    Kind = D.OperatorDeviceKind.HmiPanel,
+                    PartNumber = "HMI-LARGE"
+                }
+            }
+        };
+        var wideRes = D.BuildOperatorAndDoorPages(wideProject, wideCfg);
+        Assert(wideRes.DoorPage != null && wideRes.DoorPlan.Scale == 12,
+            "2400x2000 door must fit cleanly on 410x260 verified frame at 1:12 without failing on hardcoded 260x180 pre-plan (got 1:" +
+            wideRes.DoorPlan.Scale + ")");
+    }
+
+    private static void Case07_LongDescriptionsSchematicWrapAndLegendFit(string tempRoot)
+    {
+        var project = new Project
+        {
+            ProjectDirectoryPath = tempRoot,
+            VerifiedBoundsOverride = new[] { 5.0, 32.0, 415.0, 292.0 }
+        };
+        string hmiLong = "7英寸工业以太网人机界面触摸屏操作监控面板";
+        string stackLong = "三色声光报警信号塔灯含蜂鸣器主运行状态综合指示灯";
+        string btn1Long = "高型落地柜自动循环运行启动绿色复位操作按钮";
+        string btn2Extreme = "超长测试中文描述用于验证柜门操控元件原理图左置换行及四列柜门图例部件说明单行宽度截断绝不溢出";
+        string selLong = "主控系统手动与自动双模式转换两挡位选择旋钮开关";
+        string lampLong = "高型落地控制柜主控系统上电就绪绿色状态指示灯";
+        string illumLong = "加工工位急停复位与运行就绪带灯指示绿色确认按钮";
+        string estopLong = "控制柜门主安全回路双通道常闭蘑菇头急停拍下开关";
+
+        var cfg = new D.OperatorDoorConfig
+        {
+            Plant = "CELL01",
+            CabinetLocation = "MCC1",
+            DoorLocation = "D01",
+            DoorWidthMm = 800.0,
+            DoorHeightMm = 1950.0,
+            MaxSchematicColumnsPerPage = 9,
+            StripTag = "=CELL01+MCC1-700XT1",
+            DoorCableTag = "=CELL01+MCC1-700W1",
+            AllowProceduralFallback = true,
+            Devices = new[]
+            {
+                new D.OperatorDoorDeviceSpec
+                {
+                    DeviceTag = "=CELL01+D01-700HMI1",
+                    Kind = D.OperatorDeviceKind.HmiPanel,
+                    Description = hmiLong,
+                    PartNumber = "6AV2123-2GB03-0AX0",
+                    PositiveNet = "24V",
+                    ZeroNet = "0V",
+                    EarthNet = "PE",
+                    SupplyBreakerTag = "=CELL01+MCC1-700QF1",
+                    SupplyBreakerPart = "MCB-1P-4A"
+                },
+                new D.OperatorDoorDeviceSpec
+                {
+                    DeviceTag = "=CELL01+D01-700HL1",
+                    Kind = D.OperatorDeviceKind.StackLight,
+                    Description = stackLong,
+                    PartNumber = "SL-RGB-24V",
+                    ZeroNet = "0V",
+                    TierNets = new[] { "DO_RUN", "DO_WARN", "DO_FAULT" },
+                    TierLabels = new[] { "运行(绿)", "待机(黄)", "故障(红)" }
+                },
+                new D.OperatorDoorDeviceSpec
+                {
+                    DeviceTag = "=CELL01+D01-700SB1",
+                    Kind = D.OperatorDeviceKind.PushButtonNO,
+                    Description = btn1Long,
+                    PartNumber = "XB4BA31",
+                    PositiveNet = "24V",
+                    DiNet = "DI_START"
+                },
+                new D.OperatorDoorDeviceSpec
+                {
+                    DeviceTag = "=CELL01+D01-700SB2",
+                    Kind = D.OperatorDeviceKind.PushButtonNC,
+                    Description = btn2Extreme,
+                    PartNumber = "XB4BA42",
+                    PositiveNet = "24V",
+                    DiNet = "DI_STOP"
+                },
+                new D.OperatorDoorDeviceSpec
+                {
+                    DeviceTag = "=CELL01+D01-700SA1",
+                    Kind = D.OperatorDeviceKind.SelectorSwitch,
+                    Description = selLong,
+                    PartNumber = "XB4BD21",
+                    PositiveNet = "24V",
+                    DiNet = "DI_MAN",
+                    SecondDiNet = "DI_AUTO"
+                },
+                new D.OperatorDoorDeviceSpec
+                {
+                    DeviceTag = "=CELL01+D01-700HL2",
+                    Kind = D.OperatorDeviceKind.PilotLamp,
+                    Description = lampLong,
+                    PartNumber = "XB4BVB3",
+                    LampDoNet = "DO_READY",
+                    ZeroNet = "0V",
+                    LampColor = "GN"
+                },
+                new D.OperatorDoorDeviceSpec
+                {
+                    DeviceTag = "=CELL01+D01-700SB3",
+                    Kind = D.OperatorDeviceKind.IlluminatedButton,
+                    Description = illumLong,
+                    PartNumber = "XB4BW33B5",
+                    PositiveNet = "24V",
+                    DiNet = "DI_RST",
+                    LampDoNet = "DO_RST",
+                    ZeroNet = "0V",
+                    LampColor = "GN"
+                },
+                new D.OperatorDoorDeviceSpec
+                {
+                    DeviceTag = "=CELL01+D01-700ES1",
+                    Kind = D.OperatorDeviceKind.EmergencyStop,
+                    Description = estopLong,
+                    PartNumber = "XB4BS8445",
+                    PositiveNet = "24V",
+                    DiNet = "DI_ES1",
+                    SecondDiNet = "DI_ES2"
+                }
+            }
+        };
+
+        var res = D.BuildOperatorAndDoorPages(project, cfg);
+        Assert(res.SchematicPages.Length >= 2, "Expected HMI on /700 and remaining controls across >= 1 additional page");
+
+        // 1. [MAJOR #10] /700 HMI: wrapped inside door location box, left labels preserved (NOT wiped by PositionDeviceBoxCrossReferences!),
+        //    and 20301 cross-reference placed strictly below 20100 part number.
+        var hmiPage = res.SchematicPages[0];
+        var hmiDoorBox = hmiPage.LocationBoxes.Single();
+        var hmiFn = hmiPage.Functions.Single(f => f.Name == "=CELL01+D01-700HMI1" && f.IsMainFunction);
+        string hmiFuncText = hmiFn.Properties.FUNC_TEXT.ToString();
+        Assert(hmiFuncText.IndexOf('\n') >= 0,
+            "Long 700HMI1 description must wrap across multiple lines on /700, got: " + hmiFuncText);
+        var hmiBoxed = (Eplan.EplApi.DataModel.EObjects.BoxedDevice)hmiFn;
+        double hmiBudget = Math.Max(16.0, (hmiBoxed.BottomLeft.X - 5.5) - (hmiDoorBox.BottomLeft.X + 4.0));
+        Assert(D.EstimateTextWidthMm(hmiFuncText, 2.0) <= hmiBudget + 1e-6,
+            "Every wrapped line of 700HMI1 FUNC_TEXT must stay inside cyan dashed +D01 border (w=" +
+            D.EstimateTextWidthMm(hmiFuncText, 2.0) + ", budget=" + hmiBudget + ")");
+        var hmi20010 = hmiFn.PropertyPlacements.SingleOrDefault(p => p.DisplayedProperty.AsInt == 20010);
+        var hmi20011 = hmiFn.PropertyPlacements.SingleOrDefault(p => p.DisplayedProperty.AsInt == 20011);
+        var hmi20100 = hmiFn.PropertyPlacements.SingleOrDefault(p => p.DisplayedProperty.AsInt == 20100);
+        var hmi20301 = hmiFn.PropertyPlacements.SingleOrDefault(p => p.DisplayedProperty.AsInt == 20301);
+        Assert(hmi20010 != null && hmi20011 != null && hmi20100 != null && hmi20301 != null,
+            "PositionDeviceBoxCrossReferences must NOT reset 700HMI1's ArrangeLeftLabels (20010/20011/20100) while adding 20301");
+        Assert(hmi20100.Location.Y < hmi20011.Location.Y - 2.8 - 1e-4,
+            "Multi-line 700HMI1 FUNC_TEXT must shift 20100 part number downward below all wrapped lines");
+        Assert(hmi20301.Location.Y < hmi20100.Location.Y - 1.5,
+            "700HMI1 20301 cross-reference (" + hmi20301.Location.Y + ") must sit strictly below 20100 (" + hmi20100.Location.Y + ")");
+
+        // 2. [MAJOR #10] StackLight: Tier 1 wrapped within door box; Tiers 2 & 3 use ONLY concise tier labels (never repeating device description).
+        var allSchFns = res.SchematicPages.SelectMany(p => p.Functions).ToArray();
+        var stackFns = allSchFns.Where(f => f.Name == "=CELL01+D01-700HL1").ToArray();
+        Assert(stackFns.Length == 3, "Expected 3 StackLight tier functions");
+        var stackMain = stackFns.Single(f => f.IsMainFunction);
+        var stackAux = stackFns.Where(f => !f.IsMainFunction).ToArray();
+        Assert(stackMain.Properties.FUNC_TEXT.ToString().IndexOf('\n') >= 0,
+            "StackLight Tier 1 long description must wrap across multiple lines");
+        Assert(stackAux.All(a => !a.Properties.FUNC_TEXT.ToString().Contains("报警信号塔灯")),
+            "StackLight Tiers 2 & 3 must NEVER repeat the full device description");
+        Assert(stackAux.Select(a => a.Properties.FUNC_TEXT.ToString()).SequenceEqual(new[] { "待机(黄)", "故障(红)" }),
+            "StackLight Tiers 2 & 3 must carry only concise tier labels 待机(黄) and 故障(红)");
+        Assert(stackAux.All(a => a.PropertyPlacements.Any(p => p.DisplayedProperty.AsInt == 20011)),
+            "StackLight Tiers 2 & 3 must place their concise 20011 tier text");
+
+        // 3. [MAJOR #10] Buttons/Selector/Lamp/Illuminated/EStop: wrapped strictly inside column width budget,
+        //    20100 shifted below wrapped lines, and schematic FUNC_TEXT preserved after /805 door layout build.
+        foreach (string tag in new[]
+        {
+            "=CELL01+D01-700SB1", "=CELL01+D01-700SB2", "=CELL01+D01-700SA1",
+            "=CELL01+D01-700HL2", "=CELL01+D01-700SB3", "=CELL01+D01-700ES1"
+        })
+        {
+            var pg = res.SchematicPages.Single(p => p.Functions.Any(f => f.Name == tag && f.IsMainFunction));
+            var fn = pg.Functions.Single(f => f.Name == tag && f.IsMainFunction);
+            var lb = pg.LocationBoxes.Single();
+            var colXs = pg.Functions
+                .Where(f => f is Eplan.EplApi.DataModel.EObjects.Terminal)
+                .Select(t => Math.Round(t.Location.X, 1))
+                .Distinct()
+                .OrderBy(x => x)
+                .ToArray();
+            double pagePitch = colXs.Length >= 2 ? (colXs[1] - colXs[0]) : 36.0;
+            double maxAllowedAt2mm = Math.Max(16.0, pagePitch - 10.0);
+            string txt = fn.Properties.FUNC_TEXT.ToString();
+            Assert(txt.IndexOf('\n') >= 0,
+                "Long schematic FUNC_TEXT on " + tag + " must stay wrapped after door build (got: " + txt + ")");
+            Assert(D.EstimateTextWidthMm(txt, 2.0) <= maxAllowedAt2mm + 1e-6,
+                "Every wrapped line on " + tag + " must stay <= colPitch-10 (" + maxAllowedAt2mm + "), got width " + D.EstimateTextWidthMm(txt, 2.0));
+            var pp11 = fn.PropertyPlacements.Single(p => p.DisplayedProperty.AsInt == 20011);
+            var pp100 = fn.PropertyPlacements.Single(p => p.DisplayedProperty.AsInt == 20100);
+            double renderedLeftEdge = fn.Location.X + pp11.Location.X - D.EstimateTextWidthMm(txt, pp11.Height);
+            Assert(renderedLeftEdge >= lb.BottomLeft.X + 2.0,
+                "Rendered FUNC_TEXT on " + tag + " must stay strictly inside +D01 LocationBox left border");
+            Assert(pp100.Location.Y < pp11.Location.Y - 2.8 - 1e-4,
+                "Wrapped FUNC_TEXT on " + tag + " must push 20100 part number downward below all wrapped lines");
+        }
+
+        // 4. [MAJOR #7] Door /805 PANP FUNC_TEXT: single-line <= 73.0 mm @ 1.50 mm font (verbatim for <= 32 chars, truncated with … for 44 chars).
+        var doorPans = res.DoorPage.Functions.Where(f => f.Symbol == "PANP").ToArray();
+        Assert(doorPans.Length == 8, "Expected 8 PANP article placements on /805, got " + doorPans.Length);
+        foreach (var pan in doorPans)
+        {
+            string panText = pan.Properties.FUNC_TEXT.ToString();
+            Assert(panText.IndexOf('\n') < 0, "Door PANP FUNC_TEXT must be single-line for legend table: " + pan.Name);
+            Assert(D.EstimateTextWidthMm(panText, 1.50) <= 73.0 + 1e-6,
+                "Door PANP FUNC_TEXT on " + pan.Name + " must stay <= 73.0 mm @ 1.50 mm font (got " + D.EstimateTextWidthMm(panText, 1.50) + ")");
+        }
+        var hmiPan = doorPans.Single(f => f.Name == "=CELL01+D01-700HMI1");
+        Assert(hmiPan.Properties.FUNC_TEXT.ToString() == hmiLong,
+            "21-char HMI description must remain verbatim in widened door legend");
+        var sb2Pan = doorPans.Single(f => f.Name == "=CELL01+D01-700SB2");
+        Assert(sb2Pan.Properties.FUNC_TEXT.ToString().EndsWith("…"),
+            "44-char extreme button description must truncate cleanly with ellipsis in door legend, got: " + sb2Pan.Properties.FUNC_TEXT.ToString());
+    }
+
     public static int Main(string[] args)
     {
-        string mode = args.Length > 0 ? args[0] : "";
-        string tempRoot = args.Length > 1 ? args[1] : Path.GetTempPath();
-        switch (mode)
+        try
         {
-            case "case01": Case01_FullDualOutput(tempRoot); break;
-            case "case02": Case02_PureLayoutMathPitchMarginsAndWrap(); break;
-            case "case03": Case03_DxfOverlayAndSelectiveModes(tempRoot); break;
-            case "case04": Case04_NegativeOverflowCollisionsAndDuplicates(tempRoot); break;
-            case "case05": Case05_CompactSheetExplicitTerminalsAndCustomRowGroups(tempRoot); break;
-            default: throw new ArgumentException("Unknown test case: " + mode);
+            string mode = args.Length > 0 ? args[0] : "";
+            string tempRoot = args.Length > 1 ? args[1] : Path.GetTempPath();
+            switch (mode)
+            {
+                case "case01": Case01_FullDualOutput(tempRoot); break;
+                case "case02": Case02_PureLayoutMathPitchMarginsAndWrap(); break;
+                case "case03": Case03_DxfOverlayAndSelectiveModes(tempRoot); break;
+                case "case04": Case04_NegativeOverflowCollisionsAndDuplicates(tempRoot); break;
+                case "case05": Case05_CompactSheetExplicitTerminalsAndCustomRowGroups(tempRoot); break;
+                case "case06": Case06_TallDoorEnvelopeDenseCalloutsAndAcSupply(tempRoot); break;
+                case "case07": Case07_LongDescriptionsSchematicWrapAndLegendFit(tempRoot); break;
+                default: throw new ArgumentException("Unknown test case: " + mode);
+            }
+            return 0;
         }
-        return 0;
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine(ex.GetType().FullName + ": " + ex.Message);
+            return 1;
+        }
     }
 }
 """
@@ -2096,7 +2731,13 @@ class OperatorAndDoorBuilderBehaviorTests(unittest.TestCase):
     def test_05_compact_sheet_explicit_terminals_and_custom_row_groups(self):
         self._run_case("case05")
 
-    def test_06_csharp5_syntax_and_zero_private_tokens(self):
+    def test_06_tall_door_envelope_dense_callouts_and_ac_supply(self):
+        self._run_case("case06")
+
+    def test_08_long_descriptions_schematic_wrap_and_legend_fit(self):
+        self._run_case("case07")
+
+    def test_07_csharp5_syntax_and_zero_private_tokens(self):
         text = SOURCE.read_text(encoding="utf-8")
         # Check interpolated strings (preceded by syntax delimiter, not regex end-of-line anchor "...$").
         self.assertNotRegex(text, r'(?:^|[\s(=,+\[:])\$\"')

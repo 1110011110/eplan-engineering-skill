@@ -57,9 +57,14 @@ namespace EplanEngineering.Runtime
         // Each row describes the two channels of one device. Contact paths need both
         // native pins per channel. Active outputs have a single signal pin per channel.
         private static readonly string[][] Channels = {
-            new[] { "S11", "S12", "S21", "S22" }, new[] { "11", "12", "21", "22" },
+            new[] { "S11", "S12", "S21", "S22" }, new[] { "S13", "S14", "S23", "S24" },
+            new[] { "T11", "T12", "T21", "T22" },
+            new[] { "11", "12", "21", "22" },
             new[] { "13", "14", "23", "24" }, new[] { "13", "14", "33", "34" },
             new[] { "OSSD1", "OSSD2" }, new[] { "STO1", "STO2" }, new[] { "STOA", "STOB" },
+            new[] { "F-DI0", "F-DI1" }, new[] { "F_DI0", "F_DI1" },
+            new[] { "H1", "H2" }, new[] { "SF1", "SF2" },
+            new[] { "IN1", "IN2" }, new[] { "Y1", "Y2" },
             new[] { "CH1", "CH2" }
         };
 

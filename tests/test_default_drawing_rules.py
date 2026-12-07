@@ -115,6 +115,14 @@ class DefaultDrawingRulesTests(unittest.TestCase):
         self.assertIs(defaults["ductCrossLine"], True)
         self.assertIs(defaults["safetyCompactLeftMiddleTop24VRail"], True)
 
+    def test_universal_device_codes_and_dc_voltages_documented(self):
+        codes = self.rules["drawing"]["deviceTag"]["codes"]
+        for code in ("QA", "FA", "FB", "FC", "CB", "KF", "BG", "PF", "GW", "DQ", "AQ"):
+            self.assertIn(code, codes, code)
+        self.assertEqual(self.rules["powerNumbering"]["supportedDcVoltagesV"], [12, 24, 48, 110])
+        self.assertEqual(self.rules["structure"]["fieldLocationPattern"], "f[0-9]{2}")
+        self.assertIs(self.rules["structure"]["customLocationNamesAllowed"], True)
+
 
 if __name__ == "__main__":
     unittest.main()

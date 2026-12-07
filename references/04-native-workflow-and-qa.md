@@ -30,7 +30,7 @@ python scripts/inspect_intake.py --workbook "<项目输入.xlsx>" --strict
 先运行 `install-skill.ps1 -Clients all -RunSetup` 准备匹配 EPLAN 的 CLI。[安装与配置](06-config-and-sync.md)
 
 1. `create-seed --from-eplan-base`（或可用 `.zw9`，旧版自动经临时副本升级并记 `baseUpgraded: true`）建空目录隔离工程，传 `--frame templates/frames/STANDARD_IEC_A4_LANDSCAPE.fn1 --apply-frame`、`--forms templates/forms/STANDARD_PANEL_4COL.f18` 及 `--author`/`--company`，重开核对图框、表单与标题栏。
-2. 运行 `scripts/resolve_parts.py`：只读模糊查本机 `.alk`/`.adb`（查断链 JPG）→ 查官方 Data Portal（`--check-2d`）。**若两处均无干净官方宏**，`resolve_parts.py` 返回退出码 `3`（`needs_user_decision`）、构造器抛出 `MISSING_VENDOR_MACRO_USER_DECISION_REQUIRED`，**AI 必须停下询问用户**（供官方 `.ema`/换型号、明确授权查手册后纯矢量手绘并传 `--user-approved-procedural` / `--allow-procedural-fallback`、或暂缓），**严禁静默降级手绘**。100% 闭合 `resolved-parts.json` 后用 `sync-articles` 或 `generate-pages` 绑定部件并核对 `/800` 第 4 列“类型号”。[部件解析](03-dataportal-sync.md)
+2. 运行 `scripts/resolve_parts.py`：只读多级模糊查本机 `.alk`/`.adb`（多库传 `--parts-db`，未命中核对 `localFuzzyCandidates` 与 `warnings`，查断链 JPG）→ 查官方 Data Portal（`--check-2d`）。**若两处均无干净官方宏**，`resolve_parts.py` 返回退出码 `3`（`needs_user_decision`）、构造器抛出 `MISSING_VENDOR_MACRO_USER_DECISION_REQUIRED`，**AI 必须停下询问用户**（供官方 `.ema`/换型号、明确授权查手册后纯矢量手绘并在 `resolve_parts.py` 传 `--user-approved-procedural` / 别名 `--allow-procedural-fallback`、在 `build-project-dsl` 传 `--allow-procedural-fallback`、或暂缓），**严禁静默降级手绘**。100% 闭合 `resolved-parts.json` 后用 `sync-articles` 或 `generate-pages` 绑定部件并核对 `/800` 第 4 列“类型号”。[部件解析](03-dataportal-sync.md)
 3. 缺原厂交换机原理图宏且**经用户明确授权离线手绘**时，运行 `create-2d-macro --representation schematic --category switch` 生成 `RT=1` 面板宏并将 `switchPortAnchors` 填入 `AutoNetwork`。[宏与锚点](05-eplan-api-playbook.md)
 4. 代表页原生回读与视觉验收均通过后扩展全套规划页。
 
@@ -46,14 +46,15 @@ python scripts/release_gate.py --project project.elk --plan project-spec.json --
 python scripts/release_gate.py --project project.elk --plan project-spec.json --launcher runtime/local-bin/EplanApiLauncher.exe --output-dir delivery --delivery-mode full-release --workbook intake.xlsx --eplan-check eplan-check.json
 ~~~
 
+- **如何提供 `--eplan-check eplan-check.json`（必填）**：在授权 EPLAN 宿主对同版工程执行原厂“检查项目（Check Project）”并导出消息报告（或由原厂 `Check` API / 消息管理 `XMsgActionExport` 导出后汇总），生成包含显式非负整数 `countsBySeverity.Error` 的 JSON（顶层或 `result` 内含 `{"countsBySeverity": {"Error": 0, "Warning": ...}, "messages": [...]}`）。`release_gate.py` 强制校验 `countsBySeverity.Error == 0` 且同步纳入交付归档证据；无 R01 工作簿时 `full-release` 可配合 `--bom-json` 或 `--allow-no-workbook` 完成 JSON BOM 对账。
 - **安装板与标准符号红线**：安装板器件必用原生 `PANP` 与四列嵌入式 `ReportBlock`；严禁 `G.Rectangle`、`G.Line`、`G.Text` 假表或以“其余 XX 件详见汇总表”截断（`fakeGraphicPanelOrLegend` 拦截），超板按柜分板或建原生续页。断路器、接触器、继电器、电机、阀、按钮、灯、传感器必用原生 IEC 符号，空白 `Blackbox` 替代触发 `blackboxStandardDeviceAbuse`（电源/驱动/PLC/网络及在 `blackboxInterfaces` 声明至少 4 实连针的 `encoder-interface`/`multi-pin-interface` 除外）。
-- **硬性交付回执契约**：最终回复必列 `release_gate.py` 与 `release-gate.json` 退出码（须为 `0`）、原生设计页数与连接数、各柜 `/800` `PANP` 数量与覆盖率、原厂 `Error` 计数、高密几何门禁及高清 PNG 逐页复核结论。报错须回源修复重跑，严禁改名“审图草稿”或降档交差。
+- **反早停闭环与硬性交付回执契约**：除显式决策门（缺宏询问、模式 B 二选一或关键需求缺失）外，回答用户追问、解决单步报错或完成代表页后必须立即续跑至 `release_gate.py` 退出码 `0` 与逐页 PNG 实查完成，严禁答完追问就中途收尾。最终回复必列 `release_gate.py` 与 `release-gate.json` 退出码（须为 `0`）、原生设计页数与连接数、各柜 `/800` `PANP` 数量与覆盖率、原厂 `Error` 计数、高密几何门禁、实查高清 PNG 页数及逐页复核结论/签核（纯文本环境附 `--redline-dir` JSON 坐标与原厂明细证据）。报错须回源修复重跑，严禁改名“审图草稿”或降档交差。
 
 ### 双引擎的输入和验收
 
-对照[九张参考标杆图](../examples/r05-reference/README.md)，`v2.6.0` 全链路通用构造器默认直接输出 R05 工业标杆视觉（`/2` 防重叠走线+汇总框、`/10` 下进线+警示框、`/20` 左 AC 空开+PSU+双序梳斜杠线规+右说明、`/50` 分区驱动+双束线+现场盒+线束核对、`/105` 原厂 `RT=1`+粗框卡、`/150` 双区 I/O+右电源针、`/200` 现场回路+右说明、`/600` 左中安全继电器+顶 24V+右竖 STO+说明、`/800` 原厂 `RT=6`+40×60 斜叉线槽+导轨+交错项号、`/805` 门板 DXF+装配说明）。按需三选一：
+对照[九张参考标杆图](../examples/r05-reference/README.md)，`v2.6.0` 起全链路通用构造器默认直接输出 R05 工业标杆视觉（`/2` 防重叠走线+汇总框、`/10` 下进线+警示框、`/20` 左 AC 空开+PSU+双序梳斜杠线规+右说明、`/50` 分区驱动+双束线+现场盒+线束核对、`/105` 原厂 `RT=1`+粗框卡、`/150` 双区 I/O+右电源针、`/200` 现场回路+右说明、`/600` 左中安全继电器+顶 24V+右竖 STO+说明、`/800` 原厂 `RT=6`+40×60 斜叉线槽+导轨+交错项号、`/805` 门板 DXF+装配说明）。出图前均可用 `scripts/check_blueprint.py` 做离线预检（同时支持 `project-blueprint.json` 与 `project-spec.json`），按需三选一：
 
-1. **免 C# 蓝图总编排（`build-project-dsl`，通用/轻量及纯文本模型首选）**：[compile_r01_to_blueprint.py](../scripts/compile_r01_to_blueprint.py) 或[项目蓝图模板](../templates/project-blueprint.example.json)生成纯 JSON，运行 `EplanApiLauncher.exe build-project-dsl project-blueprint.json working.elk blueprint-report.json`，零 C# 5 样板一键调度全套构造器、自动星源平衡与标准报表。
+1. **免 C# 蓝图总编排（`build-project-dsl`，通用/轻量及纯文本模型首选）**：[compile_r01_to_blueprint.py](../scripts/compile_r01_to_blueprint.py) 或[项目蓝图模板](../templates/project-blueprint.example.json)生成纯 JSON，运行 `EplanApiLauncher.exe build-project-dsl project-blueprint.json working.elk blueprint-report.json --resolved-parts resolved-parts.json --macro-dir macros_2d`（缺原厂宏且获用户明确授权时才允许追加 `--allow-procedural-fallback`），零 C# 5 样板一键调度全套构造器、自动星源平衡与标准报表。
 2. **标准页规格批量生成（`generate-pages`）**：`compile_intake_to_spec.py --layout-mode auto` 编译 `project-spec.json`，运行 `generate-pages working.elk project-spec.json generation.json`（用 `--pages` 先验单页，替换已有页需 `replaceExisting`；默认生成前备份，`--macro-cache` 可复用偏移）。[工程规格示例](../templates/project-spec.example.json)
 3. **定制 C# 5 构建器（`run-builder`）**：优先基于[通用构造器六页标杆](../examples/r05-constructor-builder.cs)调用 `EplanSchematicDsl`（见[构造器与积木](07-dsl-circuit-blocks.md)），底层微调对照[完整六页构建器](../examples/r05-full-reference-builder.cs) `R05FullReferenceBuilder`，运行 `run-builder BUILDER.cs working.elk report.json`。
 
@@ -82,7 +83,7 @@ python scripts/compile_intake_to_spec.py --workbook intake.xlsx --layout-mode au
 
 ### 五类标准页示范
 
-复制[示例规格](../templates/project-spec.example.json)至隔离零页工作副本，设实际 A4 横向图框，备妥 `local-macros/xb008-schematic.ema`（`RT=1` F 变体）及 RXG12BD/EM DT16/XB008 `RT=6` A 变体宏，依次执行并全部返回 `0`：
+复制[示例规格](../templates/project-spec.example.json)至隔离零页工作副本，设实际 A4 横向图框，优先经 `resolve_parts.py` 取得原厂 `.ema` 备妥 `local-macros/xb008-schematic.ema`（`RT=1` F 变体）及 RXG12BD/EM DT16/XB008 `RT=6` A 变体宏（仅在 `resolve_parts.py` 返回 `needs_user_decision` 且获用户明确授权后，方可离线生成自绘宏替代），依次执行并全部返回 `0`：
 
 ~~~powershell
 EplanApiLauncher.exe generate-pages working.elk demo-spec.json generation.json

@@ -220,5 +220,96 @@ class LocalSettingsTests(unittest.TestCase):
                     self.assertEqual(report["region"], "global")
 
 
+class BrandExpansionAndCaseInsensitiveMatchTests(unittest.TestCase):
+    def test_brand_codes_cover_over_forty_industrial_brands_and_normalize_suffixes(self):
+        canonical_brands = set(matcher.BRAND_CODES.values())
+        self.assertGreaterEqual(len(canonical_brands), 40)
+        expected_pairs = (
+            ("Siemens AG", "SIE"),
+            ("西门子（中国）有限公司", "SIE"),
+            ("Schneider Electric Co., Ltd.", "SE"),
+            ("Phoenix Contact GmbH & Co. KG", "PXC"),
+            ("Rockwell Automation, Inc.", "AB"),
+            ("Allen-Bradley", "AB"),
+            ("RA", "AB"),
+            ("Mitsubishi Electric Automation", "MIT"),
+            ("Keyence Corporation", "KEY"),
+            ("SMC Corporation", "SMC"),
+            ("Festo SE & Co. KG", "FESTO"),
+            ("FES", "FESTO"),
+            ("Beckhoff Automation GmbH", "BEC"),
+            ("Weidmüller GmbH", "WEI"),
+            ("Eaton Electric", "EAT"),
+            ("正泰电器股份有限公司", "CHINT"),
+            ("Delixi Electric Ltd.", "DLX"),
+            ("Delta Electronics, Inc.", "DEL"),
+            ("Yaskawa Electric Corporation", "YAS"),
+            ("SICK AG", "SICK"),
+            ("ifm electronic GmbH", "IFM"),
+            ("Turck GmbH", "TURCK"),
+            ("Pepperl+Fuchs GmbH", "PF"),
+            ("Wieland Electric GmbH", "WIE"),
+            ("HARTING Technology Group", "HAR"),
+            ("Moxa Inc.", "MOXA"),
+            ("SEW-EURODRIVE GmbH", "SEW"),
+            ("Danfoss A/S", "DAN"),
+            ("B&R Industrial Automation GmbH", "BR"),
+            ("Panasonic Electric", "PAN"),
+            ("Fuji Electric Co., Ltd.", "FUJI"),
+            ("Finder", "FIN"),
+            ("IDEC Corporation", "IDEC"),
+            ("Legrand", "LEG"),
+            ("Autonics", "AUT"),
+            ("LS Electric", "LS"),
+            ("Mean Well Enterprises Co., Ltd.", "MW"),
+            ("MWP", "MW"),
+            ("明纬", "MW"),
+        )
+        for raw, expected in expected_pairs:
+            with self.subTest(raw=raw):
+                self.assertEqual(matcher.normalize_brand(raw, matcher.BRAND_CODES), expected)
+        self.assertIsNone(matcher.normalize_brand("Unknown Vendor Ltd.", matcher.BRAND_CODES))
+
+    def test_apply_match_aligns_mw_mwp_ab_ra_festo_and_corporate_suffixes(self):
+        cases = (
+            ("Mean Well", "MWP", "MWP.NDR-120-24"),
+            ("MW", "MWP", "MWP.NDR-120-24"),
+            ("MWP", "MW", "MW.NDR-120-24"),
+            ("Rockwell Automation, Inc.", "RA", "RA.1756-L81E"),
+            ("Allen-Bradley", "AB", "AB.1756-L81E"),
+            ("Festo GmbH", "FES", "FES.VTUG-10"),
+            ("Siemens AG", "SIE", "SIE.6ES7515-2AM02-0AB0"),
+        )
+        for manufacturer, portal_code, part_nr in cases:
+            with self.subTest(manufacturer=manufacturer, portal_code=portal_code):
+                item = {"requestedModel": "M123", "manufacturer": manufacturer, "sourceKind": "formal"}
+                result = {"candidates": [{"portalId": 101, "partNumber": part_nr, "manufacturerCode": portal_code}]}
+                matcher.apply_match(item, result, matcher.BRAND_CODES)
+                self.assertEqual(item["matchStatus"], "matched")
+                self.assertEqual(item["portalId"], 101)
+                self.assertTrue(item["eligibleForProject"])
+
+        unknown_item = {"requestedModel": "M123", "manufacturer": "Mystery Controls Ltd.", "sourceKind": "formal"}
+        matcher.apply_match(
+            unknown_item,
+            {"candidates": [{"portalId": 102, "partNumber": "SIE.M123", "manufacturerCode": "SIE"}]},
+            matcher.BRAND_CODES,
+        )
+        self.assertEqual(unknown_item["matchStatus"], "manufacturer_requires_review")
+
+    def test_normalize_matches_is_case_insensitive_and_whitespace_tolerant(self):
+        rows = [
+            {"partid": 501, "partnr": "SE.LC1D09BD", "ordernr": "lc1d09bd ", "typenr": "LC1D09BD", "data_supplier": "SE"},
+            {"partid": 502, "partnr": "SE.LC1D09BD-EXTRA", "ordernr": "LC1D09BD-EXTRA", "data_supplier": "SE"},
+        ]
+        matched = matcher.normalize_matches("  LC1D09BD ", rows, "GET", 200)
+        self.assertEqual(len(matched["candidates"]), 1)
+        self.assertEqual(matched["candidates"][0]["portalId"], 501)
+        self.assertEqual(matched["rejectedNonExactCount"], 1)
+
+        lower_query = matcher.normalize_matches("se.lc1d09bd", rows, "GET", 200)
+        self.assertEqual([c["portalId"] for c in lower_query["candidates"]], [501])
+
+
 if __name__ == "__main__":
     unittest.main()

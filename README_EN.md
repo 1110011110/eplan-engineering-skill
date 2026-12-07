@@ -4,11 +4,12 @@
 
 An agent skill for industrial electrical engineering in EPLAN: configurable A4 drawing defaults, R01 project intake, strict parts & 2D macro resolution, native API constructors, and automated PDF delivery gates. [中文说明](README.md)
 
-## Workflow & What's New in v2.6.0
+## Workflow & What's New in v2.7.0 / v2.6.0
 
+- **Universal Generality & Cross-Machine Portability (`v2.7.0`)**: Removed hardcoded project assumptions across constructors and preflight gates (supporting 12/24/48/110 V DC rails, IEC 81346 protection prefixes, custom cabinet/field location codes, dual-schema `check_blueprint.py` validation for both `project-blueprint.json` and `project-spec.json`, and JSON BOM release reconciliation); added multi-tier local fuzzy matching (`localFuzzyCandidates`) in `resolve_parts.py`; hardened Windows installation & runtime bootstrap (filtering WindowsApps Python stubs, tolerating OneDrive-redirected user profiles, PS 5.1 stderr safety, and air-gapped offline `pip` resilience); and added an **anti-early-stop closure rule** plus explicit PNG count/sign-off receipts in `SKILL.md`.
 - **R05 Industrial Benchmark as Default**: Full-lifecycle universal constructors default directly to the [nine R05 visual benchmark drawings](examples/r05-reference/README.md) (`/2` anti-overlap routing + summary box, `/10` bottom-up inlet + lightning warning box, `/20` left AC breaker + vendor `RT=1` PSU + dual sequential combs with slash wire-gauge markers + right engineering notes, `/50` partitioned servo/drive + dual bundled harnesses + field box + harness check notes + composite cable-core protection, `/105` vendor `RT=1` silkscreen de-overlap + thick-framed peer cards, `/150` dual zone boxes + right-side power pins, `/200` field loops + right notes, `/600` compact safety relay + top 24 V rail + right vertical STO outputs, `/800` PXF 1.23 & nested-Group vendor `RT=6` + 40×60 diagonal-cross wire ducts + DIN rails + alternating item numbers, `/805` door DXF + assembly notes).
-- **Strict No-Silent-Fallback Gate**: `resolve_parts.py` (exit code `3`, `0` `.ema` written) and `build-project-dsl` (preflight + atomic `0`-page rollback) disable silent procedural fallback by default; missing parts require explicit user decision, and pure-vector drawing runs only with explicit `--user-approved-procedural` / `--allow-procedural-fallback`.
-- **Slimmed `SKILL.md` & Verified Runtime**: [SKILL.md](SKILL.md) trimmed to **66 lines / 8.45 KB (-55%)**; deterministic `v2.6.0` runtime verified across 5 EPLAN 2027/2025 C# 5 compiler targets, `460` unit tests, and 7/7 independent live EPLAN 2027.0.3 QA gates (see [CHANGELOG.md](CHANGELOG.md) and [BUILD_PROVENANCE.md](runtime/prebuilt/eplan2027/BUILD_PROVENANCE.md)).
+- **Strict No-Silent-Fallback Gate**: `resolve_parts.py` (exit code `3`, `0` `.ema` written) and `build-project-dsl` (preflight + atomic `0`-page rollback) disable silent procedural fallback by default; missing parts require explicit user decision, and pure-vector drawing runs only with explicit `resolve_parts.py --user-approved-procedural` (alias `--allow-procedural-fallback`) or `build-project-dsl --allow-procedural-fallback`.
+- **Concise `SKILL.md` & Verified Runtime**: [SKILL.md](SKILL.md) stays within **67 lines / 9.0 KB**; see [CHANGELOG.md](CHANGELOG.md) and [BUILD_PROVENANCE.md](runtime/prebuilt/eplan2027/BUILD_PROVENANCE.md) for full release and provenance records.
 
 For legacy redraws, pre-extract a source manifest with `extract_legacy_pdf.py`. For new designs, start from R01. General and text-only models should prefer the Zero-C# declarative blueprint orchestrator (`compile_r01_to_blueprint.py` + `build-project-dsl`); `generate-pages` and C# 5 `run-builder` remain available and share the same release gate.
 
@@ -38,6 +39,9 @@ Run the [cross-client installer](install-skill.ps1) from the skill source folder
 ~~~powershell
 .\install-skill.ps1 -Clients all -DryRun
 .\install-skill.ps1 -Clients all -RunSetup
+# If default Windows ExecutionPolicy is Restricted, run with process-scoped Bypass:
+powershell -NoProfile -ExecutionPolicy Bypass -File .\install-skill.ps1 -Clients all -DryRun
+powershell -NoProfile -ExecutionPolicy Bypass -File .\install-skill.ps1 -Clients all -RunSetup
 ~~~
 
 | Client | `-Clients` | Default skill directory |
@@ -49,8 +53,8 @@ Run the [cross-client installer](install-skill.ps1) from the skill source folder
 `-RunSetup` detects EPLAN 2025/2026/2027 (preferring checksum-verified first-party prebuilt binaries on 2027 and compiling from source on 2025/2026; see [setup.ps1](setup.ps1) · [Build provenance](runtime/prebuilt/eplan2027/BUILD_PROVENANCE.md)). Register optional company masters (`.zw1`/`.zw9`), frames (`.fn1`), and `.alk`/`.adb` libraries with [init_local_config.py](scripts/init_local_config.py) ([Configuration guide](references/06-config-and-sync.md)):
 
 ~~~powershell
-python scripts/init_local_config.py --auto --template $companyMaster --frame $companyFrame --parts-database $companyParts --output "$PWD/engineering-config.local.json"
-python scripts/preflight_env.py --config "$PWD/engineering-config.local.json"
+python scripts/init_local_config.py --auto --template $companyMaster --frame $companyFrame --parts-database $companyParts --output "$PWD/.eplan-skill.local.json"
+python scripts/preflight_env.py --config "$PWD/.eplan-skill.local.json"
 ~~~
 
 **Zero-dependency cold start**: (1) `create-seed --from-eplan-base` with `--frame templates/frames/STANDARD_IEC_A4_LANDSCAPE.fn1 --apply-frame` and `--forms templates/forms/STANDARD_PANEL_4COL.f18`; (2) run `resolve_parts.py` to close `resolved-parts.json` (on exit code `3` / `needs_user_decision`, stop and ask the user — pass `--user-approved-procedural` / `--allow-procedural-fallback` or call `create-2d-macro` ONLY after explicit user approval), then bind articles with `sync-articles` and check column 4 on `/800`; (3) verify a representative page before expanding and running native + PDF gates. [Full cold-start workflow](references/04-native-workflow-and-qa.md)
@@ -61,15 +65,16 @@ python scripts/preflight_env.py --config "$PWD/engineering-config.local.json"
 python scripts/extract_legacy_pdf.py legacy.pdf --output-dir extracted
 python scripts/generate_intake_template.py --output intake.xlsx
 python scripts/resolve_parts.py --workbook intake.xlsx --output resolved-parts.json --region cn --macro-out-dir macros_2d
-# Pass --user-approved-procedural ONLY after the user explicitly authorizes datasheet-based vector drawing
+# Pass --user-approved-procedural (alias --allow-procedural-fallback) ONLY after the user explicitly authorizes datasheet-based vector drawing
 python scripts/partscheck_match.py --model NDR-120-24 --brand MW --check-2d --concurrency 6 --cache-file ../part-metadata.local.json --cache-ttl-hours 24
 python scripts/query_catalog.py --brand INO --category harness
 python scripts/inspect_intake.py --workbook intake.xlsx --check-refs --strict
 python scripts/compile_intake_to_spec.py --workbook intake.xlsx --output project-spec.json
 python scripts/compile_r01_to_blueprint.py --workbook intake.xlsx --output project-blueprint.json
+python scripts/check_blueprint.py --spec project-blueprint.json
 .\runtime\local-bin\EplanApiLauncher.exe create-seed approved-master.zw1 working --keep-pages '=DEMO+c01/1'
 .\runtime\local-bin\EplanApiLauncher.exe probe-geometry working/approved-master.elk geometry.json
-.\runtime\local-bin\EplanApiLauncher.exe build-project-dsl project-blueprint.json working/approved-master.elk blueprint-report.json
+.\runtime\local-bin\EplanApiLauncher.exe build-project-dsl project-blueprint.json working/approved-master.elk blueprint-report.json --resolved-parts resolved-parts.json --macro-dir macros_2d
 .\runtime\local-bin\EplanApiLauncher.exe generate-pages working/approved-master.elk project-spec.json generation.json --pages '=DEMO+c01/20'
 .\runtime\local-bin\EplanApiLauncher.exe verify-all working/approved-master.elk verification
 .\runtime\local-bin\EplanApiLauncher.exe verify-panel-form working/approved-master.elk panel-form.json
@@ -78,7 +83,7 @@ python scripts/compile_r01_to_blueprint.py --workbook intake.xlsx --output proje
 python scripts/normalize_2d_macro.py --check device.ema
 python scripts/diff_bom_procurement.py --inspect verification/inspect.json --workbook intake.xlsx --output procurement.json
 .\runtime\local-bin\EplanApiLauncher.exe build-reports working/approved-master.elk release --backup-zw1 --verify-restore --export-pdf
-python scripts/release_gate.py --project working/approved-master.elk --plan project-spec.json --launcher runtime/local-bin/EplanApiLauncher.exe --output-dir delivery --delivery-mode full-release --workbook intake.xlsx
+python scripts/release_gate.py --project working/approved-master.elk --plan project-spec.json --launcher runtime/local-bin/EplanApiLauncher.exe --output-dir delivery --delivery-mode full-release --workbook intake.xlsx --eplan-check eplan-check.json
 python scripts/qa_pdf_visual.py verification/project.pdf --workers auto --redline-dir verification/redlines --output verification/visual.json
 python scripts/package_release.py --release-dir release --output-zip release.zip
 python scripts/inspect_release.py --release-dir delivery/deliverables --archive delivery/release.zip --delivery-mode full-release

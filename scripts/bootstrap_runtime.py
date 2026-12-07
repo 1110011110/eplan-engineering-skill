@@ -30,8 +30,13 @@ NATIVE = frozenset({
     "MergeOperations.dll", "BackupActionOperations.dll",
 })
 API = PREBUILT["eplan2027"] - (NATIVE | {BRIDGE})
-PACKAGES = {"openpyxl": "openpyxl", "PyMuPDF": "pymupdf"}
+PACKAGES = {"openpyxl": ("openpyxl",), "PyMuPDF": ("pymupdf", "fitz")}
 IS_WINDOWS = os.name == "nt"
+
+
+def has_python_package(modules: str | tuple[str, ...]) -> bool:
+    names = (modules,) if isinstance(modules, str) else modules
+    return any(importlib.util.find_spec(module) is not None for module in names)
 
 
 def options(argv=None):
@@ -68,7 +73,7 @@ def plan_install(args, root: Path = SKILL_ROOT) -> dict:
         for message in inventory["blockers"]:
             if "differs" in message:
                 blockers.append(message)
-    missing = [name for name, module in PACKAGES.items() if importlib.util.find_spec(module) is None]
+    missing = [name for name, modules in PACKAGES.items() if not has_python_package(modules)]
     if missing and not args.install_python_deps:
         blockers.append("Install " + ", ".join(missing) + " or pass --install-python-deps.")
 
@@ -86,7 +91,7 @@ def plan_install(args, root: Path = SKILL_ROOT) -> dict:
     powershell = shutil.which("powershell") or shutil.which("pwsh")
     dotnet = shutil.which("dotnet")
     roslyn = None
-    if year == "2027" and method == "build" and dotnet:
+    if year in preflight_env.TESTED_VERSIONS and method == "build" and dotnet:
         sdk_root = Path(dotnet).resolve().parent / "sdk"
         candidates = list(sdk_root.glob("*/Roslyn/bincore/csc.dll"))
         if candidates:
@@ -109,6 +114,7 @@ def plan_install(args, root: Path = SKILL_ROOT) -> dict:
         "projectCommands": ["create-seed", "generate-pages", "verify-all", "verify-panel-form",
                             "build-reports", "render-dxf", "create-2d-macro", "run-builder",
                             "build-project-dsl"],
+        "warnings": [],
         "blockers": blockers,
     }
 
@@ -153,7 +159,21 @@ def write_config(plan: dict):
 
 def install(plan: dict, root: Path = SKILL_ROOT):
     if plan["missingPythonPackages"]:
-        run([sys.executable, "-m", "pip", "install", *plan["missingPythonPackages"]])
+        try:
+            run([sys.executable, "-m", "pip", "install", *plan["missingPythonPackages"]])
+        except (OSError, RuntimeError) as error:
+            message = (
+                f"Optional Python dependency install failed ({error}); "
+                "continuing native EplanApiLauncher.exe deployment. "
+                f"Install {', '.join(plan['missingPythonPackages'])} manually before running Excel or PDF QA scripts."
+            )
+            plan.setdefault("warnings", []).append(message)
+            plan["pythonDepsInstalled"] = False
+            print(f"WARNING: {message}", file=sys.stderr)
+        else:
+            plan["pythonDepsInstalled"] = True
+    else:
+        plan["pythonDepsInstalled"] = True
     destination = Path(plan["destination"])
     if destination.is_symlink() or not destination.resolve().is_relative_to(root):
         raise ValueError("The runtime destination must stay inside the repository.")

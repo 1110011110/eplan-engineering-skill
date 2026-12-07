@@ -503,6 +503,13 @@ namespace EplanEngineering.Runtime
             double spacing = 2.8, double height = 1.6)
         {
             function.LeftLabelOffset = new PointD(left, top);
+            foreach (var old in function.PropertyPlacements.Where(p =>
+                p.DisplayedProperty.AsInt == 20010 || p.DisplayedProperty.AsInt == 20011 || p.DisplayedProperty.AsInt == 20100).ToArray())
+                old.Remove();
+            EplanApiToolkit.AppendProperty(function, new AnyPropertyId { AsInt = 20010 }, new PointD(left, top), height, G.TextBase.JustificationType.TopRight);
+            EplanApiToolkit.AppendProperty(function, Properties.Function.FUNC_TEXT, new PointD(left, top - spacing), height, G.TextBase.JustificationType.TopRight);
+            if (!String.IsNullOrWhiteSpace(function.PartNumber))
+                EplanApiToolkit.AppendProperty(function, new AnyPropertyId { AsInt = 20100, Index = 1 }, new PointD(left, top - 2 * spacing), height, G.TextBase.JustificationType.TopRight);
         }
 
         public static Function AddSolenoidValve(Page page, string fullTag, PointD origin,
@@ -1672,6 +1679,299 @@ public static class PlcAndAnalogTests
             "PlacePowerPinsOnRight=false must place non-FE power pins on left");
     }
 
+    private static void TestV270PlcUniversalGenerality()
+    {
+        // 1. Long Chinese descriptions wrap + long Rockwell PLCCP addresses shrink + PlacePlugGroupHeaders sit INSIDE PLCC!
+        //    Also interleaved captioned/uncaptioned cyan boxes NEVER overlap and exclude RelayContactX,
+        //    and 3 distinct lower common nets allocate 3 strictly distinct Y rails (zero short-circuit!).
+        var channels = new List<D.PlcChannelSpec>();
+        for (int i = 0; i < 6; i++)
+        {
+            channels.Add(new D.PlcChannelSpec
+            {
+                Role = D.PlcChannelRole.DigitalInput,
+                Plug = "X10",
+                Pin = (i + 1).ToString(CultureInfo.InvariantCulture),
+                Address = "Local:1:I.Pt0" + i.ToString(CultureInfo.InvariantCulture) + "_Input_Data",
+                Description = "自动生产线主上料光电开关到位检测信号" + (i + 1).ToString(CultureInfo.InvariantCulture),
+                FieldKind = D.PlcFieldDeviceKind.PushButtonNO,
+                FieldDeviceTag = "=V27+F1-150SB" + (i + 1).ToString(CultureInfo.InvariantCulture),
+                TerminalNumber = (i + 1).ToString(CultureInfo.InvariantCulture),
+                CommonNet = "24V01",
+                FieldBoxCaption = (i == 2 || i == 3) ? "中段按钮盒" : null
+            });
+        }
+        // 4 lower DO channels with 3 distinct common nets (0V01, 0V02, 24VAC_N) + 1 RelayCoil auxiliary contact!
+        string[] lowerCommons = { "0V01", "0V02", "24VAC_N", "0V01" };
+        for (int i = 0; i < 4; i++)
+        {
+            channels.Add(new D.PlcChannelSpec
+            {
+                Role = D.PlcChannelRole.DigitalOutput,
+                Plug = "X20",
+                Pin = (i + 1).ToString(CultureInfo.InvariantCulture),
+                Address = "Local:2:O.Pt0" + i.ToString(CultureInfo.InvariantCulture) + "_Output_Data",
+                Description = "高密度多工位气动电磁阀输出驱动回路" + (i + 1).ToString(CultureInfo.InvariantCulture),
+                FieldKind = i == 3 ? D.PlcFieldDeviceKind.RelayCoil : D.PlcFieldDeviceKind.SolenoidValve,
+                FieldDeviceTag = "=V27+C1-150KA" + (i + 1).ToString(CultureInfo.InvariantCulture),
+                TerminalNumber = (10 + i).ToString(CultureInfo.InvariantCulture),
+                CommonNet = lowerCommons[i],
+                OutputContactPageNet = i == 3 ? "24V03" : null,
+                RelayContactTargetNet = i == 3 ? "RUN_CMD" : null
+            });
+        }
+
+        var cfg = new D.PlcStationConfig
+        {
+            Plant = "V27",
+            Location = "C1",
+            FieldLocation = "F1",
+            StartPageNumber = 150,
+            PlcTag = "=V27+C1-150PLC1",
+            PlcDescription = "Mixed Controller",
+            StripTag = "=V27+C1-150XT1",
+            MaxColumnPitchMm = 24,
+            UpperZoneCaption = "通用输入区",
+            LowerZoneCaption = "长中文下排输出驱动区域说明用于验证不吞并右侧继电器触点列",
+            Channels = channels.ToArray()
+        };
+        var slices = D.PlanPlcPagination(cfg);
+        var proj = new Project();
+        D.BuildPlcPages(proj, cfg);
+        var pg = proj.Pages[0];
+        var sl = slices[0];
+        VerifyPlccpLabelsInset(pg, sl);
+
+        // Verify long Chinese descriptions wrapped with newline on field devices
+        var fieldBtns = pg.Placed.OfType<Function>().Where(f => f.Symbol == "SSD").ToArray();
+        Check(fieldBtns.Length == 6 && fieldBtns.All(b => b.Description != null && b.Description.Contains("\n")),
+            "Long Chinese DI descriptions must wrap cleanly inside column pitch");
+
+        // Verify long Rockwell PLCCP addresses shrank font height below nominal 1.4 mm
+        var addrLbls = pg.Placed.OfType<Function>().Where(f => f.Symbol == "PLCCP")
+            .SelectMany(f => f.PropertyPlacements.Where(p => p.IsVisible && !p.Removed && p.DisplayedProperty.AsInt == 20401))
+            .ToArray();
+        Check(addrLbls.Length == 10 && addrLbls.All(p => p.Height < 1.39),
+            "Long Rockwell PLCCP addresses must auto-shrink height below 1.4 mm to prevent wire/column collisions");
+
+        // Verify PlacePlugGroupHeaders sit strictly INSIDE PLCC [BoxBottom, BoxTop] clear of external channel wires!
+        var plugHdrs = pg.ZoneLabels.Where(t => t.Value.StartsWith("X10") || t.Value.StartsWith("X20")).ToArray();
+        Check(plugHdrs.Length == 2 && plugHdrs.All(t => t.Location.Y > sl.BoxBottom && t.Location.Y < sl.BoxTop),
+            "PlacePlugGroupHeaders must sit strictly inside PLCC top/bottom edges clear of vertical channel wires");
+
+        // Verify 3 distinct lower common nets got 3 strictly distinct Y coordinates (zero short-circuit!)
+        var lowerRailIps = pg.Placed.OfType<InterruptionPoint>()
+            .Where(ip => ip.Direction == "Left" && (ip.Name == "0V01" || ip.Name == "0V02" || ip.Name == "24VAC_N"))
+            .ToArray();
+        Check(lowerRailIps.Length == 3 && lowerRailIps.Select(ip => Math.Round(ip.Location.Y, 2)).Distinct().Count() == 3,
+            "3 distinct lower common nets must occupy 3 strictly distinct Y rails (zero short-circuit)");
+        Check(lowerRailIps.All(ip => ip.Location.Y >= cfg.AreaBottom + cfg.GridMm - 0.01),
+            "All lower common rails must stay >= AreaBottom + GridMm");
+
+        // Verify interleaved upper cyan boxes (SIDE [0..1], FIELD [2..3], SIDE [4..5]) are strictly non-overlapping (>= 4 mm aisle)!
+        Func<string, double[]> parseRect = s =>
+        {
+            var body = s.Substring("RECT:".Length);
+            var parts = body.Split(new[] { "->" }, StringSplitOptions.None);
+            var p1 = parts[0].Split(',');
+            var p2 = parts[1].Split(',');
+            return new[]
+            {
+                Double.Parse(p1[0], CultureInfo.InvariantCulture),
+                Double.Parse(p1[1], CultureInfo.InvariantCulture),
+                Double.Parse(p2[0], CultureInfo.InvariantCulture),
+                Double.Parse(p2[1], CultureInfo.InvariantCulture)
+            };
+        };
+        var upperBoxes = new List<Tuple<double, double>>();
+        foreach (var lb in pg.Placed.OfType<LocationBox>())
+            if (lb.BottomLeft.Y > sl.BoxTop) upperBoxes.Add(Tuple.Create(lb.BottomLeft.X, lb.TopRight.X));
+        foreach (var g in pg.Graphics.Where(s => s.StartsWith("RECT:")))
+        {
+            var r = parseRect(g);
+            if (r[1] > sl.BoxTop) upperBoxes.Add(Tuple.Create(r[0], r[2]));
+        }
+        upperBoxes = upperBoxes.OrderBy(b => b.Item1).ToList();
+        Check(upperBoxes.Count == 3, "Interleaved uncaptioned/captioned/uncaptioned channels must partition into 3 cyan boxes, got " + upperBoxes.Count);
+        for (int b = 1; b < upperBoxes.Count; b++)
+            Check(upperBoxes[b].Item1 >= upperBoxes[b - 1].Item2 + 3.9,
+                "Adjacent cyan boxes must maintain >= 4 mm clearance without overlap");
+
+        // Verify lower cyan box excludes RelayContactX!
+        double relayContactX = sl.RelayContactX.First(x => x > 0.0);
+        var lowerRects = pg.Graphics.Where(s => s.StartsWith("RECT:")).Select(parseRect).Where(r => r[3] < sl.BoxBottom).ToArray();
+        Check(lowerRects.Length == 1 && lowerRects[0][2] <= relayContactX - 9.9,
+            "Lower cyan zone box must exclude RelayContactX");
+
+        // 2. PLC module I/O role validation (heuristic DI-only + explicit AllowedRoles + AllowMixedIoOverride)
+        ExpectArgumentFailure(() => D.PlanPlcPagination(new D.PlcStationConfig
+        {
+            PlcTag = "=V27+C1-151DI1",
+            PlcPartNumber = "6ES7131-6BH01-0BA0",
+            PlcDescription = "DI 16x 24VDC",
+            Channels = new[]
+            {
+                new D.PlcChannelSpec { Role = D.PlcChannelRole.DigitalOutput, Pin = "1", Address = "Q0.0", FieldKind = D.PlcFieldDeviceKind.CrossPageOnly }
+            }
+        }), "DigitalOutput on 6ES7131 DI-only module must throw");
+
+        ExpectArgumentFailure(() => D.PlanPlcPagination(new D.PlcStationConfig
+        {
+            PlcTag = "=V27+C1-151DI2",
+            PlcPartNumber = "6ES7221-1BH32-0XB0",
+            PlcDescription = "SM1221 DI 16x",
+            Channels = new[]
+            {
+                new D.PlcChannelSpec { Role = D.PlcChannelRole.DigitalOutput, Pin = "1", Address = "Q0.0", FieldKind = D.PlcFieldDeviceKind.CrossPageOnly }
+            }
+        }), "DigitalOutput on 6ES7221 DI-only module must throw");
+
+        ExpectArgumentFailure(() => D.PlanPlcPagination(new D.PlcStationConfig
+        {
+            PlcTag = "=V27+C1-151DI3",
+            AllowedRoles = new[] { D.PlcChannelRole.DigitalInput },
+            Channels = new[]
+            {
+                new D.PlcChannelSpec { Role = D.PlcChannelRole.AnalogInput, Pin = "1", Address = "IW0", FieldKind = D.PlcFieldDeviceKind.CrossPageOnly }
+            }
+        }), "Disallowed role under explicit AllowedRoles must throw");
+
+        // AllowMixedIoOverride = true bypasses heuristic cleanly
+        var overrideSlices = D.PlanPlcPagination(new D.PlcStationConfig
+        {
+            PlcTag = "=V27+C1-151DI4",
+            PlcPartNumber = "6ES7131-6BH01-0BA0",
+            AllowMixedIoOverride = true,
+            Channels = new[]
+            {
+                new D.PlcChannelSpec { Role = D.PlcChannelRole.DigitalOutput, Pin = "1", Address = "Q0.0", FieldKind = D.PlcFieldDeviceKind.CrossPageOnly }
+            }
+        });
+        Check(overrideSlices.Count == 1, "AllowMixedIoOverride=true permits override");
+
+        // 3. Continuation-page CableGroup core tracking (cores 1..8 on page 1, 9..12 on page 2 -> zero duplicate cores!)
+        var coreMapCont = new K.CableCoreMap();
+        var contChs = Enumerable.Range(0, 12).Select(i => new D.PlcChannelSpec
+        {
+            Role = D.PlcChannelRole.DigitalInput,
+            Plug = "X1",
+            Pin = (i + 1).ToString(CultureInfo.InvariantCulture),
+            Address = "I0." + i.ToString(CultureInfo.InvariantCulture),
+            Description = "S" + i.ToString(CultureInfo.InvariantCulture),
+            FieldKind = D.PlcFieldDeviceKind.CrossPageOnly,
+            CableGroup = "SHARED_DI_CABLE"
+        }).ToArray();
+        D.BuildPlcPages(new Project(), new D.PlcStationConfig
+        {
+            Plant = "V27", Location = "C1", StartPageNumber = 160,
+            PlcTag = "=V27+C1-160PLC1", MaxChannelsPerSide = 8,
+            CoreMap = coreMapCont,
+            Channels = contChs
+        });
+        Check(coreMapCont.Recorded.Count == 1, "Continuation CableGroup must share one cable tag across pages");
+        var contCores = coreMapCont.Recorded.Values.Single();
+        Check(contCores.SequenceEqual(Enumerable.Range(1, 12).Select(n => n.ToString(CultureInfo.InvariantCulture))),
+            "Continuation CableGroup cores must run continuously 1..12 across pages, got: " + String.Join(",", contCores.ToArray()));
+
+        // 4. Optional AnalogChannelConfig.DataType (e.g. REAL instead of hardcoded INT)
+        var realPage = new Page { Project = new Project() };
+        var realRes = D.AddAnalogChannelLoop(realPage, new D.AnalogChannelConfig
+        {
+            Origin = new PointD(120, 180),
+            DeviceTag = "=V27+F1-170TT1",
+            Description = "温度变送器",
+            SignalKind = D.AnalogSignalKind.TwoWire4To20mA,
+            PlcTag = "=V27+C1-170PLC1",
+            PlcPositivePin = "1",
+            PlcNegativePin = "2",
+            Address = "ID100",
+            DataType = "REAL",
+            StripTag = "=V27+C1-170XT1",
+            TerminalNumbers = new[] { "1", "2" }
+        });
+        Check(realRes.Functions.Where(f => f.Symbol == "PLCCP").All(p => p.Properties.FUNC_PLCDATATYPE == "REAL"),
+            "AnalogChannelConfig.DataType='REAL' must propagate to all PLCCPs");
+
+        // 5. [MAJOR #11] Regression: wrapped 2-line DI button shifts PartNumber (20100) clear of line 2,
+        //    3-channel DO plug header X11 avoids Q0.1 vertical wire X, and narrow single-sided DI/DO pages center cleanly!
+        var narrowDiCfg = new D.PlcStationConfig
+        {
+            Plant = "CELL01", Location = "MCC1", FieldLocation = "ST01", StartPageNumber = 150,
+            PlcTag = "=CELL01+MCC1-150PLC1", PlcPartNumber = "SIE.6ES7131-6BH01-0BA0",
+            StripTag = "=CELL01+MCC1-150XT1", TerminalPartNumber = "PXC.3031212",
+            PlacePowerPinsOnRight = true,
+            PowerPins = new[]
+            {
+                new D.PlcPowerPinSpec { Plug = "X10", Pin = "17", Label = "L+", NetName = "24V0101", UpperSide = true, Group = 1, Kind = 5 },
+                new D.PlcPowerPinSpec { Plug = "X10", Pin = "18", Label = "M", NetName = "0V0101", UpperSide = false, Group = 1, Kind = 6 }
+            },
+            Channels = new[]
+            {
+                new D.PlcChannelSpec { Role = D.PlcChannelRole.DigitalInput, Plug = "X10", Pin = "1", Address = "I0.0", Description = "一号自动化加工工位现场循环启动请求信号", FieldKind = D.PlcFieldDeviceKind.PushButtonNO, FieldDeviceTag = "=CELL01+ST01-150SB1", FieldPartNumber = "SE.XB2BA31C", TerminalNumber = "1", WireNumber = "15011", CommonNet = "24V0101" },
+                new D.PlcChannelSpec { Role = D.PlcChannelRole.DigitalInput, Plug = "X10", Pin = "2", Address = "I0.1", Description = "一号自动化加工工位现场停机联锁正常信号", FieldKind = D.PlcFieldDeviceKind.PushButtonNC, FieldDeviceTag = "=CELL01+ST01-150SB2", FieldPartNumber = "SE.XB2BA42C", TerminalNumber = "2", WireNumber = "15012", CommonNet = "24V0101" },
+                new D.PlcChannelSpec { Role = D.PlcChannelRole.DigitalInput, Plug = "X10", Pin = "3", Address = "I0.2", Description = "急停反馈", FieldKind = D.PlcFieldDeviceKind.CrossPageOnly, WireNumber = "I0.2" },
+                new D.PlcChannelSpec { Role = D.PlcChannelRole.DigitalInput, Plug = "X10", Pin = "4", Address = "I0.3", Description = "门锁反馈", FieldKind = D.PlcFieldDeviceKind.CrossPageOnly, WireNumber = "I0.3" }
+            }
+        };
+        var narrowDiProj = new Project();
+        var narrowDiSlices = D.PlanPlcPagination(narrowDiCfg);
+        D.BuildPlcPages(narrowDiProj, narrowDiCfg);
+        var diPg = narrowDiProj.Pages[0];
+        var diBtn1 = diPg.Placed.OfType<Function>().Single(f => f.Name == "=CELL01+ST01-150SB1");
+        Check(diBtn1.Description != null && diBtn1.Description.Contains("\n"), "Long DI button description must wrap onto 2+ lines");
+        var diDescPp = diBtn1.PropertyPlacements.Single(p => p.IsVisible && !p.Removed && p.DisplayedProperty.AsInt == 20011);
+        var diPartPp = diBtn1.PropertyPlacements.Single(p => p.IsVisible && !p.Removed && p.DisplayedProperty.AsInt == 20100);
+        Check(diDescPp.Location.Y - diPartPp.Location.Y >= 6.5,
+            "Wrapped 2-line DI description must push PartNumber (20100) down >= 6.5 mm below FUNC_TEXT top, got " +
+            (diDescPp.Location.Y - diPartPp.Location.Y).ToString("0.00", CultureInfo.InvariantCulture));
+        var diFeedIp = diPg.Placed.OfType<InterruptionPoint>().Single(ip => ip.Direction == "Left" && ip.Name == "24V0101");
+        Check(diFeedIp.Location.X >= 100.0 && diFeedIp.Location.X <= narrowDiSlices[0].BoxLeft - 20.0,
+            "Narrow 4-channel DI feed IP must sit cleanly near BoxLeft instead of far-left AreaLeft+8, got X=" +
+            diFeedIp.Location.X.ToString("0.0", CultureInfo.InvariantCulture));
+        double diCenterX = ((diFeedIp.Location.X - 16.0) + narrowDiSlices[0].BoxRight) / 2.0;
+        Check(Math.Abs(diCenterX - 210.0) <= 18.0,
+            "Narrow 4-channel DI page combined horizontal center must stay within +/-18 mm of 210 mm, got " +
+            diCenterX.ToString("0.0", CultureInfo.InvariantCulture));
+
+        // 3-channel DO-only module (/151) with 1 upper L+ power pin and 1 lower M power pin
+        var narrowDoCfg = new D.PlcStationConfig
+        {
+            Plant = "CELL01", Location = "MCC1", FieldLocation = "ST01", StartPageNumber = 151,
+            PlcTag = "=CELL01+MCC1-151PLC1", PlcPartNumber = "SIE.6ES7132-6BH01-0BA0",
+            PlacePowerPinsOnRight = true,
+            PowerPins = new[]
+            {
+                new D.PlcPowerPinSpec { Plug = "X11", Pin = "17", Label = "L+", NetName = "24V0103", UpperSide = true, Group = 1, Kind = 5 },
+                new D.PlcPowerPinSpec { Plug = "X11", Pin = "18", Label = "M", NetName = "0V0103", UpperSide = false, Group = 1, Kind = 6 }
+            },
+            Channels = new[]
+            {
+                new D.PlcChannelSpec { Role = D.PlcChannelRole.DigitalOutput, Plug = "X11", Pin = "1", Address = "Q0.0", Description = "运行灯", FieldKind = D.PlcFieldDeviceKind.CrossPageOnly, WireNumber = "Q0.0" },
+                new D.PlcChannelSpec { Role = D.PlcChannelRole.DigitalOutput, Plug = "X11", Pin = "2", Address = "Q0.1", Description = "报警灯", FieldKind = D.PlcFieldDeviceKind.CrossPageOnly, WireNumber = "Q0.1" },
+                new D.PlcChannelSpec { Role = D.PlcChannelRole.DigitalOutput, Plug = "X11", Pin = "3", Address = "Q0.2", Description = "电磁阀", FieldKind = D.PlcFieldDeviceKind.CrossPageOnly, WireNumber = "Q0.2" }
+            }
+        };
+        var narrowDoProj = new Project();
+        var narrowDoSlices = D.PlanPlcPagination(narrowDoCfg);
+        VerifySliceGeometry(narrowDoSlices[0], narrowDoCfg);
+        D.BuildPlcPages(narrowDoProj, narrowDoCfg);
+        var doPg = narrowDoProj.Pages[0];
+        var x11Hdr = doPg.ZoneLabels.Single(t => t.Value.StartsWith("X11"));
+        double[] doLowerPinXs = narrowDoSlices[0].LowerChannelX.Concat(narrowDoSlices[0].LowerPowerPinX).ToArray();
+        Check(doLowerPinXs.All(px => Math.Abs(px - x11Hdr.Location.X) >= 4.0),
+            "3-channel plug header X11 (Q0.0-Q0.2) must maintain >= 4 mm clearance from EVERY lower vertical wire X, got X=" +
+            x11Hdr.Location.X.ToString("0.0", CultureInfo.InvariantCulture));
+        Check(x11Hdr.Location.Y > narrowDoSlices[0].BoxBottom && x11Hdr.Location.Y < narrowDoSlices[0].BoxTop,
+            "X11 plug header must stay strictly inside PLCC box");
+        Check(narrowDoSlices[0].BoxBottom >= 156.0,
+            "DO-only single-sided PLC module with 1 upper L+ pin must shift upward to center vertically, got BoxBottom=" +
+            narrowDoSlices[0].BoxBottom.ToString("0.0", CultureInfo.InvariantCulture));
+        double doBoxMidX = (narrowDoSlices[0].BoxLeft + narrowDoSlices[0].BoxRight) / 2.0;
+        Check(Math.Abs(doBoxMidX - 210.0) <= 15.0,
+            "Narrow 3-channel DO box must center horizontally near 210 mm, got " +
+            doBoxMidX.ToString("0.0", CultureInfo.InvariantCulture));
+    }
+
     public static int Main(string[] args)
     {
         try
@@ -1697,6 +1997,9 @@ public static class PlcAndAnalogTests
                 case "r05-layout":
                     TestR05RightPowerConnectorsAndZoneBoxes();
                     break;
+                case "v270-plc":
+                    TestV270PlcUniversalGenerality();
+                    break;
                 case "all":
                     TestPagination12Di10Do();
                     TestBrandAgnosticTopologies();
@@ -1704,6 +2007,7 @@ public static class PlcAndAnalogTests
                     TestAnalogValidationFailures();
                     TestInlineAnalogAndMultiRailOrdering();
                     TestR05RightPowerConnectorsAndZoneBoxes();
+                    TestV270PlcUniversalGenerality();
                     break;
                 default:
                     throw new ArgumentException("Unknown test mode: " + mode);
@@ -1834,6 +2138,9 @@ class PlcPaginationAndAnalogBehaviorTests(unittest.TestCase):
 
     def test_r05_right_power_connectors_and_zone_boxes(self):
         self.run_mode("r05-layout")
+
+    def test_v270_plc_universal_generality(self):
+        self.run_mode("v270-plc")
 
 
 @unittest.skipUnless(POWERSHELL and CSC.is_file(), "Requires PowerShell and .NET Framework C# 5 compiler")

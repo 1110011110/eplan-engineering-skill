@@ -184,6 +184,7 @@ class AutoFormsOfflineRankingTests(unittest.TestCase):
             "mock-masterdata/表格/CM/F10_001.f10",
             "mock-masterdata/表格/CM/F11_001.f11",
             "mock-masterdata/表格/CM/F12_001.f12",
+            "mock-masterdata/表格/CM/F13_001.f13",
             "mock-masterdata/表格/CM/F14_001.f14",
             "mock-masterdata/表格/CM/F15_001.f15",
             "mock-masterdata/表格/CM/F18_001.f18",
@@ -201,7 +202,15 @@ class AutoFormsOfflineRankingTests(unittest.TestCase):
         self.assertEqual(zh["SelectedByExtension"][".f18"]["FileName"], "STANDARD_PANEL_4COL.f18")
         self.assertEqual(zh["SelectedByCategory"]["PanelLayoutCaption"]["FileName"], "STANDARD_PANEL_4COL.f18")
         self.assertEqual(zh["SelectedByCategory"]["PartsSumList"]["FileName"], "F02_001.f02")
+        self.assertEqual(zh["SelectedByCategory"]["TerminalDiagram"]["FileName"], "F13_001.f13")
+        self.assertEqual(zh["SelectedByCategory"]["PartsList"]["FileName"], "F01_001.f01")
         self.assertEqual(zh["SelectedByCategory"]["ConnectionList"]["FileName"], "F27_001.f27")
+
+        # Missing .f13 or .f01 must be flagged in MissingRequiredExtensions
+        without_f13_f01 = [p for p in zh_files if not p.endswith((".f13", ".f01"))]
+        miss = self._run("rank-forms", self._write_json("forms_missing_f13_f01.json", without_f13_f01), "zh_CN")
+        self.assertIn(".f01", miss["MissingRequiredExtensions"])
+        self.assertIn(".f13", miss["MissingRequiredExtensions"])
 
         en_files = [
             "mock-masterdata/Forms/CM/F02_001.f02",
@@ -260,6 +269,29 @@ class AutoFormsOfflineRankingTests(unittest.TestCase):
             en_scan = self._run("scan-forms", dirs_json, "en_US")
             self.assertEqual(en_scan["SelectedByExtension"][".f02"]["FileName"], "F02_001_en_US.f02")
             self.assertEqual(en_scan["SelectedByExtension"][".f18"]["FileName"], "STANDARD_PANEL_4COL.f18")
+
+    def test_scan_supports_localized_company_subfolders_and_depth2_recursion(self):
+        with tempfile.TemporaryDirectory() as root_str:
+            root = Path(root_str)
+            for rel in (
+                "表格/公司名称/F13_001.f13",
+                "表格/公司名称/NestedA/F01_001.f01",
+                "Formulare/Firmenname/SubIEC/F02_001_de_DE.f02",
+                "Forms/Company name/Tier1/Tier2/F06_001_en_US.f06",
+                # Depth 3 under Company name must NOT be scanned infinitely
+                "Forms/Company name/Tier1/Tier2/Tier3/F24_001.f24",
+            ):
+                target = root / rel
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text("<EplanPxfRoot/>", encoding="utf-8")
+
+            dirs_json = self._write_json("scan_depth2.json", [str(root)])
+            scan = self._run("scan-forms", dirs_json, "de_DE")
+            self.assertEqual(scan["SelectedByExtension"][".f13"]["FileName"], "F13_001.f13")
+            self.assertEqual(scan["SelectedByExtension"][".f01"]["FileName"], "F01_001.f01")
+            self.assertEqual(scan["SelectedByExtension"][".f02"]["FileName"], "F02_001_de_DE.f02")
+            self.assertEqual(scan["SelectedByExtension"][".f06"]["FileName"], "F06_001_en_US.f06")
+            self.assertNotIn(".f24", scan["SelectedByExtension"])
 
 
 if __name__ == "__main__":

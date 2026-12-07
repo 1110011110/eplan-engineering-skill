@@ -49,6 +49,9 @@ namespace EplanEngineering.Runtime
             public string Location;
             public string Title;
             public int Group;
+            // Optional global DC net prefix (e.g. "=P1+c02-" or "C02_"). When omitted and multiple cabinets
+            // share the same Group, subsequent cabinets are auto-qualified to prevent global net shorts.
+            public string NetPrefix;
             public Power24VCombConfig Comb;
             public string FeedTerminalPart;
             public string NeutralTerminalPart;
@@ -381,7 +384,7 @@ namespace EplanEngineering.Runtime
             {
                 if (String.IsNullOrWhiteSpace(value)) return false;
                 return Regex.IsMatch(value,
-                    @"(?:^|[^A-Z])(?:PEN|PE|GN[ /-]?YE|YE[ /-]?GN)(?:$|[^A-Z])|黄绿|绿黄|⏚|保护接地",
+                    @"(?:^|[^A-Z])(?:(?:PEN|PE|GN[ /-]?YE|YE[ /-]?GN)(?:[0-9]*$|(?:_|-)[0-9]+$|(?=[/\s,;:)\]]|$)))|黄绿|绿黄|⏚|保护接地",
                     RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
             }
 
@@ -585,6 +588,11 @@ namespace EplanEngineering.Runtime
                 return terminal;
             }
 
+            private static void RemoveOrphanSafe(Function fn)
+            {
+                if (fn != null && fn.IsValid) fn.Remove();
+            }
+
             private static Function TryPlaceIecSymbol(Page page, string fullTag, string[] candidateSymbols,
                 int variant, PointD origin, string description, string partNumber, string[] pins,
                 bool main, bool pendingArticle)
@@ -653,12 +661,14 @@ namespace EplanEngineering.Runtime
             {
                 public Power24VSupplyUnitConfig SupplyUnit;
                 public Power24VCombConfig EffectiveComb;
+                public string EffectiveNetPrefix;
                 public int SupplyPageNumber;
                 public readonly List<Tuple<Power24VSubDistributionSpec, int, string>> SubPages =
                     new List<Tuple<Power24VSubDistributionSpec, int, string>>();
             }
 
-            private static Power24VCombConfig CloneAndNormalizeComb(Power24VTreeConfig tree, Power24VSupplyUnitConfig unit)
+            private static Power24VCombConfig CloneAndNormalizeComb(Power24VTreeConfig tree, Power24VSupplyUnitConfig unit,
+                string effectiveNetPrefix)
             {
                 var src = unit.Comb;
                 if (src == null)
@@ -679,6 +689,10 @@ namespace EplanEngineering.Runtime
                     TopRight = tr,
                     GridMm = grid,
                     Group = unit.Group,
+                    NetPrefix = String.IsNullOrWhiteSpace(effectiveNetPrefix) ? null : effectiveNetPrefix,
+                    AllowZeroSpareBranches = src.AllowZeroSpareBranches,
+                    InputBlockLabel = src.InputBlockLabel,
+                    OutputBlockLabel = src.OutputBlockLabel,
                     LayoutStyle = src.LayoutStyle,
                     AcBreakerTag = src.AcBreakerTag,
                     SupplyTag = src.SupplyTag,
@@ -787,10 +801,37 @@ namespace EplanEngineering.Runtime
 
                 var plans = new List<PlannedPowerPageAllocation>();
                 var subNetKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                var claimedBareGroups = new HashSet<int>();
+                var globalNetScopes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
                 foreach (var unit in config.Supplies)
                 {
-                    var effectiveComb = CloneAndNormalizeComb(config, unit);
+                    string explicitPrefix = !String.IsNullOrWhiteSpace(unit.NetPrefix)
+                        ? unit.NetPrefix.Trim()
+                        : (unit.Comb != null && !String.IsNullOrWhiteSpace(unit.Comb.NetPrefix) ? unit.Comb.NetPrefix.Trim() : "");
+                    string effectivePrefix;
+                    if (explicitPrefix.Length > 0)
+                    {
+                        effectivePrefix = explicitPrefix;
+                    }
+                    else if (claimedBareGroups.Add(unit.Group))
+                    {
+                        effectivePrefix = "";
+                    }
+                    else
+                    {
+                        // Auto-qualify subsequent cabinets sharing the same Group to prevent global 24V net shorts.
+                        string cleanPlant = config.Plant.Trim().TrimStart('=');
+                        string cleanLoc = unit.Location.Trim().TrimStart('+');
+                        effectivePrefix = "=" + cleanPlant + "+" + cleanLoc + "-";
+                    }
+                    string globalScopeKey = effectivePrefix + "|" + unit.Group.ToString(CultureInfo.InvariantCulture);
+                    if (!globalNetScopes.Add(globalScopeKey))
+                        throw new ArgumentException("Global 24V DC net collision on Group " +
+                            unit.Group.ToString(CultureInfo.InvariantCulture) + " with prefix '" + effectivePrefix +
+                            "'. Assign unique Group numbers or distinct NetPrefix per cabinet.");
+
+                    var effectiveComb = CloneAndNormalizeComb(config, unit, effectivePrefix);
                     RequireNames(effectiveComb.SupplyTag, effectiveComb.StripTag);
                     if (!supplyTags.Add(effectiveComb.SupplyTag.Trim()))
                         throw new ArgumentException("Duplicate 24V power supply tag: " + effectiveComb.SupplyTag + ".");
@@ -813,6 +854,7 @@ namespace EplanEngineering.Runtime
                     {
                         SupplyUnit = unit,
                         EffectiveComb = effectiveComb,
+                        EffectiveNetPrefix = effectivePrefix,
                         SupplyPageNumber = allocatePage(unit.Location, unit.PageNumber)
                     };
 
@@ -852,7 +894,7 @@ namespace EplanEngineering.Runtime
                                 if (!sb.Spare && (String.IsNullOrWhiteSpace(sb.Destination) || sb.PositiveTargets < 1 || sb.ReturnTargets < 1))
                                     throw new ArgumentException("Active 3rd-level sub-branches require a Destination and positive target counts.");
 
-                                string net3 = FormatThreeLevelDcNet(true, unit.Group, sub.ParentBranchNumber, sb.SubNumber);
+                                string net3 = effectivePrefix + FormatThreeLevelDcNet(true, unit.Group, sub.ParentBranchNumber, sb.SubNumber);
                                 string scopeKey = targetLoc.Trim() + "|" + net3;
                                 if (!subNetKeys.Add(scopeKey))
                                     throw new ArgumentException("Duplicate 3rd-level DC net " + net3 + " in location " + targetLoc + ".");
@@ -890,10 +932,11 @@ namespace EplanEngineering.Runtime
                 double terminalY = top - 18 * grid;
                 double exitY = bottom + 4 * grid;
 
+                string netPrefix = String.IsNullOrWhiteSpace(parentComb.NetPrefix) ? "" : parentComb.NetPrefix.Trim();
                 string retColor = String.IsNullOrWhiteSpace(sub.ReturnColor) ? "BU" : sub.ReturnColor;
                 string posColor = String.IsNullOrWhiteSpace(sub.PositiveColor) ? "BU" : sub.PositiveColor;
-                string parentNeg = FormatThreeLevelDcNet(false, group, sub.ParentBranchNumber);
-                string parentPos = FormatThreeLevelDcNet(true, group, sub.ParentBranchNumber);
+                string parentNeg = netPrefix + FormatThreeLevelDcNet(false, group, sub.ParentBranchNumber);
+                string parentPos = netPrefix + FormatThreeLevelDcNet(true, group, sub.ParentBranchNumber);
 
                 var result = new CircuitBlockResult();
                 allocated = new List<string>();
@@ -910,8 +953,8 @@ namespace EplanEngineering.Runtime
                 for (int i = 0; i < count; i++)
                 {
                     var branch = sub.SubBranches[i];
-                    string negNet3 = FormatThreeLevelDcNet(false, group, sub.ParentBranchNumber, branch.SubNumber);
-                    string posNet3 = FormatThreeLevelDcNet(true, group, sub.ParentBranchNumber, branch.SubNumber);
+                    string negNet3 = netPrefix + FormatThreeLevelDcNet(false, group, sub.ParentBranchNumber, branch.SubNumber);
+                    string posNet3 = netPrefix + FormatThreeLevelDcNet(true, group, sub.ParentBranchNumber, branch.SubNumber);
                     allocated.Add(posNet3);
                     allocated.Add(negNet3);
 
@@ -999,12 +1042,13 @@ namespace EplanEngineering.Runtime
                     blocks.Add(block);
                     strips.Add(strip);
 
-                    recordNet(FormatThreeLevelDcNet(true, unit.Group, 0));
-                    recordNet(FormatThreeLevelDcNet(false, unit.Group, 0));
+                    string netPrefix = String.IsNullOrWhiteSpace(plan.EffectiveNetPrefix) ? "" : plan.EffectiveNetPrefix;
+                    recordNet(netPrefix + FormatThreeLevelDcNet(true, unit.Group, 0));
+                    recordNet(netPrefix + FormatThreeLevelDcNet(false, unit.Group, 0));
                     foreach (var b in comb.Branches)
                     {
-                        recordNet(FormatThreeLevelDcNet(true, unit.Group, b.Number));
-                        recordNet(FormatThreeLevelDcNet(false, unit.Group, b.Number));
+                        recordNet(netPrefix + FormatThreeLevelDcNet(true, unit.Group, b.Number));
+                        recordNet(netPrefix + FormatThreeLevelDcNet(false, unit.Group, b.Number));
                     }
 
                     foreach (var subEntry in plan.SubPages)
@@ -1012,7 +1056,7 @@ namespace EplanEngineering.Runtime
                         var sub = subEntry.Item1;
                         int subPageNumber = subEntry.Item2;
                         string targetLoc = subEntry.Item3;
-                        string parentPos = FormatThreeLevelDcNet(true, unit.Group, sub.ParentBranchNumber);
+                        string parentPos = netPrefix + FormatThreeLevelDcNet(true, unit.Group, sub.ParentBranchNumber);
                         string subTitle = String.IsNullOrWhiteSpace(sub.SubPageTitle)
                             ? ("24V 三级分支分配 (" + parentPos + ")") : sub.SubPageTitle;
                         var subPage = CreatePage(project, config.Plant, targetLoc,
@@ -1212,6 +1256,7 @@ namespace EplanEngineering.Runtime
                         return tx;
                     }
                 }
+                RemoveOrphanSafe(tx);
 
                 // Fallback: native device box with 2 top primary DCP pins and 2 bottom secondary DCP pins.
                 double boxBottom = topY - 4 * grid;
@@ -1262,6 +1307,7 @@ namespace EplanEngineering.Runtime
                         return sock;
                     }
                 }
+                RemoveOrphanSafe(sock);
 
                 // Fallback: native device box with 3 upward DCP pins (L, N, PE).
                 double boxBottom = topY - 4 * grid;
@@ -1320,6 +1366,7 @@ namespace EplanEngineering.Runtime
                         return device;
                     }
                 }
+                RemoveOrphanSafe(device);
 
                 // Fallback: 2-pin symbol + optional separate PE DCP pin, or native device box.
                 if (hasPe)
@@ -1329,20 +1376,28 @@ namespace EplanEngineering.Runtime
                         true, String.IsNullOrWhiteSpace(partNumber));
                     if (twoPin != null && twoPin.Pins.Length == 2)
                     {
-                        ConfigureVerticalTwoPin(twoPin, new[] { pins[0], pins[1] }, new PointD(xL, topY));
-                        ArrangeLeftLabels(twoPin, xL - twoPin.Location.X - 6, 4);
-                        result.Functions.Add(twoPin);
-                        int up = DirectionPins(twoPin, PinBase.Directions.Up, 2).Single();
-                        int down = DirectionPins(twoPin, PinBase.Directions.Down, 2).Single();
-                        pinL = PinPoint(twoPin, up);
-                        pinN = PinPoint(twoPin, down);
-                        neutralExitsDown = true;
-                        var peDcp = PlaceBoxPin(page, result, tag, pins[2], new PointD(xL + 2 * grid, topY), true, portPrefix + ".PE");
-                        pinPe = PinPoint(peDcp, 0);
-                        result.Ports[portPrefix + ".L"] = pinL;
-                        result.Ports[portPrefix + ".N"] = pinN;
-                        return twoPin;
+                        var up2 = DirectionPins(twoPin, PinBase.Directions.Up, 2);
+                        var down2 = DirectionPins(twoPin, PinBase.Directions.Down, 2);
+                        if (up2.Length == 1 && down2.Length == 1)
+                        {
+                            try
+                            {
+                                ConfigureVerticalTwoPin(twoPin, new[] { pins[0], pins[1] }, new PointD(xL, topY));
+                                ArrangeLeftLabels(twoPin, xL - twoPin.Location.X - 6, 4);
+                                result.Functions.Add(twoPin);
+                                pinL = PinPoint(twoPin, up2[0]);
+                                pinN = PinPoint(twoPin, down2[0]);
+                                neutralExitsDown = true;
+                                var peDcp = PlaceBoxPin(page, result, tag, pins[2], new PointD(xL + 2 * grid, topY), true, portPrefix + ".PE");
+                                pinPe = PinPoint(peDcp, 0);
+                                result.Ports[portPrefix + ".L"] = pinL;
+                                result.Ports[portPrefix + ".N"] = pinN;
+                                return twoPin;
+                            }
+                            catch (InvalidOperationException) { }
+                        }
                     }
+                    RemoveOrphanSafe(twoPin);
                 }
 
                 double boxBottom = topY - 4 * grid;
@@ -1433,9 +1488,16 @@ namespace EplanEngineering.Runtime
                     {
                         string k = branchKinds[i];
                         bool twoPole = (k == "light" && !String.IsNullOrWhiteSpace(c.LightBreakerTag) && c.LightBreakerPoles == 2) ||
+                            (k == "socket" && !String.IsNullOrWhiteSpace(c.SocketBreakerTag) && c.SocketBreakerPoles == 2) ||
                             (k == "fan" && !String.IsNullOrWhiteSpace(c.FanBreakerTag) && c.FanBreakerPoles == 2) ||
                             (k == "heater" && !String.IsNullOrWhiteSpace(c.HeaterBreakerTag) && c.HeaterBreakerPoles == 2);
-                        widths[i + 1] = k == "socket" || twoPole ? 6 * grid : 2 * grid;
+                        bool hasPePin = k == "socket" ||
+                            (k == "fan" && c.FanPins != null && c.FanPins.Length == 3) ||
+                            (k == "heater" && c.HeaterPins != null && c.HeaterPins.Length == 3);
+                        if (twoPole && hasPePin) widths[i + 1] = 8 * grid;
+                        else if (twoPole || k == "socket") widths[i + 1] = 6 * grid;
+                        else if (hasPePin) widths[i + 1] = 4 * grid;
+                        else widths[i + 1] = 2 * grid;
                     }
                     double minGap = 9 * grid;
                     for (int i = 0; i < totalSlots; i++) minSpan += widths[i];
@@ -2139,6 +2201,7 @@ namespace EplanEngineering.Runtime
                     }
                 }
                 bool needsExternalShieldPin = c.IncludeShield && shieldStrandIdx < 0;
+                bool interiorShieldStrand = c.IncludeShield && shieldStrandIdx > 0 && shieldStrandIdx < count - 1;
 
                 double leftMargin = 8 * grid;
                 double rightMargin = c.IncludeShield ? 10 * grid : 4 * grid;
@@ -2148,13 +2211,14 @@ namespace EplanEngineering.Runtime
                     throw new ArgumentException("Insufficient horizontal width for multi-pin StrandConnector harness.");
 
                 var strandXs = AutoColumns(usableLeft, usableRight, count, grid, 2 * grid, 5 * grid, 2 * grid);
+                double strandPitch = count > 1 ? Math.Abs(strandXs[1] - strandXs[0]) : 20.0;
                 int mid = count / 2;
                 double trunkX = (strandXs[mid - 1] + strandXs[mid]) / 2.0;
                 if (strandXs.Any(v => Math.Abs(v - trunkX) < Tolerance))
                     trunkX = (strandXs[0] + strandXs[1]) / 2.0;
 
                 double boxHeight = 6 * grid;
-                double srcBoxTop = top - 2 * grid;
+                double srcBoxTop = (interiorShieldStrand && top - bottom >= 30 * grid) ? (top - 4 * grid) : (top - 2 * grid);
                 double srcBoxBottom = srcBoxTop - boxHeight;
                 double tgtBoxBottom = bottom + 2 * grid;
                 double tgtBoxTop = tgtBoxBottom + boxHeight;
@@ -2253,42 +2317,74 @@ namespace EplanEngineering.Runtime
                     if (topConn == null || botConn == null)
                         throw new InvalidOperationException("Native StrandConnector end-pair missing for strand " + expected.Designation + ".");
 
-                    SynchronizeStrandConnector(topConn, expected.Designation, meta, true);
-                    SynchronizeStrandConnector(botConn, expected.Designation, meta, false);
+                    SynchronizeStrandConnector(topConn, expected.Designation, meta, true, strandPitch);
+                    SynchronizeStrandConnector(botConn, expected.Designation, meta, false, strandPitch);
                 }
 
                 // Trunk core count annotation and top/bottom connector captions
                 AddZoneLabel(page, count.ToString(CultureInfo.InvariantCulture) + "/",
                     new PointD(trunkX + 1.5, middleY + 3.0), 1.5);
                 if (!String.IsNullOrWhiteSpace(c.SourceConnectorTag))
-                    AddZoneLabel(page, c.SourceConnectorTag.Trim(),
+                {
+                    var srcConnLbl = AddZoneLabel(page, c.SourceConnectorTag.Trim(),
                         new PointD(boxLeft - 2.0, strandTopY + 3.0), 1.5);
+                    srcConnLbl.Justification = G.TextBase.JustificationType.MiddleRight;
+                }
                 if (!String.IsNullOrWhiteSpace(c.TargetConnectorTag))
-                    AddZoneLabel(page, c.TargetConnectorTag.Trim(),
+                {
+                    var tgtConnLbl = AddZoneLabel(page, c.TargetConnectorTag.Trim(),
                         new PointD(boxLeft - 2.0, strandBottomY - 1.5), 1.5);
+                    tgtConnLbl.Justification = G.TextBase.JustificationType.MiddleRight;
+                }
 
-                // Optional shield drain bonding to PE
+                // Optional shield drain bonding to PE (grid-snapped, NEVER cutting across other vertical strands)
                 if (c.IncludeShield)
                 {
                     if (shieldStrandIdx >= 0)
                     {
                         double tapX = strandXs[shieldStrandIdx];
-                        double tapY = strandTopY + 10.0;
-                        bool tapLeft = shieldStrandIdx == 0;
-                        AddTee(page, new PointD(tapX, tapY), tapLeft ? TeeStem.Left : TeeStem.Right);
-                        double peEndX = tapLeft
-                            ? strandXs[0] - 4 * grid
-                            : strandXs[count - 1] + 4 * grid;
-                        double wireX = tapLeft
-                            ? (tapX + peEndX) / 2.0
-                            : (Math.Max(tapX, strandXs[count - 1]) + peEndX) / 2.0;
-                        AddWireNumber(page, c.ShieldEarthNet, new PointD(wireX, tapY), "GNYE");
-                        var peIp = tapLeft
-                            ? AddInterruptionLeft(page, c.ShieldEarthNet, new PointD(peEndX, tapY))
-                            : AddInterruptionRight(page, c.ShieldEarthNet, new PointD(peEndX, tapY));
-                        result.Interruptions.Add(peIp);
-                        result.Ports["shield.drain"] = new PointD(tapX, tapY);
-                        result.Ports["shield.pe"] = peIp.Location;
+                        if (interiorShieldStrand)
+                        {
+                            // Interior shield strand: exit upward through top of source box to a dedicated
+                            // grid-snapped outer lane above srcBoxTop so no horizontal wire crosses adjacent strands.
+                            string drainPinName = c.Strands.Any(s =>
+                                String.Equals(s.SourcePin.Trim(), "SH_PE", StringComparison.OrdinalIgnoreCase))
+                                ? "SH_DRAIN" : "SH_PE";
+                            PlaceBoxPin(page, result, c.SourceDeviceTag, drainPinName,
+                                new PointD(tapX, srcBoxTop), true, "shield.pin");
+                            double outerLaneY = SnapUp(srcBoxTop + 2 * grid, grid);
+                            bool routeLeft = shieldStrandIdx < count / 2;
+                            AddCorner(page, new PointD(tapX, outerLaneY), !routeLeft, false);
+                            double peEndX = routeLeft
+                                ? SnapDown(boxLeft - 4 * grid, grid)
+                                : SnapUp(srcBoxRight + 4 * grid, grid);
+                            double wireX = SnapNearest((tapX + peEndX) / 2.0, grid);
+                            AddWireNumber(page, c.ShieldEarthNet, new PointD(wireX, outerLaneY), "GNYE");
+                            var peIp = routeLeft
+                                ? AddInterruptionLeft(page, c.ShieldEarthNet, new PointD(peEndX, outerLaneY))
+                                : AddInterruptionRight(page, c.ShieldEarthNet, new PointD(peEndX, outerLaneY));
+                            result.Interruptions.Add(peIp);
+                            result.Ports["shield.drain"] = new PointD(tapX, outerLaneY);
+                            result.Ports["shield.pe"] = peIp.Location;
+                        }
+                        else
+                        {
+                            // Outermost shield strand (index 0 or count - 1): tee outward on grid-snapped tapY.
+                            double tapY = SnapNearest(strandTopY + 2 * grid, grid);
+                            bool tapLeft = shieldStrandIdx == 0;
+                            AddTee(page, new PointD(tapX, tapY), tapLeft ? TeeStem.Left : TeeStem.Right);
+                            double peEndX = tapLeft
+                                ? SnapDown(strandXs[0] - 4 * grid, grid)
+                                : SnapUp(strandXs[count - 1] + 4 * grid, grid);
+                            double wireX = (tapX + peEndX) / 2.0;
+                            AddWireNumber(page, c.ShieldEarthNet, new PointD(wireX, tapY), "GNYE");
+                            var peIp = tapLeft
+                                ? AddInterruptionLeft(page, c.ShieldEarthNet, new PointD(peEndX, tapY))
+                                : AddInterruptionRight(page, c.ShieldEarthNet, new PointD(peEndX, tapY));
+                            result.Interruptions.Add(peIp);
+                            result.Ports["shield.drain"] = new PointD(tapX, tapY);
+                            result.Ports["shield.pe"] = peIp.Location;
+                        }
                     }
                     else
                     {
@@ -2298,7 +2394,7 @@ namespace EplanEngineering.Runtime
                         var shPin = PlaceBoxPin(page, result, c.SourceDeviceTag, shieldPinName,
                             new PointD(shieldDrainX, srcBoxBottom), false, "shield.drain");
                         AddCorner(page, new PointD(shieldDrainX, strandTopY), true, true);
-                        double peEndX = shieldDrainX + 4 * grid;
+                        double peEndX = SnapUp(shieldDrainX + 4 * grid, grid);
                         AddWireNumber(page, c.ShieldEarthNet, new PointD((shieldDrainX + peEndX) / 2.0, strandTopY), "GNYE");
                         var peIp = AddInterruptionRight(page, c.ShieldEarthNet, new PointD(peEndX, strandTopY));
                         result.Interruptions.Add(peIp);
@@ -2311,7 +2407,7 @@ namespace EplanEngineering.Runtime
             }
 
             private static void SynchronizeStrandConnector(StrandConnector connector, string designation,
-                string metadata, bool upper)
+                string metadata, bool upper, double strandPitch)
             {
                 connector.Properties.STRANDCONNECTOR_DESIGNATION = designation;
                 if (!String.IsNullOrWhiteSpace(metadata))
@@ -2320,9 +2416,16 @@ namespace EplanEngineering.Runtime
                     connector.SwitchLocalPropertyPlacements(true);
                 foreach (var old in connector.PropertyPlacements.ToArray())
                     old.Remove();
-                EplanApiToolkit.AppendProperty(connector, Properties.StrandConnector.STRANDCONNECTOR_DESIGNATION,
-                    new PointD(0.7, upper ? 1.8 : -1.8), 1.4,
+                bool rotate90 = strandPitch < 16.0 || EstimateTextWidthMm(designation, 1.4) + 1.5 > strandPitch;
+                double fontH = rotate90
+                    ? FitTextHeightMm(designation, 14.0, 1.35, 1.0)
+                    : FitTextHeightMm(designation, Math.Max(6.0, strandPitch - 1.5), 1.4, 1.0);
+                var prop = EplanApiToolkit.AppendProperty(connector, Properties.StrandConnector.STRANDCONNECTOR_DESIGNATION,
+                    rotate90 ? new PointD(1.1, upper ? 1.5 : -1.5) : new PointD(0.7, upper ? 1.8 : -1.8),
+                    fontH,
                     upper ? G.TextBase.JustificationType.BottomLeft : G.TextBase.JustificationType.TopLeft);
+                if (rotate90 && prop != null)
+                    prop.Rotation = Math.PI / 2.0;
             }
 
             internal static MultiPinHarnessPagesResult BuildHarnessPageSet(Project project, MultiPinHarnessBatchConfig config)

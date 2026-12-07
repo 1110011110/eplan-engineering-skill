@@ -42,7 +42,7 @@ namespace EplanEngineering.Runtime
         {
             if (String.IsNullOrWhiteSpace(name)) return false;
             return System.Text.RegularExpressions.Regex.IsMatch(name,
-                @"(?:^|[^A-Z])(?:PEN|PE|GN[ /-]?YE|YE[ /-]?GN)(?:$|[^A-Z])|黄绿|绿黄|⏚",
+                @"(?:^|[^A-Z])(?:(?:PEN|PE|GN[ /-]?YE|YE[ /-]?GN)(?:[0-9]*$|(?:_|-)[0-9]+$|(?=[/\s,;:)\]]|$)))|黄绿|绿黄|⏚",
                 System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant);
         }
 
@@ -105,6 +105,10 @@ namespace EplanEngineering.Runtime
             public string ReturnGroupCaption;
             public string PositiveGroupCaption;
             public string ReturnColor = "BU", PositiveColor = "BU";
+            public bool AllowZeroSpareBranches;
+            public string InputBlockLabel = "TB1";
+            public string OutputBlockLabel = "TB2";
+            public string NetPrefix;
             public PowerCombBranch[] Branches;
         }
 
@@ -157,7 +161,7 @@ namespace EplanEngineering.Runtime
             BlockDistinct(feedNames.ToArray());
             var branches = config.Branches;
             if (branches == null || branches.Any(b => b == null || b.Number < 1 || b.Number > 99) ||
-                !branches.Any(b => b.Spare) || !branches.Any(b => !b.Spare) ||
+                (!config.AllowZeroSpareBranches && !branches.Any(b => b.Spare)) || !branches.Any(b => !b.Spare) ||
                 branches.Any(b => !b.Spare && (b.PositiveTargets < 1 || b.ReturnTargets < 1 || String.IsNullOrWhiteSpace(b.Destination))) ||
                 branches.Select(b => b.Number).Distinct().Count() != branches.Length)
                 throw new ArgumentException("Provide active and spare branches with distinct numbers; active branches need destinations.");
@@ -353,37 +357,136 @@ namespace EplanEngineering.Runtime
             return "";
         }
 
-        private static bool PowerPinAliasMatches(string actual, string requested, bool isEarth, bool isReturn, bool isPositive)
+        private static bool PowerPinAliasMatches(string actual, string requested, bool isEarth, bool isReturn, bool isPositive,
+            bool threePhase = false)
         {
             if (String.IsNullOrWhiteSpace(actual) || String.IsNullOrWhiteSpace(requested)) return false;
             if (String.Equals(actual.Trim(), requested.Trim(), StringComparison.OrdinalIgnoreCase)) return true;
             string a = actual.Trim().ToUpperInvariant();
             string r = requested.Trim().ToUpperInvariant();
             if (isEarth)
-                return a == "PE" || a == "FG" || a == "GND" || a == "EARTH" || a == "PE1" || a == "PE2" || a == "G" || a.Contains("EARTH");
+                return a == "PE" || a == "FG" || a == "GND" || a == "EARTH" || a == "PE1" || a == "PE2" ||
+                    a == "G" || a == "FE" || a == "SL" || a == "⏚" || a.Contains("EARTH");
             if (isReturn)
-                return a == "-V" || a == "V-" || a == "-" || a == "0V" || a == "M" || a == "L-" || a == "-24V" || a == "DC-" || a == "OUT-" || a == "OUTPUT-";
+                return a == "-V" || a == "V-" || a == "-" || a == "0V" || a == "0VDC" || a == "M" ||
+                    a == "M1" || a == "M2" || a == "L-" || a == "L-1" || a == "L-2" || a == "-24V" ||
+                    a == "24V-" || a == "DC-" || a == "DC24V-" || a == "OUT-" || a == "OUTPUT-" ||
+                    a == "-V1" || a == "-V2" || a == "V-1" || a == "V-2" || a == "(-)" ||
+                    a.EndsWith("(-)", StringComparison.Ordinal);
             if (isPositive)
-                return a == "+V" || a == "V+" || a == "+" || a == "24V" || a == "+24V" || a == "L+" || a == "DC+" || a == "OUT+" || a == "OUTPUT+";
-            if (r == "L" || r == "L1" || r == "AC/L")
-                return a == "L" || a == "L1" || a == "AC/L" || a == "L(AC)" || a == "AC1" || a == "R";
-            if (r == "N" || r == "L2" || r == "AC/N")
-                return a == "N" || a == "L2" || a == "AC/N" || a == "N(AC)" || a == "AC2" || a == "S";
+                return a == "+V" || a == "V+" || a == "+" || a == "24V" || a == "+24V" || a == "24V+" ||
+                    a == "24VDC" || a == "+24VDC" || a == "L+" || a == "L+1" || a == "L+2" ||
+                    a == "DC+" || a == "DC24V+" || a == "OUT+" || a == "OUTPUT+" ||
+                    a == "+V1" || a == "+V2" || a == "V+1" || a == "V+2" || a == "(+)" ||
+                    a.EndsWith("(+)", StringComparison.Ordinal);
+            if (r == "L" || r == "L1" || r == "AC/L" || r == "R")
+                return a == "L" || a == "L1" || a == "AC/L" || a == "L(AC)" || a == "L(+)" || a == "AC1" || a == "R" || a == "L1/R";
+            if (threePhase)
+            {
+                if (r == "L2" || r == "S")
+                    return a == "L2" || a == "AC2" || a == "S" || a == "L2/S";
+                if (r == "L3" || r == "T")
+                    return a == "L3" || a == "T" || a == "AC3" || a == "L3/T";
+                if (r == "N" || r == "AC/N")
+                    return a == "N" || a == "AC/N" || a == "N(AC)" || a == "N(-)";
+                return false;
+            }
+            if (r == "N" || r == "L2" || r == "AC/N" || r == "S")
+                return a == "N" || a == "L2" || a == "AC/N" || a == "N(AC)" || a == "N(-)" || a == "AC2" || a == "S";
             if (r == "L3" || r == "T")
                 return a == "L3" || a == "T" || a == "AC3";
             return false;
         }
 
-        private static bool MapPowerMacroPins(Function[] addedFunctions, Power24VCombConfig config,
-            out PointD[] acPoints, out PointD earthPoint, out bool hasEarthFound,
-            out PointD returnPoint, out PointD positivePoint, out double minX, out double maxX,
-            out double minY, out double maxY, out double pinMinY, out double pinMaxY, out string diagnostics)
+        private static bool TryMapPowerPinPools(List<Tuple<string, string, PointD, PinBase.Directions>> allPins,
+            List<int> acPool, List<int> dcPool, Power24VCombConfig config, bool threePhase,
+            out PointD[] acPoints, out PinBase.Directions[] acDirs,
+            out PointD earthPoint, out PinBase.Directions earthDir, out bool hasEarthFound,
+            out PointD returnPoint, out PinBase.Directions returnDir,
+            out PointD positivePoint, out PinBase.Directions positiveDir)
         {
             acPoints = new PointD[config.AcSupplyPins.Length];
+            acDirs = new PinBase.Directions[config.AcSupplyPins.Length];
             earthPoint = new PointD(0, 0);
+            earthDir = PinBase.Directions.Up;
             hasEarthFound = false;
             returnPoint = new PointD(0, 0);
+            returnDir = PinBase.Directions.Down;
             positivePoint = new PointD(0, 0);
+            positiveDir = PinBase.Directions.Down;
+
+            if (acPool == null || dcPool == null || acPool.Count == 0 || dcPool.Count < 2)
+                return false;
+
+            var used = new HashSet<int>();
+            Func<List<int>, string, bool, bool, bool, bool, int> claim = delegate(
+                List<int> pool, string req, bool isEarth, bool isRet, bool isPos, bool preferLast)
+            {
+                var orderedPool = preferLast ? pool.AsEnumerable().Reverse().ToList() : pool;
+                for (int pass = 0; pass < 4; pass++)
+                {
+                    foreach (int idx in orderedPool)
+                    {
+                        if (used.Contains(idx)) continue;
+                        var item = allPins[idx];
+                        bool matched;
+                        if (pass == 0) matched = String.Equals(item.Item2, req, StringComparison.OrdinalIgnoreCase);
+                        else if (pass == 1) matched = String.Equals(item.Item1, req, StringComparison.OrdinalIgnoreCase);
+                        else if (pass == 2) matched = PowerPinAliasMatches(item.Item2, req, isEarth, isRet, isPos, threePhase);
+                        else matched = PowerPinAliasMatches(item.Item1, req, isEarth, isRet, isPos, threePhase);
+                        if (matched)
+                        {
+                            used.Add(idx);
+                            return idx;
+                        }
+                    }
+                }
+                return -1;
+            };
+
+            bool needEarth = !String.IsNullOrWhiteSpace(config.EarthPin);
+            if (needEarth)
+            {
+                int idx = claim(acPool, config.EarthPin, true, false, false, false);
+                if (idx < 0) return false;
+                earthPoint = allPins[idx].Item3;
+                earthDir = allPins[idx].Item4;
+                hasEarthFound = true;
+            }
+            for (int i = 0; i < config.AcSupplyPins.Length; i++)
+            {
+                int idx = claim(acPool, config.AcSupplyPins[i], false, false, false, false);
+                if (idx < 0) return false;
+                acPoints[i] = allPins[idx].Item3;
+                acDirs[i] = allPins[idx].Item4;
+            }
+            int retIdx = claim(dcPool, config.ReturnPin, false, true, false, false);
+            int posIdx = claim(dcPool, config.PositivePin, false, false, true, true);
+            if (retIdx < 0 || posIdx < 0) return false;
+            returnPoint = allPins[retIdx].Item3;
+            returnDir = allPins[retIdx].Item4;
+            positivePoint = allPins[posIdx].Item3;
+            positiveDir = allPins[posIdx].Item4;
+            return true;
+        }
+
+        private static bool MapPowerMacroPins(Function[] addedFunctions, Power24VCombConfig config,
+            out PointD[] acPoints, out PinBase.Directions[] acDirs,
+            out PointD earthPoint, out PinBase.Directions earthDir, out bool hasEarthFound,
+            out PointD returnPoint, out PinBase.Directions returnDir,
+            out PointD positivePoint, out PinBase.Directions positiveDir,
+            out double minX, out double maxX, out double minY, out double maxY,
+            out double pinMinY, out double pinMaxY, out string diagnostics)
+        {
+            acPoints = new PointD[config.AcSupplyPins.Length];
+            acDirs = new PinBase.Directions[config.AcSupplyPins.Length];
+            earthPoint = new PointD(0, 0);
+            earthDir = PinBase.Directions.Up;
+            hasEarthFound = false;
+            returnPoint = new PointD(0, 0);
+            returnDir = PinBase.Directions.Down;
+            positivePoint = new PointD(0, 0);
+            positiveDir = PinBase.Directions.Down;
             minX = Double.MaxValue; maxX = Double.MinValue;
             minY = Double.MaxValue; maxY = Double.MinValue;
             pinMinY = Double.MaxValue; pinMaxY = Double.MinValue;
@@ -418,109 +521,78 @@ namespace EplanEngineering.Runtime
                     pinMinY = Math.Min(pinMinY, abs.Y); pinMaxY = Math.Max(pinMaxY, abs.Y);
                 }
             }
-            if (allPins.Count < config.AcSupplyPins.Length + 2 || minX >= maxX || pinMinY >= pinMaxY)
+            if (allPins.Count < config.AcSupplyPins.Length + 2 || minX >= maxX || minY >= maxY)
             {
                 diagnostics = "insufficient pins (" + allPins.Count + ")";
                 return false;
             }
 
-            // Sort pins left-to-right so leftmost return (-V) and rightmost positive (+V) pick clean non-crossing legs.
+            // Sort pins left-to-right then top-to-bottom so leftmost return (-V) and rightmost positive (+V) pick clean non-crossing legs.
             allPins.Sort(delegate(Tuple<string, string, PointD, PinBase.Directions> a, Tuple<string, string, PointD, PinBase.Directions> b)
             {
                 int cmp = a.Item3.X.CompareTo(b.Item3.X);
                 return cmp != 0 ? cmp : b.Item3.Y.CompareTo(a.Item3.Y);
             });
 
-            double midY = (pinMinY + pinMaxY) / 2.0;
             var topIndices = new List<int>();
             var botIndices = new List<int>();
+            var leftIndices = new List<int>();
+            var rightIndices = new List<int>();
+            var allIndices = new List<int>();
             for (int i = 0; i < allPins.Count; i++)
             {
-                var p = allPins[i];
-                bool isTop = p.Item4 == PinBase.Directions.Up ||
-                    (p.Item4 != PinBase.Directions.Down && p.Item3.Y >= midY);
-                if (isTop) topIndices.Add(i);
-                else botIndices.Add(i);
+                allIndices.Add(i);
+                var dir = allPins[i].Item4;
+                if (dir == PinBase.Directions.Up) topIndices.Add(i);
+                else if (dir == PinBase.Directions.Down) botIndices.Add(i);
+                else if (dir == PinBase.Directions.Left) leftIndices.Add(i);
+                else if (dir == PinBase.Directions.Right) rightIndices.Add(i);
             }
             diagnostics = "top=[" + String.Join(", ", topIndices.Select(i => allPins[i].Item1 + "(" + allPins[i].Item2 + ")").ToArray()) +
-                "], bottom=[" + String.Join(", ", botIndices.Select(i => allPins[i].Item1 + "(" + allPins[i].Item2 + ")").ToArray()) + "]";
+                "], bottom=[" + String.Join(", ", botIndices.Select(i => allPins[i].Item1 + "(" + allPins[i].Item2 + ")").ToArray()) +
+                "], left=[" + String.Join(", ", leftIndices.Select(i => allPins[i].Item1 + "(" + allPins[i].Item2 + ")").ToArray()) +
+                "], right=[" + String.Join(", ", rightIndices.Select(i => allPins[i].Item1 + "(" + allPins[i].Item2 + ")").ToArray()) + "]";
 
-            var used = new HashSet<int>();
-            Func<string, bool, bool, bool, bool, bool, int> claim = delegate(string req, bool wantTop, bool isEarth, bool isRet, bool isPos, bool preferRightmost)
+            bool threePhase = config.AcNetworks != null && config.AcNetworks.Length == 3;
+            // Priority order: (1) AC-top/DC-bottom (R05/MeanWell), (2) AC-bottom/DC-top (SITOP/QUINT4/CliQ),
+            // (3) AC-left/DC-right (side-pin PSU), (4) general mixed-edge fallback across all pins.
+            // Blind numeric 4-pin polarity fallback is intentionally prohibited to prevent reversing SITOP polarity.
+            var attempts = new List<Tuple<List<int>, List<int>>>
             {
-                var pool = wantTop ? topIndices : botIndices;
-                var orderedPool = preferRightmost ? pool.AsEnumerable().Reverse().ToList() : pool;
-                // Pass 0: exact match on A186 Description; Pass 1: exact match on A185 Designation;
-                // Pass 2: alias match on A186 Description; Pass 3: alias match on A185 Designation.
-                for (int pass = 0; pass < 4; pass++)
-                {
-                    foreach (int idx in orderedPool)
-                    {
-                        if (used.Contains(idx)) continue;
-                        var item = allPins[idx];
-                        bool matched;
-                        if (pass == 0) matched = String.Equals(item.Item2, req, StringComparison.OrdinalIgnoreCase);
-                        else if (pass == 1) matched = String.Equals(item.Item1, req, StringComparison.OrdinalIgnoreCase);
-                        else if (pass == 2) matched = PowerPinAliasMatches(item.Item2, req, isEarth, isRet, isPos);
-                        else matched = PowerPinAliasMatches(item.Item1, req, isEarth, isRet, isPos);
-                        if (matched)
-                        {
-                            used.Add(idx);
-                            return idx;
-                        }
-                    }
-                }
-                return -1;
+                Tuple.Create(topIndices, botIndices),
+                Tuple.Create(botIndices, topIndices),
+                Tuple.Create(leftIndices, rightIndices),
+                Tuple.Create(allIndices, allIndices)
             };
-
-            bool needEarth = !String.IsNullOrWhiteSpace(config.EarthPin);
-            if (needEarth)
+            foreach (var attempt in attempts)
             {
-                int idx = claim(config.EarthPin, true, true, false, false, false);
-                if (idx < 0) return false;
-                earthPoint = allPins[idx].Item3;
-                hasEarthFound = true;
-            }
-            for (int i = 0; i < config.AcSupplyPins.Length; i++)
-            {
-                int idx = claim(config.AcSupplyPins[i], true, false, false, false, false);
-                if (idx < 0) return false;
-                acPoints[i] = allPins[idx].Item3;
-            }
-            int retIdx = claim(config.ReturnPin, false, false, true, false, false);
-            int posIdx = claim(config.PositivePin, false, false, false, true, true);
-
-            // Positional fallback for standard 4-pin bottom DC output blocks (e.g. TB2: 1/2 = -V, 3/4 = +V)
-            // when neither A185 nor A186 carried explicit polarity labels.
-            if (retIdx < 0 && posIdx < 0 && botIndices.Count == 4)
-            {
-                bool allNumericOrBlank = botIndices.All(i =>
-                    String.IsNullOrWhiteSpace(allPins[i].Item2) &&
-                    (String.IsNullOrWhiteSpace(allPins[i].Item1) || System.Text.RegularExpressions.Regex.IsMatch(allPins[i].Item1, @"^[1-4]$")));
-                if (allNumericOrBlank)
+                if (TryMapPowerPinPools(allPins, attempt.Item1, attempt.Item2, config, threePhase,
+                    out acPoints, out acDirs, out earthPoint, out earthDir, out hasEarthFound,
+                    out returnPoint, out returnDir, out positivePoint, out positiveDir))
                 {
-                    retIdx = botIndices[0];
-                    posIdx = botIndices[3];
-                    used.Add(retIdx);
-                    used.Add(posIdx);
+                    return true;
                 }
             }
-            if (retIdx < 0 || posIdx < 0) return false;
-            returnPoint = allPins[retIdx].Item3;
-            positivePoint = allPins[posIdx].Item3;
-            return true;
+            return false;
         }
 
         private static bool TryPlacePowerSupplyVendorMacro(Page page, CircuitBlockResult result, Power24VCombConfig config,
             double targetCenterX, double targetCenterY, double minAllowedLeft, double maxAllowedRight,
-            double maxTopPinY, double minBottomPinY, double grid,
-            out PointD[] acPoints, out PointD earthPoint, out PointD returnPoint, out PointD positivePoint,
+            double maxTopPinY, double minBottomPinY, double minAdaptBottomY, double maxAdaptTopY, double grid,
+            out PointD[] acPoints, out PinBase.Directions[] acDirs,
+            out PointD earthPoint, out PinBase.Directions earthDir,
+            out PointD returnPoint, out PinBase.Directions returnDir,
+            out PointD positivePoint, out PinBase.Directions positiveDir,
             out double boxLeft, out double boxRight, out double boxBottom, out double boxTop)
         {
             acPoints = null;
+            acDirs = null;
             earthPoint = new PointD(0, 0);
+            earthDir = PinBase.Directions.Up;
             returnPoint = new PointD(0, 0);
+            returnDir = PinBase.Directions.Down;
             positivePoint = new PointD(0, 0);
+            positiveDir = PinBase.Directions.Down;
             boxLeft = boxRight = boxBottom = boxTop = 0;
 
             if (page == null || page.Project == null) return false;
@@ -529,8 +601,12 @@ namespace EplanEngineering.Runtime
             var candidates = CollectPowerSupplyMacroCandidates(page.Project, config);
             if (candidates.Length == 0) return false;
 
-            var variants = new List<int> { config.SupplyMacroVariant };
-            if (config.SupplyMacroVariant != 0) variants.Add(0);
+            var variants = new List<int>();
+            if (config.SupplyMacroVariant >= 0) variants.Add(config.SupplyMacroVariant);
+            for (int v = 0; v <= 15; v++)
+            {
+                if (!variants.Contains(v)) variants.Add(v);
+            }
             string lastFailureReason = "no RT=1 variant matched";
 
             foreach (string macroPath in candidates)
@@ -570,24 +646,58 @@ namespace EplanEngineering.Runtime
                             catch (BaseException) { }
                         }
                         var probeFuncs = probePage.Functions.Where(f => f != null && f.IsValid).ToArray();
-                        PointD[] pAc; PointD pEarth, pRet, pPos; bool pHasEarth;
+                        PointD[] pAc; PinBase.Directions[] pAcDirs;
+                        PointD pEarth, pRet, pPos;
+                        PinBase.Directions pEarthDir, pRetDir, pPosDir;
+                        bool pHasEarth;
                         double pMinX, pMaxX, pMinY, pMaxY, pPinMinY, pPinMaxY;
                         string diag;
-                        if (MapPowerMacroPins(probeFuncs, config, out pAc, out pEarth, out pHasEarth,
-                            out pRet, out pPos, out pMinX, out pMaxX, out pMinY, out pMaxY,
+                        if (MapPowerMacroPins(probeFuncs, config,
+                            out pAc, out pAcDirs, out pEarth, out pEarthDir, out pHasEarth,
+                            out pRet, out pRetDir, out pPos, out pPosDir,
+                            out pMinX, out pMaxX, out pMinY, out pMaxY,
                             out pPinMinY, out pPinMaxY, out diag))
                         {
                             double dx = Math.Round((targetCenterX - (pMinX + pMaxX) / 2.0) / grid) * grid;
-                            double dy = Math.Round((targetCenterY - (pPinMinY + pPinMaxY) / 2.0) / grid) * grid;
-                            // Clamp vertical shift so actual top/bottom pins always stay within [minBottomPinY, maxTopPinY].
-                            if (pPinMaxY + dy > maxTopPinY)
-                                dy = Math.Floor((maxTopPinY - pPinMaxY) / grid) * grid;
-                            if (pPinMinY + dy < minBottomPinY)
-                                dy = Math.Ceiling((minBottomPinY - pPinMinY) / grid) * grid;
+                            double effMinLeft = minAllowedLeft;
+                            double effMaxRight = maxAllowedRight;
+                            if (pRetDir == PinBase.Directions.Right || pPosDir == PinBase.Directions.Right ||
+                                pRetDir == PinBase.Directions.Up || pPosDir == PinBase.Directions.Up)
+                            {
+                                effMaxRight = Math.Min(effMaxRight, maxAllowedRight - 4 * grid);
+                            }
+                            if (pMinX + dx < effMinLeft)
+                                dx = Math.Ceiling((effMinLeft - pMinX) / grid) * grid;
+                            if (pMaxX + dx > effMaxRight)
+                                dx = Math.Floor((effMaxRight - pMaxX) / grid) * grid;
+
+                            bool acOnTop = pAcDirs.Any(d => d == PinBase.Directions.Up);
+                            bool dcOnTop = pRetDir == PinBase.Directions.Up || pPosDir == PinBase.Directions.Up;
+                            bool acOnBottom = pAcDirs.Any(d => d == PinBase.Directions.Down);
+                            double envTop = acOnTop ? maxTopPinY : (dcOnTop ? Math.Min(maxAdaptTopY, maxTopPinY - 2 * grid) : maxAdaptTopY);
+                            double envBot = acOnBottom ? Math.Max(minAdaptBottomY, minAdaptBottomY + (config.AcNetworks.Length + 1) * grid) : minAdaptBottomY;
+                            double macroBot = Math.Min(pMinY, pPinMinY);
+                            double macroTop = Math.Max(pMaxY, pPinMaxY);
+                            double dy = Math.Round((targetCenterY - (macroBot + macroTop) / 2.0) / grid) * grid;
+
+                            // First try preferred R05 vertical band [minBottomPinY, maxTopPinY] for zero R05 drift.
+                            if (macroTop + dy > maxTopPinY)
+                                dy = Math.Floor((maxTopPinY - macroTop) / grid) * grid;
+                            if (macroBot + dy < minBottomPinY)
+                                dy = Math.Ceiling((minBottomPinY - macroBot) / grid) * grid;
+
+                            // If taller vendor macro exceeds preferred band, adapt smoothly into [envBot, envTop].
+                            if (macroTop + dy > envTop + 0.01 || macroBot + dy < envBot - 0.01)
+                            {
+                                dy = Math.Floor((envTop - macroTop) / grid) * grid;
+                                if (macroBot + dy < envBot)
+                                    dy = Math.Ceiling((envBot - macroBot) / grid) * grid;
+                            }
+
                             double shiftedLeft = pMinX + dx, shiftedRight = pMaxX + dx;
-                            double shiftedTopPin = pPinMaxY + dy, shiftedBotPin = pPinMinY + dy;
-                            if (shiftedLeft >= minAllowedLeft && shiftedRight <= maxAllowedRight &&
-                                shiftedTopPin <= maxTopPinY + 0.01 && shiftedBotPin >= minBottomPinY - 0.01)
+                            double shiftedTopPin = macroTop + dy, shiftedBotPin = macroBot + dy;
+                            if (shiftedLeft >= effMinLeft - 0.01 && shiftedRight <= effMaxRight + 0.01 &&
+                                shiftedTopPin <= envTop + 0.01 && shiftedBotPin >= envBot - 0.01)
                             {
                                 finalOrigin = new PointD(probeOrigin.X + dx, probeOrigin.Y + dy);
                                 probeOk = true;
@@ -595,10 +705,10 @@ namespace EplanEngineering.Runtime
                             else
                             {
                                 lastFailureReason = "bounds check failed: X=[" + shiftedLeft.ToString("0.#", CultureInfo.InvariantCulture) + ".." +
-                                    shiftedRight.ToString("0.#", CultureInfo.InvariantCulture) + "] allowed=[" + minAllowedLeft.ToString("0.#", CultureInfo.InvariantCulture) +
-                                    ".." + maxAllowedRight.ToString("0.#", CultureInfo.InvariantCulture) + "], pinY=[" +
+                                    shiftedRight.ToString("0.#", CultureInfo.InvariantCulture) + "] allowed=[" + effMinLeft.ToString("0.#", CultureInfo.InvariantCulture) +
+                                    ".." + effMaxRight.ToString("0.#", CultureInfo.InvariantCulture) + "], pinY=[" +
                                     shiftedBotPin.ToString("0.#", CultureInfo.InvariantCulture) + ".." + shiftedTopPin.ToString("0.#", CultureInfo.InvariantCulture) +
-                                    "] allowed=[" + minBottomPinY.ToString("0.#", CultureInfo.InvariantCulture) + ".." + maxTopPinY.ToString("0.#", CultureInfo.InvariantCulture) + "]";
+                                    "] allowed=[" + envBot.ToString("0.#", CultureInfo.InvariantCulture) + ".." + envTop.ToString("0.#", CultureInfo.InvariantCulture) + "]";
                             }
                         }
                         else
@@ -649,8 +759,10 @@ namespace EplanEngineering.Runtime
                         bool hasEarthFound;
                         double rawMinY, rawMaxY, actualPinMinY, actualPinMaxY;
                         string actualDiag;
-                        if (!MapPowerMacroPins(addedFuncs, config, out acPoints, out earthPoint, out hasEarthFound,
-                            out returnPoint, out positivePoint, out boxLeft, out boxRight, out rawMinY, out rawMaxY,
+                        if (!MapPowerMacroPins(addedFuncs, config,
+                            out acPoints, out acDirs, out earthPoint, out earthDir, out hasEarthFound,
+                            out returnPoint, out returnDir, out positivePoint, out positiveDir,
+                            out boxLeft, out boxRight, out rawMinY, out rawMaxY,
                             out actualPinMinY, out actualPinMaxY, out actualDiag))
                         {
                             lastFailureReason = "post-insert pin mapping failed (" + actualDiag + ")";
@@ -659,8 +771,8 @@ namespace EplanEngineering.Runtime
                                 try { p.Remove(); } catch (BaseException) { }
                             continue;
                         }
-                        boxBottom = actualPinMinY;
-                        boxTop = actualPinMaxY;
+                        boxBottom = Math.Min(rawMinY, actualPinMinY);
+                        boxTop = Math.Max(rawMaxY, actualPinMaxY);
 
                         var mainFn = addedFuncs.FirstOrDefault(f => f is BoxedDevice)
                             ?? addedFuncs.FirstOrDefault(f => f.IsMainFunction)
@@ -857,7 +969,16 @@ namespace EplanEngineering.Runtime
 
             double estAcSpan = (poles - 1) * (poles == 2 ? 4 : 2) * grid;
             double acBreakerX = Math.Round((desiredPsuLeft - 12 * grid - estAcSpan) / grid, MidpointRounding.AwayFromZero) * grid;
-            if (acBreakerX < left + 7 * grid) acBreakerX = left + 7 * grid;
+            string acVisTag = config.AcBreakerTag;
+            int acPlusIdx = acVisTag.IndexOf('+');
+            if (acPlusIdx >= 0) acVisTag = acVisTag.Substring(acPlusIdx);
+            double estAcLabelW = Math.Max(
+                EstimateTextWidthMm(acVisTag, 1.6),
+                Math.Max(EstimateTextWidthMm("AC", 1.6), EstimateTextWidthMm(config.AcBreakerPart, 1.6)));
+            double minAcBreakerX = Math.Max(left + 7 * grid, Math.Ceiling((left + estAcLabelW + 10.0) / grid) * grid);
+            double maxSafeAcX = Math.Floor((desiredPsuLeft - 6 * grid - estAcSpan) / grid) * grid;
+            if (minAcBreakerX > maxSafeAcX) minAcBreakerX = Math.Max(left + 7 * grid, maxSafeAcX);
+            if (acBreakerX < minAcBreakerX) acBreakerX = minAcBreakerX;
 
             var ac = AddBreaker(page, config.AcBreakerTag, new PointD(acBreakerX, breakerY), poles,
                 config.AcBreakerPart, "AC", pendingArticle: String.IsNullOrWhiteSpace(config.AcBreakerPart));
@@ -866,7 +987,9 @@ namespace EplanEngineering.Runtime
             NamePowerBreakerPoles(ac, poles, config.AcBreakerPins, out acInputs, out acOutputs);
             foreach (var pinLabel in ac.PropertyPlacements.Where(p => p.DisplayedProperty.AsInt == 20022).ToArray())
                 pinLabel.Remove();
-            ArrangeLeftLabels(ac, BlockPin(ac, acInputs[0]).X - ac.Location.X - 8, 4);
+            double acFirstInX = BlockPin(ac, acInputs[0]).X;
+            double acLabelOffset = Math.Min(-4.0, Math.Max(-(acFirstInX - left - 2.0), -8.0));
+            ArrangeLeftLabels(ac, acFirstInX - ac.Location.X + acLabelOffset, 4);
 
             double acRightX = BlockPin(ac, acOutputs[poles - 1]).X;
             double acLowestOutY = acOutputs.Select(idx => BlockPin(ac, idx).Y).Min();
@@ -882,16 +1005,24 @@ namespace EplanEngineering.Runtime
             double psuTopActual = supplyTop;
 
             PointD[] acTargetPins;
+            PinBase.Directions[] acTargetDirs = Enumerable.Repeat(PinBase.Directions.Up, poles).ToArray();
             PointD earthTargetPin;
+            PinBase.Directions earthTargetDir = PinBase.Directions.Up;
             PointD returnPinPt;
+            PinBase.Directions returnPinDir = PinBase.Directions.Down;
             PointD positivePinPt;
+            PinBase.Directions positivePinDir = PinBase.Directions.Down;
 
+            double minAdaptBottomY = bottom + (hasDcBreaker ? 19 * grid : 15 * grid);
+            double maxAdaptTopY = Math.Min(top - 6 * grid, acLowestOutY - 2 * grid);
             double macroLeft, macroRight, macroBottom, macroTop;
             bool usedVendorMacro = TryPlacePowerSupplyVendorMacro(page, result, config,
                 (psuLeft + psuRight) / 2.0, (supplyTop + supplyBottom) / 2.0,
                 acRightX + 6 * grid, right - 12 * grid,
-                acLowestOutY - (poles + 1) * grid, hasDcBreaker ? (dcBreakerY + 2 * grid) : (elbowY + 2 * grid), grid,
-                out acTargetPins, out earthTargetPin, out returnPinPt, out positivePinPt,
+                acLowestOutY - (poles + 1) * grid, hasDcBreaker ? (dcBreakerY + 2 * grid) : (elbowY + 2 * grid),
+                minAdaptBottomY, maxAdaptTopY, grid,
+                out acTargetPins, out acTargetDirs, out earthTargetPin, out earthTargetDir,
+                out returnPinPt, out returnPinDir, out positivePinPt, out positivePinDir,
                 out macroLeft, out macroRight, out macroBottom, out macroTop);
 
             if (usedVendorMacro)
@@ -900,6 +1031,33 @@ namespace EplanEngineering.Runtime
                 psuRight = macroRight;
                 psuBottomActual = macroBottom;
                 psuTopActual = macroTop;
+
+                // Adapt lower vertical band coordinates smoothly when a tall or AC-bottom vendor PSU macro extends lower.
+                bool acAnyBottom = acTargetDirs.Any(d => d == PinBase.Directions.Down);
+                double clearBelowPsu = psuBottomActual - (acAnyBottom ? (poles + 2) * grid : 0.0);
+                double requiredPsuBot = hasDcBreaker ? (dcBreakerY + 2 * grid) : (elbowY + 2 * grid);
+                if (clearBelowPsu < requiredPsuBot - 0.01)
+                {
+                    if (hasDcBreaker)
+                    {
+                        dcBreakerY = Math.Floor((clearBelowPsu - 2 * grid) / grid) * grid;
+                        elbowY = dcBreakerY - 3 * grid;
+                    }
+                    else
+                    {
+                        elbowY = Math.Floor((clearBelowPsu - 2 * grid) / grid) * grid;
+                    }
+                    railY = elbowY - 3 * grid;
+                    terminalY = railY - 2 * grid;
+                    exitY = Math.Max(bottom + 4 * grid, Math.Min(exitY, terminalY - 4 * grid));
+                    if (terminalY - exitY < 4 * grid)
+                    {
+                        exitY = bottom + 4 * grid;
+                        if (terminalY < exitY + 4 * grid)
+                            throw new ArgumentException("The measured vendor power supply macro does not leave enough vertical space for the lower DC comb.");
+                    }
+                    slashY = Math.Round(((terminalY - 2.0) + exitY) / 2.0);
+                }
             }
             else
             {
@@ -909,20 +1067,30 @@ namespace EplanEngineering.Runtime
                 ArrangeLeftLabels(supply, psuLeft - supply.Location.X - 6,
                     (supplyTop + supplyBottom) / 2.0 - supply.Location.Y + 4);
 
-                // R05 internal PSU box labels: TB1 / Input / Output / TB2
+                // R05 internal PSU box labels: optional InputBlockLabel (TB1) / Input / Output / optional OutputBlockLabel (TB2)
                 double psuCenterX = (psuLeft + psuRight) / 2.0;
                 double psuHeight = supplyTop - supplyBottom;
-                var tb1 = AddZoneLabel(page, "TB1", new PointD(psuLeft + 2.0, supplyTop - 2.0), 1.55);
-                tb1.Justification = G.TextBase.JustificationType.TopLeft;
+                if (!String.IsNullOrWhiteSpace(config.InputBlockLabel))
+                {
+                    var tb1 = AddZoneLabel(page, config.InputBlockLabel.Trim(), new PointD(psuLeft + 2.0, supplyTop - 2.0), 1.55);
+                    tb1.Justification = G.TextBase.JustificationType.TopLeft;
+                }
                 var inp = AddZoneLabel(page, "Input", new PointD(psuCenterX, supplyTop - psuHeight * 0.28), 1.8);
                 inp.Justification = G.TextBase.JustificationType.TopCenter;
                 var outp = AddZoneLabel(page, "Output", new PointD(psuCenterX, supplyBottom + psuHeight * 0.34), 1.8);
                 outp.Justification = G.TextBase.JustificationType.BottomCenter;
-                var tb2 = AddZoneLabel(page, "TB2", new PointD(psuLeft + 2.0, supplyBottom + 2.0), 1.55);
-                tb2.Justification = G.TextBase.JustificationType.BottomLeft;
+                if (!String.IsNullOrWhiteSpace(config.OutputBlockLabel))
+                {
+                    var tb2 = AddZoneLabel(page, config.OutputBlockLabel.Trim(), new PointD(psuLeft + 2.0, supplyBottom + 2.0), 1.55);
+                    tb2.Justification = G.TextBase.JustificationType.BottomLeft;
+                }
 
                 // Top input pins: AC pins left-to-right, optional PE on rightmost top pin for zero crossings.
                 acTargetPins = new PointD[poles];
+                acTargetDirs = Enumerable.Repeat(PinBase.Directions.Up, poles).ToArray();
+                earthTargetDir = PinBase.Directions.Up;
+                returnPinDir = PinBase.Directions.Down;
+                positivePinDir = PinBase.Directions.Down;
                 double pinStartX = psuLeft + 2 * grid;
                 for (int i = 0; i < poles; i++)
                 {
@@ -946,26 +1114,64 @@ namespace EplanEngineering.Runtime
                 positivePinPt = result.Ports["supply:" + config.PositivePin];
             }
 
-            // Route AC breaker outputs cleanly to PSU AC input pins on staggered horizontal tiers (zero crossings).
+            // Route AC breaker outputs cleanly to PSU AC input pins according to actual pin edge directions.
+            bool anyAcUp = acTargetDirs.Any(d => d == PinBase.Directions.Up);
             double tierAvail = acLowestOutY - psuTopActual;
-            if (tierAvail <= grid)
+            if (anyAcUp && tierAvail <= grid)
                 throw new ArgumentException("The AC breaker pin pair does not fit above the power supply.");
-            double tierStep = Math.Min(2 * grid, Math.Max(2.0, Math.Floor((tierAvail - 2.0) / (poles + 1) / grid) * grid));
-            if (tierStep < 2.0) tierStep = tierAvail / (poles + 1);
+            double tierStep = anyAcUp
+                ? Math.Min(2 * grid, Math.Max(2.0, Math.Floor((tierAvail - 2.0) / (poles + 1) / grid) * grid))
+                : grid;
+            if (anyAcUp && tierStep < 2.0) tierStep = tierAvail / (poles + 1);
             for (int i = 0; i < poles; i++)
             {
                 var brkOut = BlockPin(ac, acOutputs[i]);
                 var psuIn = acTargetPins[i];
-                if (Math.Abs(brkOut.X - psuIn.X) > 0.001)
+                var dir = acTargetDirs[i];
+                if (dir == PinBase.Directions.Up)
                 {
-                    double tierY = psuTopActual + (i + 1) * tierStep;
-                    if (tierY >= brkOut.Y - 0.5) tierY = psuTopActual + tierAvail * (i + 1.0) / (poles + 1.0);
+                    if (Math.Abs(brkOut.X - psuIn.X) > 0.001)
+                    {
+                        double tierY = psuTopActual + (i + 1) * tierStep;
+                        if (tierY >= brkOut.Y - 0.5) tierY = psuTopActual + tierAvail * (i + 1.0) / (poles + 1.0);
+                        var c1 = new PointD(brkOut.X, tierY);
+                        var c2 = new PointD(psuIn.X, tierY);
+                        BlockCorner(page, brkOut, c1, c2);
+                        BlockCorner(page, c1, c2, psuIn);
+                        DrawPowerHorizontalWire(page, config.AcNetworks[i],
+                            new PointD((brkOut.X + psuIn.X) / 2.0, tierY), StandardWireColor(config.AcNetworks[i]));
+                    }
+                }
+                else if (dir == PinBase.Directions.Left)
+                {
+                    var corner = new PointD(brkOut.X, psuIn.Y);
+                    BlockCorner(page, brkOut, corner, psuIn);
+                    DrawPowerHorizontalWire(page, config.AcNetworks[i],
+                        new PointD((brkOut.X + psuIn.X) / 2.0, psuIn.Y), StandardWireColor(config.AcNetworks[i]));
+                }
+                else if (dir == PinBase.Directions.Down)
+                {
+                    // AC-bottom PSU (SITOP/QUINT4/CliQ): drop left of PSU body to staggered tier below PSU, then rise into bottom pin.
+                    double tierY = Math.Floor((psuBottomActual - (poles - i) * grid) / grid) * grid;
                     var c1 = new PointD(brkOut.X, tierY);
                     var c2 = new PointD(psuIn.X, tierY);
                     BlockCorner(page, brkOut, c1, c2);
                     BlockCorner(page, c1, c2, psuIn);
                     DrawPowerHorizontalWire(page, config.AcNetworks[i],
                         new PointD((brkOut.X + psuIn.X) / 2.0, tierY), StandardWireColor(config.AcNetworks[i]));
+                }
+                else
+                {
+                    double sideX = Math.Ceiling((psuRight + (i + 2) * grid) / grid) * grid;
+                    double tierY = Math.Floor((psuBottomActual - (poles - i) * grid) / grid) * grid;
+                    var c1 = new PointD(brkOut.X, tierY);
+                    var c2 = new PointD(sideX, tierY);
+                    var c3 = new PointD(sideX, psuIn.Y);
+                    BlockCorner(page, brkOut, c1, c2);
+                    BlockCorner(page, c1, c2, c3);
+                    BlockCorner(page, c2, c3, psuIn);
+                    DrawPowerHorizontalWire(page, config.AcNetworks[i],
+                        new PointD((brkOut.X + sideX) / 2.0, tierY), StandardWireColor(config.AcNetworks[i]));
                 }
             }
 
@@ -979,46 +1185,157 @@ namespace EplanEngineering.Runtime
                 AddWireNumber(page, config.AcNetworks[i], new PointD(input.X, (infeed.Y + input.Y) / 2.0));
             }
 
-            // Protective earth drops straight from top interruption to PSU PE pin without crossing AC wires.
+            // Protective earth drops cleanly from top interruption to PSU PE pin without crossing AC wires.
             if (hasEarth)
             {
-                result.Interruptions.Add(AddInterruptionUp(page, config.EarthNetwork, new PointD(earthTargetPin.X, sourceY)));
-                AddWireNumber(page, config.EarthNetwork, new PointD(earthTargetPin.X, (sourceY + earthTargetPin.Y) / 2.0), "GNYE");
+                if (earthTargetDir == PinBase.Directions.Up)
+                {
+                    result.Interruptions.Add(AddInterruptionUp(page, config.EarthNetwork, new PointD(earthTargetPin.X, sourceY)));
+                    AddWireNumber(page, config.EarthNetwork, new PointD(earthTargetPin.X, (sourceY + earthTargetPin.Y) / 2.0), "GNYE");
+                }
+                else if (earthTargetDir == PinBase.Directions.Left)
+                {
+                    double peLaneX = Math.Floor((psuLeft - 2 * grid) / grid) * grid;
+                    if (peLaneX <= acRightX + grid) peLaneX = Math.Ceiling((acRightX + 2 * grid) / grid) * grid;
+                    var peSrc = new PointD(peLaneX, sourceY);
+                    result.Interruptions.Add(AddInterruptionUp(page, config.EarthNetwork, peSrc));
+                    var peCorner = new PointD(peLaneX, earthTargetPin.Y);
+                    BlockCorner(page, peSrc, peCorner, earthTargetPin);
+                    AddWireNumber(page, config.EarthNetwork, new PointD(peLaneX, (sourceY + earthTargetPin.Y) / 2.0), "GNYE");
+                }
+                else if (earthTargetDir == PinBase.Directions.Down)
+                {
+                    double peLaneX = Math.Floor((psuLeft - 2 * grid) / grid) * grid;
+                    if (peLaneX <= acRightX + grid) peLaneX = Math.Ceiling((acRightX + 2 * grid) / grid) * grid;
+                    double peTierY = Math.Floor((psuBottomActual - (poles + 1) * grid) / grid) * grid;
+                    var peSrc = new PointD(peLaneX, sourceY);
+                    result.Interruptions.Add(AddInterruptionUp(page, config.EarthNetwork, peSrc));
+                    var c1 = new PointD(peLaneX, peTierY);
+                    var c2 = new PointD(earthTargetPin.X, peTierY);
+                    BlockCorner(page, peSrc, c1, c2);
+                    BlockCorner(page, c1, c2, earthTargetPin);
+                    AddWireNumber(page, config.EarthNetwork, new PointD(peLaneX, (sourceY + peTierY) / 2.0), "GNYE");
+                }
+                else
+                {
+                    double peLaneX = Math.Ceiling((psuRight + 2 * grid) / grid) * grid;
+                    var peSrc = new PointD(peLaneX, sourceY);
+                    result.Interruptions.Add(AddInterruptionUp(page, config.EarthNetwork, peSrc));
+                    var peCorner = new PointD(peLaneX, earthTargetPin.Y);
+                    BlockCorner(page, peSrc, peCorner, earthTargetPin);
+                    AddWireNumber(page, config.EarthNetwork, new PointD(peLaneX, (sourceY + earthTargetPin.Y) / 2.0), "GNYE");
+                }
             }
 
             string group = config.Group.ToString("00", CultureInfo.InvariantCulture);
             string negRail = "0V" + group;
             string posRail = "24V" + group;
 
-            // Multi-line engineering spec note block to the right of the PSU.
-            var specLines = new List<string>();
+            // Route DC outputs (support Down, Up/DC-top, Right/side-pin, and Left orientations cleanly).
+            PointD retFeedStart = returnPinPt;
+            PointD posFeedStart = positivePinPt;
+            double dcSideRightX = psuRight;
+            bool nonStandardDc = returnPinDir != PinBase.Directions.Down || positivePinDir != PinBase.Directions.Down;
+            if (nonStandardDc)
+            {
+                double retDropX = Math.Ceiling((psuRight + 2 * grid) / grid) * grid;
+                double posDropX = retDropX + 2 * grid;
+                dcSideRightX = posDropX;
+
+                if (returnPinDir == PinBase.Directions.Up)
+                {
+                    double retTurnY = Math.Ceiling((psuTopActual + 2 * grid) / grid) * grid;
+                    var r1 = new PointD(returnPinPt.X, retTurnY);
+                    var r2 = new PointD(retDropX, retTurnY);
+                    BlockCorner(page, returnPinPt, r1, r2);
+                    BlockCorner(page, r1, r2, new PointD(retDropX, elbowY));
+                    retFeedStart = new PointD(retDropX, psuBottomActual);
+                }
+                else if (returnPinDir == PinBase.Directions.Right)
+                {
+                    var r1 = new PointD(retDropX, returnPinPt.Y);
+                    BlockCorner(page, returnPinPt, r1, new PointD(retDropX, elbowY));
+                    retFeedStart = new PointD(retDropX, returnPinPt.Y);
+                }
+                else if (returnPinDir == PinBase.Directions.Left)
+                {
+                    double leftDropX = Math.Floor((psuLeft - 2 * grid) / grid) * grid;
+                    var r1 = new PointD(leftDropX, returnPinPt.Y);
+                    BlockCorner(page, returnPinPt, r1, new PointD(leftDropX, elbowY));
+                    retFeedStart = new PointD(leftDropX, returnPinPt.Y);
+                }
+
+                if (positivePinDir == PinBase.Directions.Up)
+                {
+                    double posTurnY = Math.Ceiling((psuTopActual + 4 * grid) / grid) * grid;
+                    var p1 = new PointD(positivePinPt.X, posTurnY);
+                    var p2 = new PointD(posDropX, posTurnY);
+                    BlockCorner(page, positivePinPt, p1, p2);
+                    BlockCorner(page, p1, p2, new PointD(posDropX, hasDcBreaker ? dcBreakerY : elbowY));
+                    posFeedStart = new PointD(posDropX, psuBottomActual);
+                }
+                else if (positivePinDir == PinBase.Directions.Right)
+                {
+                    var p1 = new PointD(posDropX, positivePinPt.Y);
+                    BlockCorner(page, positivePinPt, p1, new PointD(posDropX, hasDcBreaker ? dcBreakerY : elbowY));
+                    posFeedStart = new PointD(posDropX, positivePinPt.Y);
+                }
+                else if (positivePinDir == PinBase.Directions.Left)
+                {
+                    double leftDropX = Math.Floor((psuLeft - 4 * grid) / grid) * grid;
+                    var p1 = new PointD(leftDropX, positivePinPt.Y);
+                    BlockCorner(page, positivePinPt, p1, new PointD(leftDropX, hasDcBreaker ? dcBreakerY : elbowY));
+                    posFeedStart = new PointD(leftDropX, positivePinPt.Y);
+                }
+            }
+
+            // Multi-line engineering spec note block to the right of the PSU (CJK-aware wrapping & width fitting).
+            var rawSpecLines = new List<string>();
             if (config.NoteLines != null)
             {
                 foreach (string rawLine in config.NoteLines)
                 {
                     if (!String.IsNullOrWhiteSpace(rawLine))
-                        specLines.Add(rawLine.Trim());
+                        rawSpecLines.Add(rawLine.Trim());
                 }
             }
-            if (specLines.Count == 0)
+            if (rawSpecLines.Count == 0)
             {
-                specLines.Add(!String.IsNullOrWhiteSpace(config.SupplyPart)
+                rawSpecLines.Add(!String.IsNullOrWhiteSpace(config.SupplyPart)
                     ? (config.SupplyPart + "  ·  DC24V 控制电源")
                     : ("DC24V 开关电源 (" + posRail + "/" + negRail + ")"));
                 if (!String.IsNullOrWhiteSpace(config.Note))
-                    specLines.Add(config.Note.Trim());
-                specLines.Add("分路编排：" + posRail + "01–" + posRail + count.ToString("00", CultureInfo.InvariantCulture) + " / " + negRail + " 就近配电");
+                    rawSpecLines.Add(config.Note.Trim());
+                rawSpecLines.Add("分路编排：" + posRail + "01–" + posRail + count.ToString("00", CultureInfo.InvariantCulture) + " / " + negRail + " 就近配电");
             }
-            double noteX = psuRight + 3 * grid;
+            double noteX = dcSideRightX + 3 * grid;
             if (noteX < right - 24.0)
             {
+                double noteAvailW = right - noteX - 2.0;
+                var specLines = new List<Tuple<string, bool>>();
+                for (int i = 0; i < rawSpecLines.Count; i++)
+                {
+                    double prefH = i == 0 ? 1.9 : 1.65;
+                    string wrapped = WrapTextToWidth(rawSpecLines[i], noteAvailW, prefH, 3);
+                    foreach (string sub in wrapped.Split('\n'))
+                    {
+                        string trimmed = sub.Trim();
+                        if (trimmed.Length > 0)
+                            specLines.Add(Tuple.Create(trimmed, i == 0 && specLines.Count == 0));
+                    }
+                }
                 double noteStartY = psuTopActual - 2 * grid;
-                double lineGap = Math.Min(7.5, Math.Max(4.5, (psuTopActual - psuBottomActual) / Math.Max(3, specLines.Count + 1)));
+                double availNoteH = Math.Max(12.0, noteStartY - (elbowY + 2.0));
+                double lineGap = Math.Min(7.5, Math.Max(3.6, Math.Min(
+                    (psuTopActual - psuBottomActual) / Math.Max(3, specLines.Count + 1),
+                    availNoteH / Math.Max(1, specLines.Count))));
                 for (int i = 0; i < specLines.Count; i++)
                 {
                     double ny = noteStartY - i * lineGap;
                     if (ny <= elbowY + 2.0) break;
-                    var noteText = AddZoneLabel(page, specLines[i], new PointD(noteX, ny), i == 0 ? 1.9 : 1.65);
+                    double prefH = specLines[i].Item2 ? 1.9 : 1.65;
+                    double fittedH = FitTextHeightMm(specLines[i].Item1, noteAvailW, prefH, 1.15);
+                    var noteText = AddZoneLabel(page, specLines[i].Item1, new PointD(noteX, ny), fittedH);
                     noteText.Justification = G.TextBase.JustificationType.BottomLeft;
                     var np = noteText.Pen;
                     noteText.Pen = new G.Pen(5, np.StyleId, 1.0, np.Width, np.LineEndType);
@@ -1026,10 +1343,9 @@ namespace EplanEngineering.Runtime
             }
 
             // Optional DC main breaker placed inline on the positive drop from PSU +V.
-            PointD posFeedStart = positivePinPt;
             if (hasDcBreaker)
             {
-                var dc = AddBreaker(page, config.DcBreakerTag, new PointD(positivePinPt.X, dcBreakerY), 1,
+                var dc = AddBreaker(page, config.DcBreakerTag, new PointD(posFeedStart.X, dcBreakerY), 1,
                     config.DcBreakerPart, "+24 V", pendingArticle: String.IsNullOrWhiteSpace(config.DcBreakerPart));
                 result.Functions.Add(dc);
                 int[] dcInputs, dcOutputs;
@@ -1037,27 +1353,41 @@ namespace EplanEngineering.Runtime
                 foreach (var pinLabel in dc.PropertyPlacements.Where(p => p.DisplayedProperty.AsInt == 20022).ToArray())
                     pinLabel.Remove();
                 var dcInput = BlockPin(dc, dcInputs[0]);
-                dc.Location = new PointD(dc.Location.X + positivePinPt.X - dcInput.X, dc.Location.Y);
+                dc.Location = new PointD(dc.Location.X + posFeedStart.X - dcInput.X, dc.Location.Y);
                 dcInput = BlockPin(dc, dcInputs[0]);
                 var dcOutput = BlockPin(dc, dcOutputs[0]);
-                if (Math.Abs(dcOutput.X - positivePinPt.X) > 0.001 || dcInput.Y >= psuBottomActual || dcOutput.Y <= elbowY)
+                if (Math.Abs(dcOutput.X - posFeedStart.X) > 0.001 || dcInput.Y >= posFeedStart.Y || dcOutput.Y <= elbowY)
                     throw new ArgumentException("The positive-side breaker does not fit between the supply and rail.");
-                ArrangeLeftLabels(dc, returnPinPt.X - dc.Location.X - 6, 4);
+                double dcLabelLeftX = nonStandardDc ? (retFeedStart.X - 4.0) : (returnPinPt.X - 6.0);
+                ArrangeLeftLabels(dc, dcLabelLeftX - dc.Location.X, 4);
                 posFeedStart = dcOutput;
             }
 
             // Horizontal 0V left elbow and 24V right elbow feeds into the first terminal of each comb.
-            DrawPowerFeedElbow(page, returnPinPt, elbowY, negCols[0], negRail, config.ReturnColor);
-            DrawPowerFeedElbow(page, posFeedStart, elbowY, posCols[0], posRail, config.PositiveColor);
+            double retElbowY = elbowY;
+            double posElbowY = elbowY;
+            if (nonStandardDc)
+            {
+                double retMin = Math.Min(retFeedStart.X, negCols[0]), retMax = Math.Max(retFeedStart.X, negCols[0]);
+                double posMin = Math.Min(posFeedStart.X, posCols[0]), posMax = Math.Max(posFeedStart.X, posCols[0]);
+                if (Math.Max(retMin, posMin) <= Math.Min(retMax, posMax) + 0.01)
+                    retElbowY = elbowY + grid;
+            }
+            DrawPowerFeedElbow(page, retFeedStart, retElbowY, negCols[0], negRail, config.ReturnColor);
+            DrawPowerFeedElbow(page, posFeedStart, posElbowY, posCols[0], posRail, config.PositiveColor);
 
-            // Group header captions above each comb.
+            // Group header captions above each comb (fit width so captions never collide across the center gap).
             string retCaption = String.IsNullOrWhiteSpace(config.ReturnGroupCaption)
                 ? (negRail + " 就近分路回线（负极）") : config.ReturnGroupCaption.Trim();
             string posCaption = String.IsNullOrWhiteSpace(config.PositiveGroupCaption)
                 ? (posRail + " 就近分路配电（正极）") : config.PositiveGroupCaption.Trim();
-            var retHdr = AddZoneLabel(page, retCaption, new PointD(negCols[0] + 2.0, railY + 3.0), 1.85);
+            double retHdrAvailW = Math.Max(20.0, (posCols[0] - negCols[0]) - 4.0);
+            double posHdrAvailW = Math.Max(20.0, (right - posCols[0]) - 4.0);
+            var retHdr = AddZoneLabel(page, retCaption, new PointD(negCols[0] + 2.0, railY + 3.0),
+                FitTextHeightMm(retCaption, retHdrAvailW, 1.85, 1.15));
             retHdr.Justification = G.TextBase.JustificationType.BottomLeft;
-            var posHdr = AddZoneLabel(page, posCaption, new PointD(posCols[0] + 2.0, railY + 3.0), 1.85);
+            var posHdr = AddZoneLabel(page, posCaption, new PointD(posCols[0] + 2.0, railY + 3.0),
+                FitTextHeightMm(posCaption, posHdrAvailW, 1.85, 1.15));
             posHdr.Justification = G.TextBase.JustificationType.BottomLeft;
 
             string wireSpec = FormatPowerWireCrossSection(config.WireCrossSection);
@@ -1106,6 +1436,8 @@ namespace EplanEngineering.Runtime
             if (input.Y >= railY || output.Y <= exitY || Math.Abs(output.X - x) > .001)
                 throw new ArgumentException("The through-terminal variant does not fit its vertical lane.");
 
+            string netPrefix = String.IsNullOrWhiteSpace(config.NetPrefix) ? "" : config.NetPrefix.Trim();
+            string ipName = netPrefix + number;
             result.Terminals.Add(terminal);
             result.Ports.Add(number, output);
 
@@ -1114,7 +1446,7 @@ namespace EplanEngineering.Runtime
             {
                 AddWireNumber(page, number, new PointD(x, slashY), color, visible: false);
                 DrawPowerSlashMarker(page, x, slashY, color, wireSpec);
-                var ip = AddInterruptionDown(page, number, new PointD(x, exitY),
+                var ip = AddInterruptionDown(page, ipName, new PointD(x, exitY),
                     (negative ? branch.ReturnTargets : branch.PositiveTargets) > 1);
                 ip.SwitchLocalPropertyPlacements(true);
                 foreach (var existingProp in ip.PropertyPlacements.ToArray())
@@ -1128,7 +1460,9 @@ namespace EplanEngineering.Runtime
 
                 string fullCaption = number + "  " + caption;
                 double availBelow = Math.Max(14.0, (exitY - 4.8) - (bottomY + 2.0));
-                double fontH = Math.Min(1.75, Math.Max(1.25, availBelow / Math.Max(10, fullCaption.Length * 0.9)));
+                double fontH = FitTextHeightMm(fullCaption, availBelow, 1.75, 1.15);
+                if (EstimateTextWidthMm(fullCaption, fontH) > availBelow)
+                    fullCaption = WrapTextToWidth(fullCaption, availBelow, fontH, 2);
                 var label = AddZoneLabel(page, fullCaption, new PointD(x - 1.4, exitY - 4.8), fontH);
                 label.Justification = G.TextBase.JustificationType.BottomRight;
                 label.Rotation = Math.PI / 2.0;
@@ -1136,7 +1470,9 @@ namespace EplanEngineering.Runtime
             else
             {
                 string spareCaption = railNet + "  " + caption;
-                var spareLabel = AddZoneLabel(page, spareCaption, new PointD(x - 0.8, terminalY - 10.0), 1.65);
+                double spareAvail = Math.Max(14.0, (terminalY - 10.0) - (bottomY + 2.0));
+                double spareH = FitTextHeightMm(spareCaption, spareAvail, 1.65, 1.15);
+                var spareLabel = AddZoneLabel(page, spareCaption, new PointD(x - 0.8, terminalY - 10.0), spareH);
                 spareLabel.Justification = G.TextBase.JustificationType.BottomRight;
                 spareLabel.Rotation = Math.PI / 2.0;
             }
@@ -1260,9 +1596,10 @@ namespace EplanEngineering.Runtime
                 throw new ArgumentException("The through-terminal variant does not fit its vertical lane.");
             result.Terminals.Add(terminal);
             result.Ports.Add(number, output);
+            string netPrefix = String.IsNullOrWhiteSpace(config.NetPrefix) ? "" : config.NetPrefix.Trim();
             if (!branch.Spare)
             {
-                result.Interruptions.Add(AddInterruptionDown(page, number, new PointD(x, exitY),
+                result.Interruptions.Add(AddInterruptionDown(page, netPrefix + number, new PointD(x, exitY),
                     (negative ? branch.ReturnTargets : branch.PositiveTargets) > 1));
                 AddWireNumber(page, number, new PointD(x, (output.Y + exitY) / 2),
                     negative ? config.ReturnColor : config.PositiveColor);
@@ -2035,8 +2372,10 @@ namespace EplanEngineering.Runtime
 
         private static bool MotorProtectiveDesignation(string value)
         {
+            if (String.IsNullOrWhiteSpace(value)) return false;
             return System.Text.RegularExpressions.Regex.IsMatch(value,
-                @"(?:^|[^A-Z])PE(?:$|[^A-Z])|⏚|保护接地", System.Text.RegularExpressions.RegexOptions.IgnoreCase |
+                @"(?:^|[^A-Z])PE(?:[0-9]*$|(?:_|-)[0-9]+$|(?=[/\s,;:)\]]|$))|⏚|保护接地",
+                System.Text.RegularExpressions.RegexOptions.IgnoreCase |
                 System.Text.RegularExpressions.RegexOptions.CultureInvariant);
         }
 
@@ -2093,7 +2432,7 @@ namespace EplanEngineering.Runtime
             if (c.Incoming.Take(3).Any(net =>
                     String.Equals(net, c.MotorTag, StringComparison.OrdinalIgnoreCase) ||
                     c.MotorPins.Contains(net, StringComparer.OrdinalIgnoreCase) ||
-                    System.Text.RegularExpressions.Regex.IsMatch(net, @"(?:^|[^A-Z])[UVW][12]?(?:$|[^A-Z0-9])",
+                    System.Text.RegularExpressions.Regex.IsMatch(net, @"(?:^|[^A-Z0-9])[UVW][12]?(?:$|[^A-Z0-9])",
                         System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant)))
                 throw new ArgumentException("Use three verified incoming phase nets and an explicitly designated separate PE.");
             if (c.CoreMap == null) throw new ArgumentNullException("config.CoreMap");
@@ -2289,7 +2628,7 @@ namespace EplanEngineering.Runtime
             if (!String.IsNullOrWhiteSpace(caption))
             {
                 double availW = captionMaxWidth > 12.0 ? captionMaxWidth : Math.Max(26.0, (topRight.X - bottomLeft.X) * 0.42);
-                double fontH = Math.Min(1.75, Math.Max(1.2, availW / Math.Max(8.0, caption.Trim().Length * 1.1)));
+                double fontH = FitTextHeightMm(caption.Trim(), availW, 1.75, 1.15);
                 var lbl = AddZoneLabel(page, caption, new PointD(topRight.X - 3.0, topRight.Y - 1.8), fontH);
                 lbl.Justification = G.TextBase.JustificationType.TopRight;
             }
@@ -2297,24 +2636,37 @@ namespace EplanEngineering.Runtime
 
         private static void DrawMotorSpecNoteBox(Page page, PointD bottomLeft, PointD topRight, string[] rawLines)
         {
-            var lines = rawLines.Where(l => !String.IsNullOrWhiteSpace(l)).Select(l => l.Trim()).ToArray();
-            if (lines.Length == 0) return;
+            var sourceLines = rawLines.Where(l => !String.IsNullOrWhiteSpace(l)).Select(l => l.Trim()).ToArray();
+            if (sourceLines.Length == 0) return;
             var frame = new G.Rectangle();
             frame.Create(page);
             frame.SetArea(bottomLeft, topRight);
             frame.Pen = new G.Pen(0, 0, 1.0, 0.22, frame.Pen.LineEndType);
             double width = topRight.X - bottomLeft.X;
             double height = topRight.Y - bottomLeft.Y;
-            double maxChars = lines.Max(l => l.Length);
-            double fontH = Math.Min(1.75, Math.Min((width - 8.0) / Math.Max(12.0, maxChars * 0.95),
-                (height - 6.0) / Math.Max(2.0, lines.Length * 1.85)));
-            if (fontH < 1.15) fontH = 1.15;
-            double stepY = Math.Min(6.5, (height - 6.0) / Math.Max(1, lines.Length));
-            double curY = topRight.Y - 3.5;
-            for (int i = 0; i < lines.Length; i++)
+            double innerW = Math.Max(12.0, width - 7.0);
+            var lines = new List<Tuple<string, bool>>();
+            for (int i = 0; i < sourceLines.Length; i++)
             {
-                var lbl = AddZoneLabel(page, lines[i], new PointD(bottomLeft.X + 3.5, curY - i * stepY),
-                    i == 0 ? Math.Min(1.9, fontH + 0.15) : fontH);
+                string wrapped = WrapTextToWidth(sourceLines[i], innerW, 1.6, 3);
+                foreach (string sub in wrapped.Split('\n'))
+                {
+                    string trimmed = sub.Trim();
+                    if (trimmed.Length > 0)
+                        lines.Add(Tuple.Create(trimmed, i == 0 && lines.Count == 0));
+                }
+            }
+            if (lines.Count == 0) return;
+            double fontH = 1.75;
+            for (int i = 0; i < lines.Count; i++)
+                fontH = Math.Min(fontH, FitTextHeightMm(lines[i].Item1, innerW, 1.75, 1.15));
+            fontH = Math.Min(fontH, Math.Max(1.15, (height - 6.0) / Math.Max(2.0, lines.Count * 1.85)));
+            double stepY = Math.Min(6.5, (height - 6.0) / Math.Max(1, lines.Count));
+            double curY = topRight.Y - 3.5;
+            for (int i = 0; i < lines.Count; i++)
+            {
+                double h = lines[i].Item2 ? FitTextHeightMm(lines[i].Item1, innerW, Math.Min(1.9, fontH + 0.15), 1.15) : fontH;
+                var lbl = AddZoneLabel(page, lines[i].Item1, new PointD(bottomLeft.X + 3.5, curY - i * stepY), h);
                 lbl.Justification = G.TextBase.JustificationType.TopLeft;
             }
         }

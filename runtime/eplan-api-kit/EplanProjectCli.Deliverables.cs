@@ -222,8 +222,7 @@ namespace EplanEngineering.Runtime
 
         private static bool IsFieldLocation(string location)
         {
-            return !String.IsNullOrWhiteSpace(location) &&
-                Regex.IsMatch(location.Trim(), @"^[fe]\d+$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+            return R05GateRules.IsFieldLocation(location);
         }
 
         private static string NativeCabinet(string name)

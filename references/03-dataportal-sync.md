@@ -8,13 +8,13 @@ python scripts/resolve_parts.py --workbook intake.xlsx --output resolved-parts.j
 python scripts/resolve_parts.py --workbook intake.xlsx --output resolved-parts.json --region cn --macro-out-dir macros_2d --user-approved-procedural
 ```
 
-> 第三条命令（`--user-approved-procedural`，兼容 `--allow-procedural-fallback`）**仅可在用户明确授权查官方手册尺寸后纯矢量手绘时使用**，严禁默认附带。
+> 命令行开关区分：`resolve_parts.py` 使用 `--user-approved-procedural`（同时兼容 `--allow-procedural-fallback` 别名），`EplanApiLauncher.exe build-project-dsl` 使用 `--allow-procedural-fallback`。两者均**仅可在用户明确授权查官方手册尺寸后纯矢量手绘时使用**，严禁默认附带。
 
 | 顺序 | 核实依据与硬红线 | 状态 / 来源 |
 | --- | --- | --- |
-| ① 本机部件库 | 只读模糊检索 `.alk` / `.adb`，核对型号、厂家、变体并检查宏内外部图片能否解析。严禁猜 `PartNr` 前缀撞 `LoadFromMasterdata()`，严禁将断链 JPG 贴图宏放上安装板。 | `local_db` |
+| ① 本机部件库 | 只读多级模糊检索 `.alk` / `.adb`（多库环境显式传 `--parts-db`，可重复传参；未精确命中时自动返回 `localFuzzyCandidates` 与 `warnings`，可改传裸型号/系列码复查），核对型号、厂家、变体并检查宏内外部图片能否解析。严禁猜 `PartNr` 前缀撞 `LoadFromMasterdata()`，严禁将断链 JPG 贴图宏放上安装板。 | `local_db` |
 | ② 官方 Data Portal | 本机未命中或宏损坏时自动按完整型号与厂家查官方库并筛查 2D。单独复查用 `partscheck_match.py --check-2d`，取得实际宏后核实 `RT=6` 变体与引用资源。 | `dataportal` |
-| ③ 缺件停机询问用户 | 两端均无干净官方部件/宏时，`resolve_parts.py` 返回退出码 `3`（`needs_user_decision`），构造器抛出 `MISSING_VENDOR_MACRO_USER_DECISION_REQUIRED`。**AI 必须停下并主动询问用户**：(1) 提供本机部件库 / 官方 `.ema` 宏或更换为库内已有型号；(2) 明确授权 AI 查官方手册尺寸后纯矢量手绘 `RT=6` `.ema`（用户同意后才允许传 `--user-approved-procedural` / `--allow-procedural-fallback`）；(3) 暂缓该部件或按指定方案处理。**严禁擅自静默降级手绘，严禁不经用户确认放程序化简框或空白方框。** | `needs_user_decision` → 授权后 `procedural_2d` |
+| ③ 缺件停机询问用户 | 两端均无干净官方部件/宏时，`resolve_parts.py` 返回退出码 `3`（`needs_user_decision`），构造器抛出 `MISSING_VENDOR_MACRO_USER_DECISION_REQUIRED`。**AI 必须停下并主动询问用户**：(1) 提供本机部件库 / 官方 `.ema` 宏或更换为库内已有型号；(2) 明确授权 AI 查官方手册尺寸后纯矢量手绘 `RT=6` `.ema`（同意后在 `resolve_parts.py` 传 `--user-approved-procedural` / 别名 `--allow-procedural-fallback`，在 `build-project-dsl` 传 `--allow-procedural-fallback`）；(3) 暂缓该部件或按指定方案处理。**严禁擅自静默降级手绘，严禁不经用户确认放程序化简框或空白方框。** | `needs_user_decision` → 授权后 `procedural_2d` |
 
 逐件对照输入清单与 `resolved-parts.json`，每件均须落实为 `local_db`、`dataportal` 或经用户明确授权的 `procedural_2d`（安装件须带可用外形），100% 闭合才进入落板。遇到型号歧义、查询失败或 `referenceDimensions` 须补证并重验；正式下载、写库与备份恢复在授权 EPLAN 宿主执行并保留独立回执。
 

@@ -22,11 +22,11 @@ description: "规划和验收 EPLAN 电气工程。适用于工业自动化 A4 �
 先拉通供电树、跨页端点、电位隔离、端子与电缆四张账。
 
 1. **解析物料与 2D 宏（严禁静默降级）** — 唯一入口 [resolve_parts.py](scripts/resolve_parts.py)：
-   - ① 只读模糊查 `.alk`/`.adb` 并排查断链 JPG；② 未命中或损坏时查官方 Data Portal（复查 `partscheck_match.py --check-2d`）。
-   - ③ **均无干净官方宏时**退出码 `3`（`needs_user_decision`）、构造器抛 `MISSING_VENDOR_MACRO_USER_DECISION_REQUIRED`，**AI 必须停下询问用户**：(a) 供官方 `.ema`/换型号；(b) 明确授权查手册后纯矢量手绘 `RT=6` `.ema`（同意后才传 `--user-approved-procedural` / `--allow-procedural-fallback`）；(c) 暂缓/指定方案。**严禁静默降级手绘**；禁猜 `PartNr` 撞 `LoadFromMasterdata()` 或放断链 JPG。100% 闭合 `resolved-parts.json`（`local_db`/`dataportal`/授权 `procedural_2d`）。[查号](references/03-dataportal-sync.md)
-2. **原生生成（`v2.6.0` 默认对齐 R05 标杆）** — 对照[九张参考标杆图](examples/r05-reference/README.md)三选一：
-   - ① 免 C# 蓝图：`compile_r01_to_blueprint.py` + `build-project-dsl`；② 规格：`compile_intake_to_spec.py --layout-mode auto` + `generate-pages`；
-   - ③ C# 5：`EplanSchematicDsl` 通用构造器或 `R05FullReferenceBuilder` 改写 `/10`、`/20`、`/50`、`/105`、`/150`、`/800` 等页，`run-builder`。出图前 `check_blueprint.py` 预检。[蓝图](templates/project-blueprint.example.json)·[六页](examples/r05-constructor-builder.cs)·[底层](examples/r05-full-reference-builder.cs)·[17页](templates/project-spec.r05-reference.json)·[三阀](examples/r05-builder-example.cs)
+   - ① 只读多级模糊查 `.alk`/`.adb`（多库传 `--parts-db`，未命中返回 `localFuzzyCandidates` 与 `warnings`，可传裸型号/系列码复查）并查断链 JPG；② 未命中或损坏查官方 Data Portal（`partscheck_match.py --check-2d`）。
+   - ③ **均无干净官方宏时**退出码 `3`（`needs_user_decision`）、构造器抛 `MISSING_VENDOR_MACRO_USER_DECISION_REQUIRED`，**AI 必须停下询问用户**：(a) 供官方 `.ema`/换型号；(b) 授权查手册纯矢量手绘 `RT=6` `.ema`（`resolve_parts.py --user-approved-procedural`，`build-project-dsl --allow-procedural-fallback`）；(c) 暂缓。**严禁静默降级**；禁猜 `PartNr` 撞 `LoadFromMasterdata()` 或放断链 JPG。100% 闭合 `resolved-parts.json`（`local_db`/`dataportal`/授权 `procedural_2d`）。[查号](references/03-dataportal-sync.md)
+2. **原生生成（默认对齐 R05 标杆）** — 对照[九张参考标杆图](examples/r05-reference/README.md)三选一：
+   - ① 免 C# 蓝图：`compile_r01_to_blueprint.py` + `build-project-dsl`（传 `--resolved-parts` / `--macro-dir` 接入 `RT=1`/`RT=6` 宏）；② 规格：`compile_intake_to_spec.py --layout-mode auto` + `generate-pages`；
+   - ③ C# 5：`EplanSchematicDsl` 通用构造器或 `R05FullReferenceBuilder` 改写 `/10`、`/20`、`/50`、`/105`、`/150`、`/800` 等页，`run-builder`。出图前 `check_blueprint.py` 预检（支持 `project-blueprint.json` 与 `project-spec.json`）。[蓝图](templates/project-blueprint.example.json)·[六页](examples/r05-constructor-builder.cs)·[底层](examples/r05-full-reference-builder.cs)·[17页](templates/project-spec.r05-reference.json)·[三阀](examples/r05-builder-example.cs)
 3. **先一页后全套** — `probe-geometry` 测引脚，实连供电→保护→负载→回线且 PE 连续；散线过端子+`CABDL`，成品线用 `StrandConnector`；代表页通过后再扩展。[八问](references/00-engineering-mindset.md)
 
 ## 任务入口
@@ -57,9 +57,10 @@ GPT / Codex、Gemini / Antigravity、Claude Code 同标验收：
 
 - **全量实连与 IEC 符号**：代表页通过后完成 100% 规划页；`/10–/799` 禁 `PageType=Graphics`、`render-dxf`、3 元件样页、火柴棍或零连线悬空端子；两点点对点、三点以上唯一星源，禁 `EXT`/`SUPACC`/`SUPPLC`。用 `AddBreaker`/`AddMotor3Phase`/`AddSolenoidValve`/`AddCoil`/`AddContactNO`/`AddContactNC`/`AddPushButton`/`AddEmergencyStop`/`AddPilotLamp`/`AddSensor3Wire`，禁 `AddDeviceBox`、空白 `Blackbox`。
 - **安装板与 `design-review` 待核边界**：`/800` 用详细 `RT=6` `PANP` 与四列 `ReportBlock`，禁 2–3 个器件空壳、`G.Rectangle` 白框、`G.Line`/`G.Text` 假表或截断清单。`design-review` 中 `待核` 仅限电气参数、线长或订货号；禁借“位置预留”跳过 `resolve_parts.py`、使安装板器件覆盖率 < 90%、用 `G.Rectangle` 代实物、漏封面/目录/BOM 或将 `release_gate.py` 报错工程改名交付。`full-release` 另补端子/电缆/PLC 报表、`.zw1` 恢复、`.zw9` 重刷与对账。
+- **反早停闭环**：除显式决策门（缺宏询问、模式 B 二选一或关键需求缺失）外，回答用户追问、解决单步报错或完成代表页后必须立即续跑至 `release_gate.py` 退出码 `0` 与逐页 PNG 实查完成，严禁答完追问就中途收尾。
 - **独立审图与硬性交付回执契约**：
   - 独立逐页查高清 PNG（纯文本必用 `qa_pdf_visual.py --redline-dir` 查坐标与原厂明细），查三相/多相叠字、触点映像堆叠、端子排偏位、空框，对齐 `20450` 与清单行号，改源至归零。
-  - 实跑 `release_gate.py` 取 `release-gate.json` 退出码 `0` 与原厂 Error 归零；回执列设计页数与连接数、各柜 `PANP` 与覆盖率、Error、高密几何门禁与高清 PNG 结论。[验收](references/04-native-workflow-and-qa.md)
+  - 实跑 `release_gate.py` 取 `release-gate.json` 退出码 `0` 与原厂 Error 归零；回执列设计页数与连接数、各柜 `PANP` 与覆盖率、Error、高密几何门禁、实查高清 PNG 页数及逐页结论/签核（纯文本附 `--redline-dir` JSON 证据）。[验收](references/04-native-workflow-and-qa.md)
 
 ## 遇到不支持能力时回馈共建（提交 PR）
 

@@ -6,11 +6,13 @@ using System.IO;
 using System.Linq;
 using System.Reflection;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Web.Script.Serialization;
 using System.Xml;
 using Eplan.EplApi.Base;
 using Eplan.EplApi.DataModel;
 using Eplan.EplApi.DataModel.EObjects;
+using Eplan.EplApi.HEServices;
 using DocumentType = Eplan.EplApi.DataModel.DocumentTypeManager.DocumentType;
 
 namespace EplanEngineering.Runtime
@@ -27,6 +29,7 @@ namespace EplanEngineering.Runtime
                 RunStandardReports = false;
                 ThrowOnUnpairedInterruptions = false;
                 AllowProceduralFallback = false;
+                DeferReportsToPostCommit = false;
             }
 
             public string ResolvedPartsPath { get; set; }
@@ -35,6 +38,7 @@ namespace EplanEngineering.Runtime
             public bool RunStandardReports { get; set; }
             public bool ThrowOnUnpairedInterruptions { get; set; }
             public bool AllowProceduralFallback { get; set; }
+            public bool DeferReportsToPostCommit { get; set; }
         }
 
         /// <summary>
@@ -135,11 +139,25 @@ namespace EplanEngineering.Runtime
                     : Path.GetDirectoryName(fullPath),
                 RunStandardReports = options != null && options.RunStandardReports,
                 ThrowOnUnpairedInterruptions = options != null && options.ThrowOnUnpairedInterruptions,
-                AllowProceduralFallback = options != null && options.AllowProceduralFallback
+                AllowProceduralFallback = options != null && options.AllowProceduralFallback,
+                DeferReportsToPostCommit = options != null && options.DeferReportsToPostCommit
             };
 
             string jsonText = File.ReadAllText(fullPath, Encoding.UTF8);
             return ProjectOrchestratorCore.BuildFromJson(project, jsonText, effective);
+        }
+
+        /// <summary>
+        /// Executes deferred Stage 17 standard reports post-commit (after <c>Generate.Connections</c>)
+        /// against committed, fully connected project data and reconciles the build result summary.
+        /// </summary>
+        public static StandardReportsResult ExecuteDeferredStandardReports(
+            Project project,
+            string blueprintPath,
+            ProjectBlueprintBuildOptions options = null,
+            ProjectBlueprintBuildResult result = null)
+        {
+            return ProjectOrchestratorCore.ExecuteDeferredReportsFromFile(project, blueprintPath, options, result);
         }
 
         static partial void AutoBalanceInterruptionsHook(Project project, bool throwOnUnpaired, ref bool handled)
@@ -166,8 +184,10 @@ namespace EplanEngineering.Runtime
                 "unresolvedItems",
                 "hydrate",
                 "overview",
+                "routingOverview",
                 "acInlets",
                 "acFeeders",
+                "interCabinetFeeders",
                 "dcPowerTree",
                 "cabinetUtilities",
                 "drives",
@@ -176,13 +196,53 @@ namespace EplanEngineering.Runtime
                 "network",
                 "plcStations",
                 "fieldMechanisms",
+                "fieldLoops",
                 "safety",
                 "operatorDoors",
+                "plcIpOverview",
                 "panels",
                 "autoPanels",
                 "finish",
                 "reports"
             };
+
+            private static readonly string[] DiOnlyModulePrefixes = new string[]
+            {
+                "6ES7131", "6ES7221", "6ES7321", "6ES7521", "6ES7141",
+                "1756-IB", "1756-IA", "1769-IQ", "1734-IB",
+                "NX-ID", "CJ1W-ID"
+            };
+
+            private static readonly string[] DoOnlyModulePrefixes = new string[]
+            {
+                "6ES7132", "6ES7222", "6ES7322", "6ES7522", "6ES7142",
+                "1756-OB", "1756-OW", "1769-OB", "1734-OB",
+                "NX-OD", "CJ1W-OD"
+            };
+
+            private static readonly Regex MixedIoDescriptionRegex = new Regex(
+                @"\b(?:CPU|SM\s*1223|DI\s*/\s*D[OQ]|D[OQ]\s*/\s*DI|MIXED)\b|混合|输入\s*/\s*输出|输入输出",
+                RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+            private static readonly Regex DiDescriptionRegex = new Regex(
+                @"\bDI(?:\d+|\b)|数字量输入|数字输入|Digital\s+Input",
+                RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+            private static readonly Regex DoDescriptionRegex = new Regex(
+                @"\bD[OQ](?:\d+|\b)|数字量输出|数字输出|Digital\s+Output",
+                RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+            private static readonly Regex AnalogDescriptionRegex = new Regex(
+                @"\bA[IOQ](?:\d+|\b)|模拟量|Analog",
+                RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+            private sealed class TagPartBinding
+            {
+                public string FullTag;
+                public string PartNumber;
+                public string Variant;
+                public string StagePath;
+            }
 
             private sealed class ProjectDefaults
             {
@@ -315,8 +375,10 @@ namespace EplanEngineering.Runtime
                     stages.Add("hydrate");
 
                 ValidateOptionalObjectStage(root, "overview", stages, errors);
+                ValidateOptionalArrayOrObjectStage(root, "routingOverview", stages, errors, ValidateRoutingOverviewSection);
                 ValidateOptionalArrayOrObjectStage(root, "acInlets", stages, errors, ValidateAcInletItem);
                 ValidateOptionalArrayOrObjectStage(root, "acFeeders", stages, errors, ValidateAcFeederItem);
+                ValidateOptionalArrayOrObjectStage(root, "interCabinetFeeders", stages, errors, ValidateInterCabinetFeedBatch);
                 ValidateOptionalObjectStage(root, "dcPowerTree", stages, errors, ValidateDcPowerTreeSection);
                 ValidateOptionalObjectStage(root, "cabinetUtilities", stages, errors);
 
@@ -346,8 +408,10 @@ namespace EplanEngineering.Runtime
                 });
                 result.FieldMechanismCount = mechCount;
 
+                ValidateOptionalArrayOrObjectStage(root, "fieldLoops", stages, errors, ValidateFieldLoopBatch);
                 ValidateOptionalArrayOrObjectStage(root, "safety", stages, errors, ValidateSafetySection);
                 ValidateOptionalArrayOrObjectStage(root, "operatorDoors", stages, errors, ValidateOperatorDoorSection);
+                ValidateOptionalArrayOrObjectStage(root, "plcIpOverview", stages, errors, ValidatePlcIpOverviewSection);
 
                 // panels: enabled if panels object/array is present (and not enabled=false) or autoPanels == true
                 bool panelsEnabled = IsPanelsEnabled(root, projectObj, errors);
@@ -368,6 +432,9 @@ namespace EplanEngineering.Runtime
                     errors.Add("'reports' must be a JSON object.");
                 if (reportsObj != null && GetBool(reportsObj, "enabled", true))
                     stages.Add("reports");
+
+                // Cross-stage semantic validation: reject duplicate full device tags bound to conflicting part numbers.
+                ValidateCrossStageDeviceTagParts(root, projectObj, errors);
 
                 IList unresolved = GetList(root, "unresolvedItems");
                 if (unresolved != null && unresolved.Count > 0)
@@ -579,6 +646,30 @@ namespace EplanEngineering.Runtime
 
             private static void ValidatePlcStation(IDictionary<string, object> station, string path, List<string> errors)
             {
+                bool allowMixedIoOverride = GetBool(station, "allowMixedIoOverride", false);
+                HashSet<PlcChannelRole> explicitAllowedRoles = null;
+                IList allowedRolesRaw = GetList(station, "allowedRoles");
+                if (allowedRolesRaw != null)
+                {
+                    explicitAllowedRoles = new HashSet<PlcChannelRole>();
+                    for (int r = 0; r < allowedRolesRaw.Count; r++)
+                    {
+                        string roleStr = allowedRolesRaw[r] as string;
+                        PlcChannelRole parsedAllowed;
+                        if (String.IsNullOrWhiteSpace(roleStr) || !TryParseEnum<PlcChannelRole>(roleStr, out parsedAllowed))
+                            errors.Add(path + ".allowedRoles[" + r.ToString(CultureInfo.InvariantCulture) + "] is invalid: '" + (roleStr ?? "") + "'.");
+                        else
+                            explicitAllowedRoles.Add(parsedAllowed);
+                    }
+                }
+
+                string plcPart = GetString(station, "plcPartNumber");
+                string plcDesc = GetString(station, "plcDescription");
+                string moduleDirection = InferPlcModuleIoDirection(plcPart, plcDesc);
+                string moduleLabel = !String.IsNullOrWhiteSpace(plcPart)
+                    ? plcPart
+                    : (!String.IsNullOrWhiteSpace(plcDesc) ? plcDesc : (GetString(station, "plcTag") ?? "PLC"));
+
                 IList channels = GetList(station, "channels");
                 if (channels != null)
                 {
@@ -587,9 +678,37 @@ namespace EplanEngineering.Runtime
                         var ch = channels[i] as IDictionary<string, object>;
                         if (ch == null) continue;
                         string roleText = GetString(ch, "role");
-                        PlcChannelRole role;
+                        PlcChannelRole role = PlcChannelRole.DigitalInput;
+                        bool roleValid = true;
                         if (roleText != null && !TryParseEnum<PlcChannelRole>(roleText, out role))
+                        {
                             errors.Add(path + ".channels[" + i + "].role is invalid: '" + roleText + "'.");
+                            roleValid = false;
+                        }
+                        if (roleValid && !allowMixedIoOverride)
+                        {
+                            if (explicitAllowedRoles != null && explicitAllowedRoles.Count > 0 &&
+                                !explicitAllowedRoles.Contains(role))
+                            {
+                                errors.Add("PLC_MODULE_ROLE_MISMATCH: " + path + ".channels[" + i + "] declares role '" +
+                                    role.ToString() + "' which is outside allowedRoles on '" + moduleLabel +
+                                    "'. Set allowMixedIoOverride=true to override.");
+                            }
+                            else if (String.Equals(moduleDirection, "DI_ONLY", StringComparison.Ordinal) &&
+                                role == PlcChannelRole.DigitalOutput)
+                            {
+                                errors.Add("PLC_MODULE_ROLE_MISMATCH: " + path + ".channels[" + i +
+                                    "] declares DigitalOutput on DI-only PLC module '" + moduleLabel +
+                                    "'. Move DO channels to a DO/mixed module or set allowMixedIoOverride=true.");
+                            }
+                            else if (String.Equals(moduleDirection, "DO_ONLY", StringComparison.Ordinal) &&
+                                role == PlcChannelRole.DigitalInput)
+                            {
+                                errors.Add("PLC_MODULE_ROLE_MISMATCH: " + path + ".channels[" + i +
+                                    "] declares DigitalInput on DO-only PLC module '" + moduleLabel +
+                                    "'. Move DI channels to a DI/mixed module or set allowMixedIoOverride=true.");
+                            }
+                        }
                         string fieldKindText = GetString(ch, "fieldKind");
                         PlcFieldDeviceKind fk;
                         if (fieldKindText != null && !TryParseEnum<PlcFieldDeviceKind>(fieldKindText, out fk))
@@ -615,6 +734,86 @@ namespace EplanEngineering.Runtime
                 }
             }
 
+            private static string StripBrandPrefixForMatch(string partNumber)
+            {
+                if (String.IsNullOrWhiteSpace(partNumber)) return "";
+                string trimmed = partNumber.Trim();
+                int dot = trimmed.IndexOf('.');
+                if (dot > 0 && dot < trimmed.Length - 1 && dot <= 6)
+                {
+                    string prefix = trimmed.Substring(0, dot);
+                    bool lettersOnly = true;
+                    for (int i = 0; i < prefix.Length; i++)
+                    {
+                        if (!Char.IsLetter(prefix[i])) { lettersOnly = false; break; }
+                    }
+                    if (lettersOnly)
+                        return trimmed.Substring(dot + 1).Trim();
+                }
+                return trimmed;
+            }
+
+            private static string InferPlcModuleIoDirection(string plcPartNumber, string plcDescription)
+            {
+                string partClean = StripBrandPrefixForMatch(plcPartNumber).ToUpperInvariant();
+                if (partClean.Length > 0)
+                {
+                    for (int i = 0; i < DiOnlyModulePrefixes.Length; i++)
+                    {
+                        if (partClean.StartsWith(DiOnlyModulePrefixes[i], StringComparison.OrdinalIgnoreCase))
+                            return "DI_ONLY";
+                    }
+                    for (int i = 0; i < DoOnlyModulePrefixes.Length; i++)
+                    {
+                        if (partClean.StartsWith(DoOnlyModulePrefixes[i], StringComparison.OrdinalIgnoreCase))
+                            return "DO_ONLY";
+                    }
+                }
+
+                if (!String.IsNullOrWhiteSpace(plcDescription))
+                {
+                    string desc = plcDescription.Trim();
+                    if (MixedIoDescriptionRegex.IsMatch(desc))
+                        return null;
+                    bool hasDi = DiDescriptionRegex.IsMatch(desc);
+                    bool hasDo = DoDescriptionRegex.IsMatch(desc);
+                    bool hasAnalog = AnalogDescriptionRegex.IsMatch(desc);
+                    if (hasDi && !hasDo && !hasAnalog)
+                        return "DI_ONLY";
+                    if (hasDo && !hasDi && !hasAnalog)
+                        return "DO_ONLY";
+                }
+
+                return null;
+            }
+
+            private static void ValidateIntArrayField(
+                IDictionary<string, object> dict,
+                string key,
+                string path,
+                List<string> errors)
+            {
+                if (dict == null || !HasKey(dict, key)) return;
+                object raw = GetRaw(dict, key);
+                if (raw == null) return;
+                IList list = raw as IList;
+                if (list == null)
+                {
+                    errors.Add(path + "." + key + " must be an array of integers.");
+                    return;
+                }
+                for (int i = 0; i < list.Count; i++)
+                {
+                    int dummy;
+                    if (!TryConvertInt(list[i], out dummy))
+                    {
+                        string valText = list[i] == null ? "null" : Convert.ToString(list[i], CultureInfo.InvariantCulture);
+                        errors.Add(path + "." + key + "[" + i.ToString(CultureInfo.InvariantCulture) +
+                            "] must be an integer (got '" + valText + "').");
+                    }
+                }
+            }
+
             private static int ValidateFieldMechanismBatch(IDictionary<string, object> batch, string path, List<string> errors)
             {
                 IList entries = GetList(batch, "entries");
@@ -631,12 +830,764 @@ namespace EplanEngineering.Runtime
                         errors.Add(path + ".entries[" + i + "] must be an object.");
                         continue;
                     }
+                    string entryPath = path + ".entries[" + i + "]";
                     string kindText = GetString(entry, "kind");
                     FieldMechanismKind kind;
                     if (String.IsNullOrWhiteSpace(kindText) || !TryParseEnum<FieldMechanismKind>(kindText, out kind))
-                        errors.Add(path + ".entries[" + i + "].kind is invalid: '" + (kindText ?? "") + "'.");
+                    {
+                        errors.Add(entryPath + ".kind is invalid: '" + (kindText ?? "") + "'.");
+                        continue;
+                    }
+                    if (kind == FieldMechanismKind.DoubleCoilCylinder)
+                    {
+                        var dcc = GetDict(entry, "doubleCoilCylinder") ?? entry;
+                        ValidateIntArrayField(dcc, "sensorNativePinIndices", entryPath + ".doubleCoilCylinder", errors);
+                    }
+                    else if (kind == FieldMechanismKind.SingleCoilValve)
+                    {
+                        var scv = GetDict(entry, "singleCoilValve") ?? entry;
+                        IList fb = GetList(scv, "feedbackSensors");
+                        if (fb != null)
+                        {
+                            for (int f = 0; f < fb.Count; f++)
+                            {
+                                var fDict = fb[f] as IDictionary<string, object>;
+                                if (fDict != null)
+                                    ValidateIntArrayField(fDict, "nativePinIndices", entryPath + ".feedbackSensors[" + f + "]", errors);
+                            }
+                        }
+                    }
+                    else if (kind == FieldMechanismKind.SensorCluster)
+                    {
+                        var sc = GetDict(entry, "sensorCluster") ?? entry;
+                        IList sensors = GetList(sc, "sensors");
+                        if (sensors != null)
+                        {
+                            for (int s = 0; s < sensors.Count; s++)
+                            {
+                                var sDict = sensors[s] as IDictionary<string, object>;
+                                if (sDict != null)
+                                    ValidateIntArrayField(sDict, "nativePinIndices", entryPath + ".sensors[" + s + "]", errors);
+                            }
+                        }
+                    }
                 }
                 return entries.Count;
+            }
+
+            private static void ValidateRoutingOverviewSection(IDictionary<string, object> section, string path, List<string> errors)
+            {
+                string pageTypeText = GetString(section, "pageType");
+                DocumentType dt;
+                if (pageTypeText != null && !TryParseEnum<DocumentType>(pageTypeText, out dt))
+                    errors.Add(path + ".pageType is invalid: '" + pageTypeText + "'.");
+
+                IList routes = GetList(section, "routes");
+                if (routes != null)
+                {
+                    for (int i = 0; i < routes.Count; i++)
+                    {
+                        var r = routes[i] as IDictionary<string, object>;
+                        if (r == null) continue;
+                        string kindText = GetString(r, "kind");
+                        RoutingPathKind pk;
+                        if (kindText != null && !TryParseEnum<RoutingPathKind>(kindText, out pk))
+                            errors.Add(path + ".routes[" + i + "].kind is invalid: '" + kindText + "'.");
+                    }
+                }
+
+                IList legendRows = GetList(section, "legendRows");
+                if (legendRows != null)
+                {
+                    for (int i = 0; i < legendRows.Count; i++)
+                    {
+                        var lr = legendRows[i] as IDictionary<string, object>;
+                        if (lr == null) continue;
+                        string lkText = GetString(lr, "lineKind");
+                        RoutingLegendLineKind lk;
+                        if (lkText != null && !TryParseEnum<RoutingLegendLineKind>(lkText, out lk))
+                            errors.Add(path + ".legendRows[" + i + "].lineKind is invalid: '" + lkText + "'.");
+                    }
+                }
+            }
+
+            private static void ValidateInterCabinetFeedBatch(IDictionary<string, object> batch, string path, List<string> errors)
+            {
+                IList feeds = GetList(batch, "feeds");
+                if (feeds == null || feeds.Count == 0)
+                {
+                    errors.Add(path + ".feeds must be a non-empty array.");
+                    return;
+                }
+                for (int i = 0; i < feeds.Count; i++)
+                {
+                    var f = feeds[i] as IDictionary<string, object>;
+                    if (f == null)
+                    {
+                        errors.Add(path + ".feeds[" + i + "] must be an object.");
+                        continue;
+                    }
+                    string kindText = GetString(f, "kind");
+                    InterCabinetFeedKind fk;
+                    if (kindText != null && !TryParseEnum<InterCabinetFeedKind>(kindText, out fk))
+                        errors.Add(path + ".feeds[" + i + "].kind is invalid: '" + kindText + "'.");
+                }
+            }
+
+            private static void ValidateFieldLoopBatch(IDictionary<string, object> batch, string path, List<string> errors)
+            {
+                IList entries = GetList(batch, "entries");
+                if (entries == null || entries.Count == 0)
+                {
+                    errors.Add(path + ".entries must be a non-empty JSON array.");
+                    return;
+                }
+                for (int i = 0; i < entries.Count; i++)
+                {
+                    var e = entries[i] as IDictionary<string, object>;
+                    if (e == null)
+                    {
+                        errors.Add(path + ".entries[" + i + "] must be an object.");
+                        continue;
+                    }
+                    string entryPath = path + ".entries[" + i + "]";
+                    string kindText = GetString(e, "kind");
+                    FieldLoopKind kind;
+                    if (String.IsNullOrWhiteSpace(kindText) || !TryParseEnum<FieldLoopKind>(kindText, out kind))
+                        errors.Add(entryPath + ".kind is invalid: '" + (kindText ?? "") + "'.");
+
+                    string sideText = GetString(e, "outputSide");
+                    FieldOutputSide side;
+                    if (sideText != null && !TryParseEnum<FieldOutputSide>(sideText, out side))
+                        errors.Add(entryPath + ".outputSide is invalid: '" + sideText + "'.");
+
+                    string soText = GetString(e, "sensorOutput");
+                    SensorOutput so;
+                    if (soText != null && !TryParseEnum<SensorOutput>(soText, out so))
+                        errors.Add(entryPath + ".sensorOutput is invalid: '" + soText + "'.");
+
+                    string bcText = GetString(e, "buttonContact");
+                    ButtonDiContact bc;
+                    if (bcText != null && !TryParseEnum<ButtonDiContact>(bcText, out bc))
+                        errors.Add(entryPath + ".buttonContact is invalid: '" + bcText + "'.");
+
+                    ValidateIntArrayField(e, "sensorNativePinIndices", entryPath, errors);
+                }
+            }
+
+            private static void ValidatePlcIpOverviewSection(IDictionary<string, object> section, string path, List<string> errors)
+            {
+                string pageTypeText = GetString(section, "pageType");
+                DocumentType dt;
+                if (pageTypeText != null && !TryParseEnum<DocumentType>(pageTypeText, out dt))
+                    errors.Add(path + ".pageType is invalid: '" + pageTypeText + "'.");
+            }
+
+            private static void ValidateCrossStageDeviceTagParts(
+                IDictionary<string, object> root,
+                IDictionary<string, object> projectObj,
+                List<string> errors)
+            {
+                string defPlant = projectObj != null ? (GetString(projectObj, "plant") ?? "").Trim().TrimStart('=') : "";
+                string defLoc = projectObj != null ? (GetString(projectObj, "location") ?? "c01").Trim().TrimStart('+') : "c01";
+                string defFieldLoc = projectObj != null ? (GetString(projectObj, "fieldLocation") ?? "f01").Trim().TrimStart('+') : "f01";
+
+                var table = new Dictionary<string, TagPartBinding>(StringComparer.OrdinalIgnoreCase);
+                Action<string, string, string, string> bind = delegate(string fullTag, string partNr, string variant, string stagePath)
+                {
+                    if (String.IsNullOrWhiteSpace(fullTag) || String.IsNullOrWhiteSpace(partNr))
+                        return;
+                    string cleanTag = fullTag.Trim();
+                    string cleanPart = partNr.Trim();
+                    string cleanVar = String.IsNullOrWhiteSpace(variant) ? "1" : variant.Trim();
+                    TagPartBinding existing;
+                    if (!table.TryGetValue(cleanTag, out existing))
+                    {
+                        table[cleanTag] = new TagPartBinding
+                        {
+                            FullTag = cleanTag,
+                            PartNumber = cleanPart,
+                            Variant = cleanVar,
+                            StagePath = stagePath
+                        };
+                        return;
+                    }
+                    if (!String.Equals(existing.PartNumber, cleanPart, StringComparison.OrdinalIgnoreCase))
+                    {
+                        errors.Add("DUPLICATE_TAG_CONFLICTING_PART: Device tag '" + cleanTag +
+                            "' is bound to conflicting part numbers: '" + existing.PartNumber +
+                            "' (variant '" + existing.Variant + "', at " + existing.StagePath +
+                            ") vs '" + cleanPart + "' (variant '" + cleanVar + "', at " + stagePath + ").");
+                    }
+                };
+
+                // acInlets
+                IList<IDictionary<string, object>> acInlets = GetDictItems(root, "acInlets");
+                for (int i = 0; i < acInlets.Count; i++)
+                {
+                    var item = acInlets[i];
+                    var cfg = GetDict(item, "config") ?? item;
+                    string plant = GetString(item, "plant") ?? defPlant;
+                    string loc = (GetString(item, "location") ?? defLoc).Trim().TrimStart('+');
+                    string fieldLoc = (GetString(item, "fieldLocation") ?? defFieldLoc).Trim().TrimStart('+');
+                    string p = "acInlets[" + i + "]";
+                    bind(QualifyTag(GetString(cfg, "upstreamTag"), plant, fieldLoc), GetString(cfg, "upstreamPart"), GetArticleVariant(cfg, "upstreamArticleVariant"), p + ".upstream");
+                    bind(QualifyTag(GetString(cfg, "cableTag"), plant, loc), GetString(cfg, "cablePart"), GetArticleVariant(cfg, "cableArticleVariant"), p + ".cable");
+                    bind(QualifyTag(GetString(cfg, "breakerTag"), plant, loc), GetString(cfg, "breakerPart"), GetArticleVariant(cfg, "breakerArticleVariant"), p + ".breaker");
+                    var spd = GetDict(cfg, "spd");
+                    if (spd != null)
+                    {
+                        bind(QualifyTag(GetString(spd, "tag"), plant, loc), GetString(spd, "partNumber"), GetArticleVariant(spd), p + ".spd");
+                        bind(QualifyTag(GetString(spd, "backupBreakerTag"), plant, loc), GetString(spd, "backupBreakerPart"), GetArticleVariant(spd, "backupBreakerArticleVariant"), p + ".spd.backupBreaker");
+                    }
+                }
+
+                // acFeeders
+                IList<IDictionary<string, object>> acFeeders = GetDictItems(root, "acFeeders");
+                for (int i = 0; i < acFeeders.Count; i++)
+                {
+                    var item = acFeeders[i];
+                    string plant = GetString(item, "plant") ?? defPlant;
+                    string loc = (GetString(item, "location") ?? defLoc).Trim().TrimStart('+');
+                    IList branches = GetList(item, "branches");
+                    if (branches == null) continue;
+                    for (int b = 0; b < branches.Count; b++)
+                    {
+                        var br = branches[b] as IDictionary<string, object>;
+                        if (br == null) continue;
+                        bind(QualifyTag(GetString(br, "breakerTag"), plant, loc), GetString(br, "breakerPart"),
+                            GetArticleVariant(br, "breakerArticleVariant"), "acFeeders[" + i + "].branches[" + b + "]");
+                    }
+                }
+
+                // interCabinetFeeders
+                IList<IDictionary<string, object>> icBatches = GetDictItems(root, "interCabinetFeeders");
+                for (int i = 0; i < icBatches.Count; i++)
+                {
+                    var batch = icBatches[i];
+                    string batchPlant = GetString(batch, "defaultPlant") ?? GetString(batch, "plant") ?? defPlant;
+                    string batchSrcCab = (GetString(batch, "defaultSourceCabinet") ?? GetString(batch, "sourceCabinet") ?? defLoc).Trim().TrimStart('+');
+                    IList feeds = GetList(batch, "feeds");
+                    if (feeds == null) continue;
+                    for (int f = 0; f < feeds.Count; f++)
+                    {
+                        var fd = feeds[f] as IDictionary<string, object>;
+                        if (fd == null) continue;
+                        string srcPlant = GetString(fd, "sourcePlant") ?? batchPlant;
+                        string srcCab = (GetString(fd, "sourceCabinet") ?? batchSrcCab).Trim().TrimStart('+');
+                        string dstPlant = GetString(fd, "targetPlant") ?? srcPlant;
+                        string dstCab = (GetString(fd, "targetCabinet") ?? srcCab).Trim().TrimStart('+');
+                        string p = "interCabinetFeeders[" + i + "].feeds[" + f + "]";
+                        bind(QualifyTag(GetString(fd, "sourceBreakerTag"), srcPlant, srcCab), GetString(fd, "sourceBreakerPart"), GetArticleVariant(fd, "sourceBreakerArticleVariant"), p + ".sourceBreaker");
+                        bind(QualifyTag(GetString(fd, "targetBreakerTag"), dstPlant, dstCab), GetString(fd, "targetBreakerPart"), GetArticleVariant(fd, "targetBreakerArticleVariant"), p + ".targetBreaker");
+                        bind(QualifyTag(GetString(fd, "cableTag"), srcPlant, srcCab), GetString(fd, "cablePart"), GetArticleVariant(fd, "cableArticleVariant"), p + ".cable");
+                    }
+                }
+
+                // dcPowerTree
+                IDictionary<string, object> dcTree = GetDict(root, "dcPowerTree");
+                if (dcTree != null && GetBool(dcTree, "enabled", true))
+                {
+                    string plant = GetString(dcTree, "plant") ?? defPlant;
+                    IList supplies = GetList(dcTree, "supplies");
+                    if (supplies != null)
+                    {
+                        for (int i = 0; i < supplies.Count; i++)
+                        {
+                            var s = supplies[i] as IDictionary<string, object>;
+                            if (s == null) continue;
+                            string loc = (GetString(s, "location") ?? defLoc).Trim().TrimStart('+');
+                            var comb = GetDict(s, "comb") ?? s;
+                            string p = "dcPowerTree.supplies[" + i + "]";
+                            bind(QualifyTag(GetString(comb, "acBreakerTag"), plant, loc), GetString(comb, "acBreakerPart"), GetArticleVariant(comb, "acBreakerArticleVariant"), p + ".acBreaker");
+                            bind(QualifyTag(GetString(comb, "supplyTag"), plant, loc), GetString(comb, "supplyPart"), GetArticleVariant(comb, "supplyArticleVariant"), p + ".supply");
+                            bind(QualifyTag(GetString(comb, "dcBreakerTag"), plant, loc), GetString(comb, "dcBreakerPart"), GetArticleVariant(comb, "dcBreakerArticleVariant"), p + ".dcBreaker");
+                        }
+                    }
+                }
+
+                // cabinetUtilities
+                IDictionary<string, object> utilObj = GetDict(root, "cabinetUtilities");
+                if (utilObj != null && GetBool(utilObj, "enabled", true))
+                {
+                    string plant = GetString(utilObj, "plant") ?? defPlant;
+                    IList pages = GetList(utilObj, "pages");
+                    if (pages != null)
+                    {
+                        for (int i = 0; i < pages.Count; i++)
+                        {
+                            var pg = pages[i] as IDictionary<string, object>;
+                            if (pg == null) continue;
+                            string loc = (GetString(pg, "location") ?? defLoc).Trim().TrimStart('+');
+                            var u = GetDict(pg, "utility") ?? pg;
+                            string p = "cabinetUtilities.pages[" + i + "]";
+                            bind(QualifyTag(GetString(u, "mainBreakerTag"), plant, loc), GetString(u, "mainBreakerPart"), GetArticleVariant(u), p + ".mainBreaker");
+                            bind(QualifyTag(GetString(u, "transformerTag"), plant, loc), GetString(u, "transformerPart"), GetArticleVariant(u), p + ".transformer");
+                            bind(QualifyTag(GetString(u, "lightBreakerTag"), plant, loc), GetString(u, "lightBreakerPart"), GetArticleVariant(u), p + ".lightBreaker");
+                            bind(QualifyTag(GetString(u, "doorSwitchTag"), plant, loc), GetString(u, "doorSwitchPart"), GetArticleVariant(u), p + ".doorSwitch");
+                            bind(QualifyTag(GetString(u, "lightTag"), plant, loc), GetString(u, "lightPart"), GetArticleVariant(u), p + ".light");
+                            bind(QualifyTag(GetString(u, "socketBreakerTag"), plant, loc), GetString(u, "socketBreakerPart"), GetArticleVariant(u), p + ".socketBreaker");
+                            bind(QualifyTag(GetString(u, "socketTag"), plant, loc), GetString(u, "socketPart"), GetArticleVariant(u), p + ".socket");
+                            bind(QualifyTag(GetString(u, "fanBreakerTag"), plant, loc), GetString(u, "fanBreakerPart"), GetArticleVariant(u), p + ".fanBreaker");
+                            bind(QualifyTag(GetString(u, "fanThermostatTag"), plant, loc), GetString(u, "fanThermostatPart"), GetArticleVariant(u), p + ".fanThermostat");
+                            bind(QualifyTag(GetString(u, "fanTag"), plant, loc), GetString(u, "fanPart"), GetArticleVariant(u), p + ".fan");
+                            bind(QualifyTag(GetString(u, "heaterBreakerTag"), plant, loc), GetString(u, "heaterBreakerPart"), GetArticleVariant(u), p + ".heaterBreaker");
+                            bind(QualifyTag(GetString(u, "heaterThermostatTag"), plant, loc), GetString(u, "heaterThermostatPart"), GetArticleVariant(u), p + ".heaterThermostat");
+                            bind(QualifyTag(GetString(u, "heaterTag"), plant, loc), GetString(u, "heaterPart"), GetArticleVariant(u), p + ".heater");
+                        }
+                    }
+                }
+
+                // drives
+                IList<IDictionary<string, object>> driveBatches = GetDictItems(root, "drives");
+                for (int b = 0; b < driveBatches.Count; b++)
+                {
+                    var batch = driveBatches[b];
+                    string plant = GetString(batch, "plant") ?? defPlant;
+                    string loc = (GetString(batch, "location") ?? defLoc).Trim().TrimStart('+');
+                    string fieldLoc = (GetString(batch, "fieldLocation") ?? defFieldLoc).Trim().TrimStart('+');
+                    IList entries = GetList(batch, "entries");
+                    if (entries == null) continue;
+                    for (int e = 0; e < entries.Count; e++)
+                    {
+                        var entry = entries[e] as IDictionary<string, object>;
+                        if (entry == null) continue;
+                        string p = "drives[" + b + "].entries[" + e + "]";
+                        DriveKind kind = ParseEnum(GetString(entry, "kind"), DriveKind.DirectOnLine);
+                        if (kind == DriveKind.DirectOnLine)
+                        {
+                            var dol = GetDict(entry, "directOnLine") ?? entry;
+                            bind(QualifyTag(GetString(dol, "breakerTag"), plant, loc), GetString(dol, "breakerPart"), GetArticleVariant(dol), p + ".breaker");
+                            bind(QualifyTag(GetString(dol, "contactorTag"), plant, loc), GetString(dol, "contactorPart"), GetArticleVariant(dol), p + ".contactor");
+                            bind(QualifyTag(GetString(dol, "motorTag"), plant, fieldLoc), GetString(dol, "motorPart"), GetArticleVariant(dol), p + ".motor");
+                            bind(QualifyTag(GetString(dol, "cableTag"), plant, loc), GetString(dol, "cablePart"), GetArticleVariant(dol), p + ".cable");
+                        }
+                        else if (kind == DriveKind.Reversing)
+                        {
+                            var rev = GetDict(entry, "reversing") ?? entry;
+                            bind(QualifyTag(GetString(rev, "breakerTag"), plant, loc), GetString(rev, "breakerPart"), GetArticleVariant(rev), p + ".breaker");
+                            bind(QualifyTag(GetString(rev, "forwardContactorTag"), plant, loc), GetString(rev, "forwardContactorPart"), GetArticleVariant(rev), p + ".forwardContactor");
+                            bind(QualifyTag(GetString(rev, "reverseContactorTag"), plant, loc), GetString(rev, "reverseContactorPart"), GetArticleVariant(rev), p + ".reverseContactor");
+                            bind(QualifyTag(GetString(rev, "motorTag"), plant, fieldLoc), GetString(rev, "motorPart"), GetArticleVariant(rev), p + ".motor");
+                            bind(QualifyTag(GetString(rev, "cableTag"), plant, loc), GetString(rev, "cablePart"), GetArticleVariant(rev), p + ".cable");
+                        }
+                        else if (kind == DriveKind.StarDelta)
+                        {
+                            var sd = GetDict(entry, "starDelta") ?? entry;
+                            bind(QualifyTag(GetString(sd, "breakerTag"), plant, loc), GetString(sd, "breakerPart"), GetArticleVariant(sd), p + ".breaker");
+                            bind(QualifyTag(GetString(sd, "mainContactorTag"), plant, loc), GetString(sd, "mainContactorPart"), GetArticleVariant(sd), p + ".mainContactor");
+                            bind(QualifyTag(GetString(sd, "deltaContactorTag"), plant, loc), GetString(sd, "deltaContactorPart"), GetArticleVariant(sd), p + ".deltaContactor");
+                            bind(QualifyTag(GetString(sd, "starContactorTag"), plant, loc), GetString(sd, "starContactorPart"), GetArticleVariant(sd), p + ".starContactor");
+                            bind(QualifyTag(GetString(sd, "timerTag"), plant, loc), GetString(sd, "timerPart"), GetArticleVariant(sd), p + ".timer");
+                            bind(QualifyTag(GetString(sd, "motorTag"), plant, fieldLoc), GetString(sd, "motorPart"), GetArticleVariant(sd), p + ".motor");
+                            bind(QualifyTag(GetString(sd, "cableTag"), plant, loc), GetString(sd, "cablePart"), GetArticleVariant(sd), p + ".cable");
+                        }
+                        else if (kind == DriveKind.Vfd)
+                        {
+                            var vfd = GetDict(entry, "vfd") ?? entry;
+                            bind(QualifyTag(GetString(vfd, "driveTag"), plant, loc), GetString(vfd, "drivePart"), GetArticleVariant(vfd), p + ".drive");
+                            bind(QualifyTag(GetString(vfd, "breakerTag"), plant, loc), GetString(vfd, "breakerPart"), GetArticleVariant(vfd), p + ".breaker");
+                            bind(QualifyTag(GetString(vfd, "contactorTag"), plant, loc), GetString(vfd, "contactorPart"), GetArticleVariant(vfd), p + ".contactor");
+                            bind(QualifyTag(GetString(vfd, "motorTag"), plant, fieldLoc), GetString(vfd, "motorPart"), GetArticleVariant(vfd), p + ".motor");
+                            bind(QualifyTag(GetString(vfd, "cableTag"), plant, loc), GetString(vfd, "cablePart"), GetArticleVariant(vfd), p + ".cable");
+                            var br = GetDict(vfd, "brakeResistor");
+                            if (br != null)
+                                bind(QualifyTag(GetString(br, "tag"), plant, loc), GetString(br, "partNumber"), GetArticleVariant(br), p + ".brakeResistor");
+                        }
+                        else if (kind == DriveKind.Servo)
+                        {
+                            var srv = GetDict(entry, "servo") ?? entry;
+                            bind(QualifyTag(GetString(srv, "driveTag"), plant, loc), GetString(srv, "drivePart"), GetArticleVariant(srv), p + ".drive");
+                            bind(QualifyTag(GetString(srv, "breakerTag"), plant, loc), GetString(srv, "breakerPart"), GetArticleVariant(srv), p + ".breaker");
+                            bind(QualifyTag(GetString(srv, "controlBreakerTag"), plant, loc), GetString(srv, "controlBreakerPart"), GetArticleVariant(srv), p + ".controlBreaker");
+                            bind(QualifyTag(GetString(srv, "motorTag"), plant, fieldLoc), GetString(srv, "motorPart"), GetArticleVariant(srv), p + ".motor");
+                            bind(QualifyTag(GetString(srv, "powerCableTag"), plant, loc), GetString(srv, "powerCablePart"), GetArticleVariant(srv), p + ".powerCable");
+                            var brake = GetDict(srv, "brake");
+                            if (brake != null)
+                            {
+                                bind(QualifyTag(GetString(brake, "relayTag"), plant, loc), GetString(brake, "relayPart"), GetArticleVariant(brake), p + ".brake.relay");
+                                bind(QualifyTag(GetString(brake, "brakeCableTag"), plant, loc), GetString(brake, "brakeCablePart"), GetArticleVariant(brake), p + ".brake.cable");
+                            }
+                            var enc = GetDict(srv, "encoder");
+                            if (enc != null)
+                            {
+                                bind(QualifyTag(GetString(enc, "encoderTag"), plant, fieldLoc), GetString(enc, "encoderPart"), GetArticleVariant(enc), p + ".encoder");
+                                bind(QualifyTag(GetString(enc, "cableTag"), plant, loc), GetString(enc, "cablePart"), GetArticleVariant(enc), p + ".encoder.cable");
+                            }
+                        }
+                    }
+                }
+
+                // harnesses
+                IDictionary<string, object> harnessObj = GetDict(root, "harnesses");
+                if (harnessObj != null && GetBool(harnessObj, "enabled", true))
+                {
+                    string plant = GetString(harnessObj, "plant") ?? defPlant;
+                    IList pages = GetList(harnessObj, "pages");
+                    if (pages != null)
+                    {
+                        for (int i = 0; i < pages.Count; i++)
+                        {
+                            var pg = pages[i] as IDictionary<string, object>;
+                            if (pg == null) continue;
+                            string loc = (GetString(pg, "location") ?? defLoc).Trim().TrimStart('+');
+                            string fieldLoc = (GetString(pg, "fieldLocation") ?? defFieldLoc).Trim().TrimStart('+');
+                            var h = GetDict(pg, "harness") ?? pg;
+                            string p = "harnesses.pages[" + i + "]";
+                            bind(QualifyTag(GetString(h, "sourceDeviceTag"), plant, loc), GetString(h, "sourceDevicePart"), GetArticleVariant(h), p + ".sourceDevice");
+                            bind(QualifyTag(GetString(h, "sourceConnectorTag"), plant, loc), GetString(h, "sourceConnectorPart"), GetArticleVariant(h), p + ".sourceConnector");
+                            bind(QualifyTag(GetString(h, "targetDeviceTag"), plant, fieldLoc), GetString(h, "targetDevicePart"), GetArticleVariant(h), p + ".targetDevice");
+                            bind(QualifyTag(GetString(h, "targetConnectorTag"), plant, fieldLoc), GetString(h, "targetConnectorPart"), GetArticleVariant(h), p + ".targetConnector");
+                            bind(QualifyTag(GetString(h, "cableTag"), plant, loc), GetString(h, "cablePartNumber"), GetArticleVariant(h), p + ".cable");
+                        }
+                    }
+                }
+
+                // plcRacks
+                IDictionary<string, object> racksObj = GetDict(root, "plcRacks");
+                if (racksObj != null && GetBool(racksObj, "enabled", true))
+                {
+                    string plant = GetString(racksObj, "plant") ?? defPlant;
+                    IList stations = GetList(racksObj, "stations");
+                    if (stations != null)
+                    {
+                        for (int i = 0; i < stations.Count; i++)
+                        {
+                            var st = stations[i] as IDictionary<string, object>;
+                            if (st == null) continue;
+                            string loc = (GetString(st, "location") ?? defLoc).Trim().TrimStart('+');
+                            IList slots = GetList(st, "slots");
+                            if (slots == null) continue;
+                            for (int s = 0; s < slots.Count; s++)
+                            {
+                                var sl = slots[s] as IDictionary<string, object>;
+                                if (sl == null) continue;
+                                bind(QualifyTag(GetString(sl, "moduleTag"), plant, loc), GetString(sl, "partNumber"),
+                                    GetArticleVariant(sl), "plcRacks.stations[" + i + "].slots[" + s + "]");
+                            }
+                        }
+                    }
+                }
+
+                // network
+                IList<IDictionary<string, object>> netItems = GetDictItems(root, "network");
+                for (int i = 0; i < netItems.Count; i++)
+                {
+                    var item = netItems[i];
+                    string plant = GetString(item, "plant") ?? defPlant;
+                    string p = "network[" + i + "]";
+                    Action<IDictionary<string, object>, string, string, string> bindSwitch = delegate(IDictionary<string, object> sw, string sp, string sl, string spath)
+                    {
+                        if (sw == null) return;
+                        bind(QualifyTag(GetString(sw, "switchTag"), sp, sl), GetString(sw, "switchPartNumber"), GetArticleVariant(sw, "switchArticleVariant"), spath + ".switch");
+                        IList links = GetList(sw, "links");
+                        if (links == null) return;
+                        for (int l = 0; l < links.Count; l++)
+                        {
+                            var lk = links[l] as IDictionary<string, object>;
+                            if (lk == null) continue;
+                            bind(QualifyTag(GetString(lk, "peerTag"), sp, sl), GetString(lk, "peerPartNumber"), GetArticleVariant(lk, "peerArticleVariant"), spath + ".links[" + l + "].peer");
+                            bind(QualifyTag(GetString(lk, "cableTag"), sp, sl), GetString(lk, "cablePartNumber"), GetArticleVariant(lk, "cableArticleVariant"), spath + ".links[" + l + "].cable");
+                        }
+                    };
+                    if (HasKey(item, "cabinets") || HasKey(item, "trunks"))
+                    {
+                        IList cabinets = GetList(item, "cabinets");
+                        if (cabinets != null)
+                        {
+                            for (int c = 0; c < cabinets.Count; c++)
+                            {
+                                var cab = cabinets[c] as IDictionary<string, object>;
+                                if (cab == null) continue;
+                                string loc = (GetString(cab, "location") ?? defLoc).Trim().TrimStart('+');
+                                bindSwitch(GetDict(cab, "switchConfig") ?? cab, plant, loc, p + ".cabinets[" + c + "]");
+                            }
+                        }
+                        IList trunks = GetList(item, "trunks");
+                        if (trunks != null)
+                        {
+                            for (int t = 0; t < trunks.Count; t++)
+                            {
+                                var tr = trunks[t] as IDictionary<string, object>;
+                                if (tr == null) continue;
+                                string srcCab = (GetString(tr, "sourceCabinet") ?? defLoc).Trim().TrimStart('+');
+                                string dstCab = (GetString(tr, "targetCabinet") ?? defLoc).Trim().TrimStart('+');
+                                bind(QualifyTag(GetString(tr, "cableTag"), plant, srcCab), GetString(tr, "cablePartNumber"), GetArticleVariant(tr, "cableArticleVariant"), p + ".trunks[" + t + "].cable");
+                                var sc = GetDict(tr, "sourceConverter");
+                                if (sc != null)
+                                    bind(QualifyTag(GetString(sc, "deviceTag"), plant, srcCab), GetString(sc, "partNumber"), GetArticleVariant(sc), p + ".trunks[" + t + "].sourceConverter");
+                                var tc = GetDict(tr, "targetConverter");
+                                if (tc != null)
+                                    bind(QualifyTag(GetString(tc, "deviceTag"), plant, dstCab), GetString(tc, "partNumber"), GetArticleVariant(tc), p + ".trunks[" + t + "].targetConverter");
+                            }
+                        }
+                    }
+                    else if (HasKey(item, "switches"))
+                    {
+                        IList switches = GetList(item, "switches");
+                        if (switches != null)
+                        {
+                            for (int s = 0; s < switches.Count; s++)
+                            {
+                                var swItem = switches[s] as IDictionary<string, object>;
+                                if (swItem == null) continue;
+                                string loc = (GetString(swItem, "location") ?? defLoc).Trim().TrimStart('+');
+                                bindSwitch(GetDict(swItem, "switchConfig") ?? swItem, GetString(swItem, "plant") ?? plant, loc, p + ".switches[" + s + "]");
+                            }
+                        }
+                    }
+                    else
+                    {
+                        string loc = (GetString(item, "location") ?? defLoc).Trim().TrimStart('+');
+                        bindSwitch(GetDict(item, "switchConfig") ?? item, plant, loc, p);
+                    }
+                }
+
+                // plcStations
+                IList<IDictionary<string, object>> plcStations = GetDictItems(root, "plcStations");
+                for (int i = 0; i < plcStations.Count; i++)
+                {
+                    var st = plcStations[i];
+                    string plant = GetString(st, "plant") ?? defPlant;
+                    string loc = (GetString(st, "location") ?? defLoc).Trim().TrimStart('+');
+                    string fieldLoc = (GetString(st, "fieldLocation") ?? defFieldLoc).Trim().TrimStart('+');
+                    string p = "plcStations[" + i + "]";
+                    bind(QualifyTag(GetString(st, "plcTag"), plant, loc), GetString(st, "plcPartNumber"), GetArticleVariant(st, "plcArticleVariant"), p + ".plc");
+                    IList channels = GetList(st, "channels");
+                    if (channels != null)
+                    {
+                        for (int c = 0; c < channels.Count; c++)
+                        {
+                            var ch = channels[c] as IDictionary<string, object>;
+                            if (ch == null) continue;
+                            PlcFieldDeviceKind fk = ParseEnum(GetString(ch, "fieldKind"), PlcFieldDeviceKind.CrossPageOnly);
+                            string devLoc = fk == PlcFieldDeviceKind.RelayCoil ? loc : fieldLoc;
+                            bind(QualifyTag(GetString(ch, "fieldDeviceTag"), plant, devLoc), GetString(ch, "fieldPartNumber"),
+                                GetArticleVariant(ch, "fieldPartVariant"), p + ".channels[" + c + "]");
+                        }
+                    }
+                    IList analog = GetList(st, "analogChannels");
+                    if (analog != null)
+                    {
+                        for (int a = 0; a < analog.Count; a++)
+                        {
+                            var ach = analog[a] as IDictionary<string, object>;
+                            if (ach == null) continue;
+                            string afLoc = (GetString(ach, "fieldLocation") ?? fieldLoc).Trim().TrimStart('+');
+                            bind(QualifyTag(GetString(ach, "deviceTag"), plant, afLoc), GetString(ach, "partNumber"),
+                                GetArticleVariant(ach), p + ".analogChannels[" + a + "]");
+                            var cable = GetDict(ach, "cable");
+                            if (cable != null)
+                                bind(QualifyTag(GetString(cable, "tag"), plant, loc), GetString(cable, "partNumber"),
+                                    GetArticleVariant(cable), p + ".analogChannels[" + a + "].cable");
+                        }
+                    }
+                }
+
+                // fieldMechanisms
+                IList<IDictionary<string, object>> mechBatches = GetDictItems(root, "fieldMechanisms");
+                for (int i = 0; i < mechBatches.Count; i++)
+                {
+                    var batch = mechBatches[i];
+                    string plant = GetString(batch, "plant") ?? defPlant;
+                    string loc = (GetString(batch, "location") ?? defLoc).Trim().TrimStart('+');
+                    string fieldLoc = (GetString(batch, "fieldLocation") ?? defFieldLoc).Trim().TrimStart('+');
+                    IList entries = GetList(batch, "entries");
+                    if (entries == null) continue;
+                    for (int e = 0; e < entries.Count; e++)
+                    {
+                        var entry = entries[e] as IDictionary<string, object>;
+                        if (entry == null) continue;
+                        string p = "fieldMechanisms[" + i + "].entries[" + e + "]";
+                        FieldMechanismKind kind = ParseEnum(GetString(entry, "kind"), FieldMechanismKind.DoubleCoilCylinder);
+                        if (kind == FieldMechanismKind.DoubleCoilCylinder)
+                        {
+                            var dcc = GetDict(entry, "doubleCoilCylinder") ?? entry;
+                            bind(QualifyTag(GetString(dcc, "valveTag"), plant, fieldLoc), GetString(dcc, "valvePartNumber"), GetArticleVariant(dcc), p + ".valve");
+                            bind(QualifyTag(GetString(dcc, "extendSensorTag"), plant, fieldLoc), GetString(dcc, "extendSensorPart"), GetArticleVariant(dcc), p + ".extendSensor");
+                            bind(QualifyTag(GetString(dcc, "retractSensorTag"), plant, fieldLoc), GetString(dcc, "retractSensorPart"), GetArticleVariant(dcc), p + ".retractSensor");
+                            bind(QualifyTag(GetString(dcc, "cableTag"), plant, loc), GetString(dcc, "cablePartNumber"), GetArticleVariant(dcc), p + ".cable");
+                            bind(QualifyTag(GetString(dcc, "sensorCableTag"), plant, loc), GetString(dcc, "sensorCablePart"), GetArticleVariant(dcc), p + ".sensorCable");
+                        }
+                        else if (kind == FieldMechanismKind.SingleCoilValve)
+                        {
+                            var scv = GetDict(entry, "singleCoilValve") ?? entry;
+                            var valve = GetDict(scv, "valve");
+                            if (valve != null)
+                            {
+                                bind(QualifyTag(GetString(valve, "deviceTag"), plant, fieldLoc), GetString(valve, "partNumber"), GetArticleVariant(valve), p + ".valve");
+                                var relay = GetDict(valve, "relay");
+                                if (relay != null)
+                                    bind(QualifyTag(GetString(relay, "tag"), plant, loc), GetString(relay, "partNumber"), GetArticleVariant(relay), p + ".valve.relay");
+                                var cable = GetDict(valve, "cable");
+                                if (cable != null)
+                                    bind(QualifyTag(GetString(cable, "tag"), plant, loc), GetString(cable, "partNumber"), GetArticleVariant(cable), p + ".valve.cable");
+                            }
+                            IList fb = GetList(scv, "feedbackSensors");
+                            if (fb != null)
+                            {
+                                for (int f = 0; f < fb.Count; f++)
+                                {
+                                    var s = fb[f] as IDictionary<string, object>;
+                                    if (s == null) continue;
+                                    bind(QualifyTag(GetString(s, "deviceTag"), plant, fieldLoc), GetString(s, "partNumber"), GetArticleVariant(s), p + ".feedbackSensors[" + f + "]");
+                                    bind(QualifyTag(GetString(s, "cableTag"), plant, loc), GetString(s, "cablePartNumber"), GetArticleVariant(s), p + ".feedbackSensors[" + f + "].cable");
+                                }
+                            }
+                        }
+                        else if (kind == FieldMechanismKind.SensorCluster)
+                        {
+                            var sc = GetDict(entry, "sensorCluster") ?? entry;
+                            bind(QualifyTag(GetString(sc, "cableTag"), plant, loc), GetString(sc, "cablePartNumber"), GetArticleVariant(sc), p + ".cable");
+                            IList sensors = GetList(sc, "sensors");
+                            if (sensors != null)
+                            {
+                                for (int s = 0; s < sensors.Count; s++)
+                                {
+                                    var sd = sensors[s] as IDictionary<string, object>;
+                                    if (sd == null) continue;
+                                    bind(QualifyTag(GetString(sd, "deviceTag"), plant, fieldLoc), GetString(sd, "partNumber"), GetArticleVariant(sd), p + ".sensors[" + s + "]");
+                                }
+                            }
+                        }
+                        else if (kind == FieldMechanismKind.HeaterZone)
+                        {
+                            var hz = GetDict(entry, "heaterZone") ?? entry;
+                            bind(QualifyTag(GetString(hz, "breakerTag"), plant, loc), GetString(hz, "breakerPart"), GetArticleVariant(hz), p + ".breaker");
+                            bind(QualifyTag(GetString(hz, "ssrTag"), plant, loc), GetString(hz, "ssrPart"), GetArticleVariant(hz), p + ".ssr");
+                            bind(QualifyTag(GetString(hz, "heaterTag"), plant, fieldLoc), GetString(hz, "heaterPart"), GetArticleVariant(hz), p + ".heater");
+                            bind(QualifyTag(GetString(hz, "tempSensorTag"), plant, fieldLoc), GetString(hz, "tempSensorPart"), GetArticleVariant(hz), p + ".tempSensor");
+                            bind(QualifyTag(GetString(hz, "cableTag"), plant, loc), GetString(hz, "cablePartNumber"), GetArticleVariant(hz), p + ".cable");
+                            bind(QualifyTag(GetString(hz, "tempCableTag"), plant, loc), GetString(hz, "tempCablePart"), GetArticleVariant(hz), p + ".tempCable");
+                        }
+                    }
+                }
+
+                // fieldLoops
+                IList<IDictionary<string, object>> flBatches = GetDictItems(root, "fieldLoops");
+                for (int i = 0; i < flBatches.Count; i++)
+                {
+                    var batch = flBatches[i];
+                    string plant = GetString(batch, "plant") ?? defPlant;
+                    string loc = (GetString(batch, "location") ?? defLoc).Trim().TrimStart('+');
+                    string fieldLoc = (GetString(batch, "fieldLocation") ?? defFieldLoc).Trim().TrimStart('+');
+                    IList entries = GetList(batch, "entries");
+                    if (entries == null) continue;
+                    for (int e = 0; e < entries.Count; e++)
+                    {
+                        var en = entries[e] as IDictionary<string, object>;
+                        if (en == null) continue;
+                        string p = "fieldLoops[" + i + "].entries[" + e + "]";
+                        FieldLoopKind kind = ParseEnum(GetString(en, "kind"), FieldLoopKind.SingleSolenoidValve);
+                        string tagLoc = kind == FieldLoopKind.RelayCoil ? loc : fieldLoc;
+                        bind(QualifyTag(GetString(en, "tag"), plant, tagLoc), GetString(en, "partNumber"), GetArticleVariant(en), p);
+                        var relay = GetDict(en, "relay");
+                        if (relay != null)
+                            bind(QualifyTag(GetString(relay, "tag"), plant, loc), GetString(relay, "partNumber"), GetArticleVariant(relay), p + ".relay");
+                        var coilBRelay = GetDict(en, "coilBRelay");
+                        if (coilBRelay != null)
+                            bind(QualifyTag(GetString(coilBRelay, "tag"), plant, loc), GetString(coilBRelay, "partNumber"), GetArticleVariant(coilBRelay), p + ".coilBRelay");
+                        bind(QualifyTag(GetString(en, "extendFeedbackTag"), plant, fieldLoc), GetString(en, "extendFeedbackPartNumber"), GetArticleVariant(en), p + ".extendFeedback");
+                        bind(QualifyTag(GetString(en, "retractFeedbackTag"), plant, fieldLoc), GetString(en, "retractFeedbackPartNumber"), GetArticleVariant(en), p + ".retractFeedback");
+                        bind(QualifyTag(GetString(en, "cableTag"), plant, loc), GetString(en, "cablePartNumber"), GetArticleVariant(en), p + ".cable");
+                        var cable = GetDict(en, "cable");
+                        if (cable != null)
+                            bind(QualifyTag(GetString(cable, "tag"), plant, loc), GetString(cable, "partNumber"), GetArticleVariant(cable), p + ".cable");
+                    }
+                }
+
+                // safety
+                IList<IDictionary<string, object>> safetyItems = GetDictItems(root, "safety");
+                for (int i = 0; i < safetyItems.Count; i++)
+                {
+                    var sf = safetyItems[i];
+                    string plant = GetString(sf, "plant") ?? defPlant;
+                    string loc = (GetString(sf, "location") ?? defLoc).Trim().TrimStart('+');
+                    string fieldLoc = (GetString(sf, "fieldLocation") ?? defFieldLoc).Trim().TrimStart('+');
+                    string p = "safety[" + i + "]";
+                    bind(QualifyTag(GetString(sf, "controllerTag"), plant, loc), GetString(sf, "controllerPartNumber"), GetArticleVariant(sf, "controllerArticleVariant"), p + ".controller");
+                    bind(QualifyTag(GetString(sf, "resetButtonTag"), plant, fieldLoc), GetString(sf, "resetButtonPart"), GetArticleVariant(sf), p + ".resetButton");
+                    IList estops = GetList(sf, "emergencyStops");
+                    if (estops != null)
+                    {
+                        for (int j = 0; j < estops.Count; j++)
+                        {
+                            var es = estops[j] as IDictionary<string, object>;
+                            if (es == null) continue;
+                            string eLoc = (GetString(es, "location") ?? fieldLoc).Trim().TrimStart('+');
+                            bind(QualifyTag(GetString(es, "deviceTag"), plant, eLoc), GetString(es, "partNumber"), GetArticleVariant(es), p + ".emergencyStops[" + j + "]");
+                            bind(QualifyTag(GetString(es, "cableTag"), plant, loc), GetString(es, "cablePartNumber"), GetArticleVariant(es), p + ".emergencyStops[" + j + "].cable");
+                        }
+                    }
+                    IList doors = GetList(sf, "safetyDoors");
+                    if (doors != null)
+                    {
+                        for (int j = 0; j < doors.Count; j++)
+                        {
+                            var dr = doors[j] as IDictionary<string, object>;
+                            if (dr == null) continue;
+                            string dLoc = (GetString(dr, "location") ?? fieldLoc).Trim().TrimStart('+');
+                            bind(QualifyTag(GetString(dr, "deviceTag"), plant, dLoc), GetString(dr, "partNumber"), GetArticleVariant(dr), p + ".safetyDoors[" + j + "]");
+                            bind(QualifyTag(GetString(dr, "cableTag"), plant, loc), GetString(dr, "cablePartNumber"), GetArticleVariant(dr), p + ".safetyDoors[" + j + "].cable");
+                        }
+                    }
+                    IList curtains = GetList(sf, "lightCurtains");
+                    if (curtains != null)
+                    {
+                        for (int j = 0; j < curtains.Count; j++)
+                        {
+                            var lc = curtains[j] as IDictionary<string, object>;
+                            if (lc == null) continue;
+                            string lcLoc = (GetString(lc, "location") ?? fieldLoc).Trim().TrimStart('+');
+                            bind(QualifyTag(GetString(lc, "emitterTag"), plant, lcLoc), GetString(lc, "emitterPartNumber"), GetArticleVariant(lc), p + ".lightCurtains[" + j + "].emitter");
+                            bind(QualifyTag(GetString(lc, "receiverTag"), plant, lcLoc), GetString(lc, "receiverPartNumber"), GetArticleVariant(lc), p + ".lightCurtains[" + j + "].receiver");
+                            bind(QualifyTag(GetString(lc, "cableTag"), plant, loc), GetString(lc, "cablePartNumber"), GetArticleVariant(lc), p + ".lightCurtains[" + j + "].cable");
+                        }
+                    }
+                    IList zones = GetList(sf, "outputZones");
+                    if (zones != null)
+                    {
+                        for (int z = 0; z < zones.Count; z++)
+                        {
+                            var zn = zones[z] as IDictionary<string, object>;
+                            if (zn == null) continue;
+                            bind(QualifyTag(GetString(zn, "contactor1Tag"), plant, loc), GetString(zn, "contactor1Part"), GetArticleVariant(zn), p + ".outputZones[" + z + "].contactor1");
+                            bind(QualifyTag(GetString(zn, "contactor2Tag"), plant, loc), GetString(zn, "contactor2Part"), GetArticleVariant(zn), p + ".outputZones[" + z + "].contactor2");
+                        }
+                    }
+                }
+
+                // operatorDoors
+                IList<IDictionary<string, object>> opItems = GetDictItems(root, "operatorDoors");
+                for (int i = 0; i < opItems.Count; i++)
+                {
+                    var op = opItems[i];
+                    string plant = GetString(op, "plant") ?? defPlant;
+                    string cabLoc = (GetString(op, "cabinetLocation") ?? GetString(op, "location") ?? defLoc).Trim().TrimStart('+');
+                    string doorLoc = (GetString(op, "doorLocation") ?? cabLoc).Trim().TrimStart('+');
+                    string p = "operatorDoors[" + i + "]";
+                    bind(QualifyTag(GetString(op, "doorCableTag"), plant, cabLoc), GetString(op, "doorCablePartNumber"), GetArticleVariant(op), p + ".doorCable");
+                    IList devs = GetList(op, "devices");
+                    if (devs == null) continue;
+                    for (int d = 0; d < devs.Count; d++)
+                    {
+                        var dev = devs[d] as IDictionary<string, object>;
+                        if (dev == null) continue;
+                        bind(QualifyTag(GetString(dev, "deviceTag"), plant, doorLoc), GetString(dev, "partNumber"), GetArticleVariant(dev), p + ".devices[" + d + "]");
+                        bind(QualifyTag(GetString(dev, "supplyBreakerTag"), plant, cabLoc), GetString(dev, "supplyBreakerPart"), GetArticleVariant(dev, "supplyBreakerArticleVariant"), p + ".devices[" + d + "].supplyBreaker");
+                    }
+                }
+
+                // plcIpOverview
+                IList<IDictionary<string, object>> ipItems = GetDictItems(root, "plcIpOverview");
+                for (int i = 0; i < ipItems.Count; i++)
+                {
+                    var ov = ipItems[i];
+                    string plant = GetString(ov, "plant") ?? defPlant;
+                    string cab = (GetString(ov, "cabinet") ?? GetString(ov, "location") ?? defLoc).Trim().TrimStart('+');
+                    bind(QualifyTag(GetString(ov, "plcTag"), plant, cab), GetString(ov, "plcPartNumber"),
+                        GetArticleVariant(ov, "plcArticleVariant"), "plcIpOverview[" + i + "].plc");
+                }
             }
 
             private static void ValidateSafetySection(IDictionary<string, object> section, string path, List<string> errors)
@@ -729,6 +1680,18 @@ namespace EplanEngineering.Runtime
                     executedStages.Add("overview");
                 }
 
+                // Optional Stage 2b: routingOverview (/2 declarative system routing overview)
+                IList<IDictionary<string, object>> routingOverviewItems = GetDictItems(root, "routingOverview");
+                if (routingOverviewItems.Count > 0)
+                {
+                    for (int i = 0; i < routingOverviewItems.Count; i++)
+                    {
+                        var rRes = BuildSystemRoutingOverviewPage(project, ParseRoutingOverviewConfig(routingOverviewItems[i], defaults));
+                        RecordPage(rRes.Page, createdOrder, createdSet);
+                    }
+                    executedStages.Add("routingOverview");
+                }
+
                 // Stage 3: acInlets (/10+)
                 IList<IDictionary<string, object>> acInletItems = GetDictItems(root, "acInlets");
                 if (acInletItems.Count > 0)
@@ -748,6 +1711,19 @@ namespace EplanEngineering.Runtime
                         RecordPages(feederRes.Pages, createdOrder, createdSet);
                     }
                     executedStages.Add("acFeeders");
+                }
+
+                // Optional Stage 4b: interCabinetFeeders (paired cross-cabinet outgoing/incoming feeders)
+                IList<IDictionary<string, object>> icFeedBatches = GetDictItems(root, "interCabinetFeeders");
+                if (icFeedBatches.Count > 0)
+                {
+                    for (int i = 0; i < icFeedBatches.Count; i++)
+                    {
+                        var icRes = BuildInterCabinetFeederPairs(project, ParseInterCabinetFeedBatchConfig(icFeedBatches[i], defaults));
+                        RecordPages(icRes.SourcePages, createdOrder, createdSet);
+                        RecordPages(icRes.TargetPages, createdOrder, createdSet);
+                    }
+                    executedStages.Add("interCabinetFeeders");
                 }
 
                 // Stage 5: dcPowerTree (/20+)
@@ -832,6 +1808,18 @@ namespace EplanEngineering.Runtime
                     executedStages.Add("fieldMechanisms");
                 }
 
+                // Optional Stage 12b: fieldLoops (/200+ declarative field actuator/sensor loops)
+                IList<IDictionary<string, object>> fieldLoopBatches = GetDictItems(root, "fieldLoops");
+                if (fieldLoopBatches.Count > 0)
+                {
+                    for (int i = 0; i < fieldLoopBatches.Count; i++)
+                    {
+                        var flRes = BuildFieldLoopPages(project, ParseFieldLoopBatchConfig(fieldLoopBatches[i], defaults));
+                        RecordPages(flRes.Pages, createdOrder, createdSet);
+                    }
+                    executedStages.Add("fieldLoops");
+                }
+
                 // Stage 13: safety (/600+)
                 IList<IDictionary<string, object>> safetyItems = GetDictItems(root, "safety");
                 if (safetyItems.Count > 0)
@@ -857,6 +1845,18 @@ namespace EplanEngineering.Runtime
                     executedStages.Add("operatorDoors");
                 }
 
+                // Optional Stage 14b: plcIpOverview (/100 PLC master overview & scanned machine-wide IP table)
+                IList<IDictionary<string, object>> plcIpItems = GetDictItems(root, "plcIpOverview");
+                if (plcIpItems.Count > 0)
+                {
+                    for (int i = 0; i < plcIpItems.Count; i++)
+                    {
+                        var ipRes = BuildPlcOverviewAndIpTablePage(project, ParsePlcIpOverviewConfig(plcIpItems[i], defaults));
+                        RecordPages(ipRes.Pages, createdOrder, createdSet);
+                    }
+                    executedStages.Add("plcIpOverview");
+                }
+
                 // Stage 15: panels (/800+)
                 var dummyErrors = new List<string>();
                 if (IsPanelsEnabled(root, projectObj, dummyErrors))
@@ -867,6 +1867,7 @@ namespace EplanEngineering.Runtime
 
                 // Stage 16: finish (AutoBalanceInterruptionStars -> Generate.Connections -> BindCables -> LocationPrefix -> WireNormalize)
                 IDictionary<string, object> finishObj = GetDict(root, "finish");
+                bool finishRan = false;
                 if (finishObj == null || GetBool(finishObj, "enabled", true))
                 {
                     var finishOpts = ParseFinishOptions(finishObj, opts, defaults.CoreMap);
@@ -880,14 +1881,18 @@ namespace EplanEngineering.Runtime
                     {
                         lastBalanceReport = null;
                     }
+                    finishRan = true;
                     executedStages.Add("finish");
                 }
 
                 // Stage 17: reports (900+)
                 IDictionary<string, object> reportsObj = GetDict(root, "reports");
                 bool runReports = (reportsObj != null && GetBool(reportsObj, "enabled", true)) || opts.RunStandardReports;
-                if (runReports)
+                if (runReports && !opts.DeferReportsToPostCommit)
                 {
+                    // Ensure native connections exist before reports even if Stage 16 finish was disabled.
+                    if (!finishRan)
+                        new Generate().Connections(project, true);
                     var reportCfg = ParseStandardReportsConfig(reportsObj, defaults);
                     result.ReportSummary = EnsureStandardReports(project, reportCfg);
                     executedStages.Add("reports");
@@ -906,6 +1911,84 @@ namespace EplanEngineering.Runtime
                 result.CoreCount = CountCableCores(project, defaults.CoreMap, beforePages);
                 result.Passed = result.ReportSummary == null || result.ReportSummary.Passed;
                 return result;
+            }
+
+            internal static StandardReportsResult ExecuteDeferredReportsFromFile(
+                Project project,
+                string blueprintPath,
+                ProjectBlueprintBuildOptions options,
+                ProjectBlueprintBuildResult result)
+            {
+                if (project == null) throw new ArgumentNullException("project");
+                if (!project.IsValid) throw new ArgumentException("Supply a valid open EPLAN project.", "project");
+                if (project.IsReadOnly) throw new InvalidOperationException("ExecuteDeferredStandardReports requires a writable EPLAN project.");
+                if (String.IsNullOrWhiteSpace(blueprintPath))
+                    throw new ArgumentException("Blueprint file path is required.", "blueprintPath");
+
+                string fullPath = Path.GetFullPath(blueprintPath.Trim());
+                if (!File.Exists(fullPath))
+                    throw new FileNotFoundException("Blueprint file was not found: " + fullPath, fullPath);
+
+                string jsonText = File.ReadAllText(fullPath, Encoding.UTF8);
+                IDictionary<string, object> root;
+                string parseError;
+                if (!TryParseRootObject(jsonText, out root, out parseError))
+                    throw new InvalidDataException(parseError);
+
+                var effective = new ProjectBlueprintBuildOptions
+                {
+                    ResolvedPartsPath = options != null ? options.ResolvedPartsPath : null,
+                    MacroDirectory = options != null ? options.MacroDirectory : null,
+                    BaseDirectory = options != null && !String.IsNullOrWhiteSpace(options.BaseDirectory)
+                        ? options.BaseDirectory
+                        : Path.GetDirectoryName(fullPath),
+                    RunStandardReports = options != null && options.RunStandardReports,
+                    ThrowOnUnpairedInterruptions = options != null && options.ThrowOnUnpairedInterruptions,
+                    AllowProceduralFallback = options != null && options.AllowProceduralFallback,
+                    DeferReportsToPostCommit = false
+                };
+
+                IDictionary<string, object> reportsObj = GetDict(root, "reports");
+                bool runReports = (reportsObj != null && GetBool(reportsObj, "enabled", true)) || effective.RunStandardReports;
+                if (!runReports)
+                    return null;
+
+                var beforePages = new HashSet<string>(
+                    SafeProjectPages(project).Select(p => p.Name ?? ""),
+                    StringComparer.OrdinalIgnoreCase);
+
+                IDictionary<string, object> projectObj = GetDict(root, "project");
+                var defaults = BuildProjectDefaults(projectObj, effective);
+                var reportCfg = ParseStandardReportsConfig(reportsObj, defaults);
+                StandardReportsResult summary = EnsureStandardReports(project, reportCfg);
+
+                if (result != null)
+                {
+                    result.ReportSummary = summary;
+
+                    var stages = new List<string>(result.ExecutedStages ?? new string[0]);
+                    if (!stages.Any(s => String.Equals(s, "reports", StringComparison.OrdinalIgnoreCase)))
+                        stages.Add("reports");
+                    result.ExecutedStages = stages.ToArray();
+
+                    var pageOrder = new List<string>();
+                    var pageSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                    if (result.PagesCreated != null)
+                    {
+                        for (int i = 0; i < result.PagesCreated.Length; i++)
+                            RecordPageName(result.PagesCreated[i], pageOrder, pageSet);
+                    }
+                    foreach (Page p in SafeProjectPages(project))
+                    {
+                        string name = p.Name ?? "";
+                        if (name.Length > 0 && !beforePages.Contains(name))
+                            RecordPageName(name, pageOrder, pageSet);
+                    }
+                    result.PagesCreated = pageOrder.ToArray();
+                    result.Passed = summary == null || summary.Passed;
+                }
+
+                return summary;
             }
 
             // -----------------------------------------------------------------
@@ -1054,6 +2137,17 @@ namespace EplanEngineering.Runtime
                     bool requiresDecision = GetBool(row, "requiresUserDecision", false) ||
                         String.Equals(source, "needs_user_decision", StringComparison.OrdinalIgnoreCase);
 
+                    string rawSchematicMacro = GetString(row, "schematicMacroPath");
+                    string rawMacro = GetString(row, "macroPath");
+                    string rawGroupMacro = GetString(row, "groupSymbolMacroPath") ?? GetString(row, "panelMacroPath");
+                    if (String.IsNullOrWhiteSpace(rawGroupMacro) &&
+                        !String.IsNullOrWhiteSpace(rawSchematicMacro) &&
+                        !String.IsNullOrWhiteSpace(rawMacro) &&
+                        !String.Equals(rawSchematicMacro, rawMacro, StringComparison.OrdinalIgnoreCase))
+                    {
+                        rawGroupMacro = rawMacro;
+                    }
+
                     target.Add(new ResolvedPartRecord
                     {
                         PartNumber = partNumber,
@@ -1066,8 +2160,8 @@ namespace EplanEngineering.Runtime
                         WidthMm = w,
                         HeightMm = h,
                         DepthMm = d,
-                        MacroPath = ResolveRelativePath(GetString(row, "macroPath"), baseDir),
-                        GroupSymbolMacroPath = ResolveRelativePath(GetString(row, "groupSymbolMacroPath") ?? GetString(row, "panelMacroPath"), baseDir)
+                        MacroPath = ResolveRelativePath(rawSchematicMacro ?? rawMacro, baseDir),
+                        GroupSymbolMacroPath = ResolveRelativePath(rawGroupMacro, baseDir)
                     });
                 }
             }
@@ -1347,16 +2441,18 @@ namespace EplanEngineering.Runtime
                     var cfg = GetDict(item, "config") ?? item;
                     string plant = GetString(item, "plant") ?? defaults.Plant;
                     string loc = (GetString(item, "location") ?? defaults.Location).Trim().TrimStart('+');
-                    addItem(QualifyTag(GetString(cfg, "breakerTag"), plant, loc), GetString(cfg, "breakerPart"), "1", false);
+                    addItem(QualifyTag(GetString(cfg, "breakerTag"), plant, loc), GetString(cfg, "breakerPart"),
+                        GetArticleVariant(cfg, "breakerArticleVariant"), false);
                     string strip = QualifyTag(GetString(cfg, "stripTag"), plant, loc);
-                    addItem(strip, GetString(cfg, "feedTerminalPart"), "1", true);
-                    addItem(strip, GetString(cfg, "neutralTerminalPart"), "1", true);
-                    addItem(strip, GetString(cfg, "earthTerminalPart"), "1", true);
+                    addItem(strip, GetString(cfg, "feedTerminalPart"), GetArticleVariant(cfg, "feedTerminalVariant"), true);
+                    addItem(strip, GetString(cfg, "neutralTerminalPart"), GetArticleVariant(cfg, "neutralTerminalVariant"), true);
+                    addItem(strip, GetString(cfg, "earthTerminalPart"), GetArticleVariant(cfg, "earthTerminalVariant"), true);
                     var spd = GetDict(cfg, "spd");
                     if (spd != null)
                     {
-                        addItem(QualifyTag(GetString(spd, "tag"), plant, loc), GetString(spd, "partNumber"), "1", false);
-                        addItem(QualifyTag(GetString(spd, "backupBreakerTag"), plant, loc), GetString(spd, "backupBreakerPart"), "1", false);
+                        addItem(QualifyTag(GetString(spd, "tag"), plant, loc), GetString(spd, "partNumber"), GetArticleVariant(spd), false);
+                        addItem(QualifyTag(GetString(spd, "backupBreakerTag"), plant, loc), GetString(spd, "backupBreakerPart"),
+                            GetArticleVariant(spd, "backupBreakerArticleVariant"), false);
                     }
                 }
 
@@ -1373,7 +2469,36 @@ namespace EplanEngineering.Runtime
                     {
                         var br = branches[b] as IDictionary<string, object>;
                         if (br == null) continue;
-                        addItem(QualifyTag(GetString(br, "breakerTag"), plant, loc), GetString(br, "breakerPart"), "1", false);
+                        addItem(QualifyTag(GetString(br, "breakerTag"), plant, loc), GetString(br, "breakerPart"),
+                            GetArticleVariant(br, "breakerArticleVariant"), false);
+                    }
+                }
+
+                // interCabinetFeeders
+                IList<IDictionary<string, object>> icBatches = GetDictItems(root, "interCabinetFeeders");
+                for (int i = 0; i < icBatches.Count; i++)
+                {
+                    var batch = icBatches[i];
+                    string batchPlant = GetString(batch, "defaultPlant") ?? GetString(batch, "plant") ?? defaults.Plant;
+                    string batchSrcCab = (GetString(batch, "defaultSourceCabinet") ?? GetString(batch, "sourceCabinet") ?? defaults.Location).Trim().TrimStart('+');
+                    IList feeds = GetList(batch, "feeds");
+                    if (feeds == null) continue;
+                    for (int f = 0; f < feeds.Count; f++)
+                    {
+                        var fd = feeds[f] as IDictionary<string, object>;
+                        if (fd == null) continue;
+                        string srcPlant = GetString(fd, "sourcePlant") ?? batchPlant;
+                        string srcCab = (GetString(fd, "sourceCabinet") ?? batchSrcCab).Trim().TrimStart('+');
+                        string dstPlant = GetString(fd, "targetPlant") ?? srcPlant;
+                        string dstCab = (GetString(fd, "targetCabinet") ?? srcCab).Trim().TrimStart('+');
+                        addItem(QualifyTag(GetString(fd, "sourceBreakerTag"), srcPlant, srcCab), GetString(fd, "sourceBreakerPart"),
+                            GetArticleVariant(fd, "sourceBreakerArticleVariant"), false);
+                        addItem(QualifyTag(GetString(fd, "targetBreakerTag"), dstPlant, dstCab), GetString(fd, "targetBreakerPart"),
+                            GetArticleVariant(fd, "targetBreakerArticleVariant"), false);
+                        string strip = QualifyTag(GetString(fd, "sourceStripTag"), srcPlant, srcCab);
+                        addItem(strip, GetString(fd, "feedTerminalPart"), GetArticleVariant(fd, "feedTerminalVariant"), true);
+                        addItem(strip, GetString(fd, "neutralTerminalPart"), GetArticleVariant(fd, "neutralTerminalVariant"), true);
+                        addItem(strip, GetString(fd, "earthTerminalPart"), GetArticleVariant(fd, "earthTerminalVariant"), true);
                     }
                 }
 
@@ -1391,13 +2516,16 @@ namespace EplanEngineering.Runtime
                             if (s == null) continue;
                             string loc = (GetString(s, "location") ?? defaults.Location).Trim().TrimStart('+');
                             var comb = GetDict(s, "comb") ?? s;
-                            addItem(QualifyTag(GetString(comb, "acBreakerTag"), plant, loc), GetString(comb, "acBreakerPart"), "1", false);
-                            addItem(QualifyTag(GetString(comb, "supplyTag"), plant, loc), GetString(comb, "supplyPart"), "1", false);
-                            addItem(QualifyTag(GetString(comb, "dcBreakerTag"), plant, loc), GetString(comb, "dcBreakerPart"), "1", false);
+                            addItem(QualifyTag(GetString(comb, "acBreakerTag"), plant, loc), GetString(comb, "acBreakerPart"),
+                                GetArticleVariant(comb, "acBreakerArticleVariant"), false);
+                            addItem(QualifyTag(GetString(comb, "supplyTag"), plant, loc), GetString(comb, "supplyPart"),
+                                GetArticleVariant(comb, "supplyArticleVariant"), false);
+                            addItem(QualifyTag(GetString(comb, "dcBreakerTag"), plant, loc), GetString(comb, "dcBreakerPart"),
+                                GetArticleVariant(comb, "dcBreakerArticleVariant"), false);
                             string strip = QualifyTag(GetString(comb, "stripTag"), plant, loc);
-                            addItem(strip, GetString(s, "feedTerminalPart"), "1", true);
-                            addItem(strip, GetString(s, "neutralTerminalPart"), "1", true);
-                            addItem(strip, GetString(s, "earthTerminalPart"), "1", true);
+                            addItem(strip, GetString(s, "feedTerminalPart"), GetArticleVariant(s, "feedTerminalVariant"), true);
+                            addItem(strip, GetString(s, "neutralTerminalPart"), GetArticleVariant(s, "neutralTerminalVariant"), true);
+                            addItem(strip, GetString(s, "earthTerminalPart"), GetArticleVariant(s, "earthTerminalVariant"), true);
                             IList subs = GetList(s, "subDistributions");
                             if (subs != null)
                             {
@@ -1407,7 +2535,8 @@ namespace EplanEngineering.Runtime
                                     if (sub == null) continue;
                                     string tLoc = (GetString(sub, "targetLocation") ?? loc).Trim().TrimStart('+');
                                     addItem(QualifyTag(GetString(sub, "subStripTag"), plant, tLoc),
-                                        GetString(sub, "feedTerminalPart") ?? GetString(s, "feedTerminalPart"), "1", true);
+                                        GetString(sub, "feedTerminalPart") ?? GetString(s, "feedTerminalPart"),
+                                        GetArticleVariant(sub, "feedTerminalVariant"), true);
                                 }
                             }
                         }
@@ -1428,16 +2557,17 @@ namespace EplanEngineering.Runtime
                             if (p == null) continue;
                             string loc = (GetString(p, "location") ?? defaults.Location).Trim().TrimStart('+');
                             var u = GetDict(p, "utility") ?? p;
-                            addItem(QualifyTag(GetString(u, "mainBreakerTag"), plant, loc), GetString(u, "mainBreakerPart"), "1", false);
-                            addItem(QualifyTag(GetString(u, "transformerTag"), plant, loc), GetString(u, "transformerPart"), "1", false);
-                            addItem(QualifyTag(GetString(u, "lightBreakerTag"), plant, loc), GetString(u, "lightBreakerPart"), "1", false);
-                            addItem(QualifyTag(GetString(u, "socketBreakerTag"), plant, loc), GetString(u, "socketBreakerPart"), "1", false);
-                            addItem(QualifyTag(GetString(u, "fanBreakerTag"), plant, loc), GetString(u, "fanBreakerPart"), "1", false);
-                            addItem(QualifyTag(GetString(u, "heaterBreakerTag"), plant, loc), GetString(u, "heaterBreakerPart"), "1", false);
+                            string uVar = GetArticleVariant(u);
+                            addItem(QualifyTag(GetString(u, "mainBreakerTag"), plant, loc), GetString(u, "mainBreakerPart"), uVar, false);
+                            addItem(QualifyTag(GetString(u, "transformerTag"), plant, loc), GetString(u, "transformerPart"), uVar, false);
+                            addItem(QualifyTag(GetString(u, "lightBreakerTag"), plant, loc), GetString(u, "lightBreakerPart"), uVar, false);
+                            addItem(QualifyTag(GetString(u, "socketBreakerTag"), plant, loc), GetString(u, "socketBreakerPart"), uVar, false);
+                            addItem(QualifyTag(GetString(u, "fanBreakerTag"), plant, loc), GetString(u, "fanBreakerPart"), uVar, false);
+                            addItem(QualifyTag(GetString(u, "heaterBreakerTag"), plant, loc), GetString(u, "heaterBreakerPart"), uVar, false);
                             string strip = QualifyTag(GetString(u, "stripTag"), plant, loc);
-                            addItem(strip, GetString(u, "feedTerminalPart"), "1", true);
-                            addItem(strip, GetString(u, "neutralTerminalPart"), "1", true);
-                            addItem(strip, GetString(u, "earthTerminalPart"), "1", true);
+                            addItem(strip, GetString(u, "feedTerminalPart"), uVar, true);
+                            addItem(strip, GetString(u, "neutralTerminalPart"), uVar, true);
+                            addItem(strip, GetString(u, "earthTerminalPart"), uVar, true);
                         }
                     }
                 }
@@ -1451,6 +2581,7 @@ namespace EplanEngineering.Runtime
                     string loc = (GetString(batch, "location") ?? defaults.Location).Trim().TrimStart('+');
                     string batchFeed = GetString(batch, "feedTerminalPart");
                     string batchEarth = GetString(batch, "earthTerminalPart");
+                    string batchVar = GetArticleVariant(batch);
                     IList entries = GetList(batch, "entries");
                     if (entries == null) continue;
                     for (int e = 0; e < entries.Count; e++)
@@ -1458,53 +2589,73 @@ namespace EplanEngineering.Runtime
                         var entry = entries[e] as IDictionary<string, object>;
                         if (entry == null) continue;
                         DriveKind kind = ParseEnum(GetString(entry, "kind"), DriveKind.DirectOnLine);
+                        string entryVar = GetString(entry, "articleVariant") ?? GetString(entry, "variant") ?? batchVar;
                         if (kind == DriveKind.DirectOnLine)
                         {
                             var dol = GetDict(entry, "directOnLine") ?? entry;
-                            addItem(QualifyTag(GetString(dol, "breakerTag"), plant, loc), GetString(dol, "breakerPart"), "1", false);
-                            addItem(QualifyTag(GetString(dol, "contactorTag"), plant, loc), GetString(dol, "contactorPart"), "1", false);
+                            string dv = GetString(dol, "articleVariant") ?? GetString(dol, "variant") ?? entryVar;
+                            addItem(QualifyTag(GetString(dol, "breakerTag"), plant, loc), GetString(dol, "breakerPart"),
+                                GetString(dol, "breakerArticleVariant") ?? dv, false);
+                            addItem(QualifyTag(GetString(dol, "contactorTag"), plant, loc), GetString(dol, "contactorPart"),
+                                GetString(dol, "contactorArticleVariant") ?? dv, false);
                             string strip = QualifyTag(GetString(dol, "stripTag"), plant, loc);
-                            addItem(strip, GetString(dol, "feedTerminalPart") ?? GetString(entry, "feedTerminalPart") ?? batchFeed, "1", true);
-                            addItem(strip, GetString(dol, "earthTerminalPart") ?? GetString(entry, "earthTerminalPart") ?? batchEarth, "1", true);
+                            addItem(strip, GetString(dol, "feedTerminalPart") ?? GetString(entry, "feedTerminalPart") ?? batchFeed, dv, true);
+                            addItem(strip, GetString(dol, "earthTerminalPart") ?? GetString(entry, "earthTerminalPart") ?? batchEarth, dv, true);
                         }
                         else if (kind == DriveKind.Reversing)
                         {
                             var rev = GetDict(entry, "reversing") ?? entry;
-                            addItem(QualifyTag(GetString(rev, "breakerTag"), plant, loc), GetString(rev, "breakerPart"), "1", false);
-                            addItem(QualifyTag(GetString(rev, "forwardContactorTag"), plant, loc), GetString(rev, "forwardContactorPart"), "1", false);
-                            addItem(QualifyTag(GetString(rev, "reverseContactorTag"), plant, loc), GetString(rev, "reverseContactorPart"), "1", false);
+                            string rv = GetString(rev, "articleVariant") ?? GetString(rev, "variant") ?? entryVar;
+                            addItem(QualifyTag(GetString(rev, "breakerTag"), plant, loc), GetString(rev, "breakerPart"),
+                                GetString(rev, "breakerArticleVariant") ?? rv, false);
+                            addItem(QualifyTag(GetString(rev, "forwardContactorTag"), plant, loc), GetString(rev, "forwardContactorPart"), rv, false);
+                            addItem(QualifyTag(GetString(rev, "reverseContactorTag"), plant, loc), GetString(rev, "reverseContactorPart"), rv, false);
+                            string strip = QualifyTag(GetString(rev, "stripTag"), plant, loc);
+                            addItem(strip, GetString(rev, "feedTerminalPart") ?? GetString(entry, "feedTerminalPart") ?? batchFeed, rv, true);
+                            addItem(strip, GetString(rev, "earthTerminalPart") ?? GetString(entry, "earthTerminalPart") ?? batchEarth, rv, true);
                         }
                         else if (kind == DriveKind.StarDelta)
                         {
                             var sd = GetDict(entry, "starDelta") ?? entry;
-                            addItem(QualifyTag(GetString(sd, "breakerTag"), plant, loc), GetString(sd, "breakerPart"), "1", false);
-                            addItem(QualifyTag(GetString(sd, "mainContactorTag"), plant, loc), GetString(sd, "mainContactorPart"), "1", false);
-                            addItem(QualifyTag(GetString(sd, "deltaContactorTag"), plant, loc), GetString(sd, "deltaContactorPart"), "1", false);
-                            addItem(QualifyTag(GetString(sd, "starContactorTag"), plant, loc), GetString(sd, "starContactorPart"), "1", false);
-                            addItem(QualifyTag(GetString(sd, "timerTag"), plant, loc), GetString(sd, "timerPart"), "1", false);
+                            string sv = GetString(sd, "articleVariant") ?? GetString(sd, "variant") ?? entryVar;
+                            addItem(QualifyTag(GetString(sd, "breakerTag"), plant, loc), GetString(sd, "breakerPart"),
+                                GetString(sd, "breakerArticleVariant") ?? sv, false);
+                            addItem(QualifyTag(GetString(sd, "mainContactorTag"), plant, loc), GetString(sd, "mainContactorPart"), sv, false);
+                            addItem(QualifyTag(GetString(sd, "deltaContactorTag"), plant, loc), GetString(sd, "deltaContactorPart"), sv, false);
+                            addItem(QualifyTag(GetString(sd, "starContactorTag"), plant, loc), GetString(sd, "starContactorPart"), sv, false);
+                            addItem(QualifyTag(GetString(sd, "timerTag"), plant, loc), GetString(sd, "timerPart"), sv, false);
+                            string strip = QualifyTag(GetString(sd, "stripTag"), plant, loc);
+                            addItem(strip, GetString(sd, "feedTerminalPart") ?? GetString(entry, "feedTerminalPart") ?? batchFeed, sv, true);
+                            addItem(strip, GetString(sd, "earthTerminalPart") ?? GetString(entry, "earthTerminalPart") ?? batchEarth, sv, true);
                         }
                         else if (kind == DriveKind.Vfd)
                         {
                             var vfd = GetDict(entry, "vfd") ?? entry;
-                            addItem(QualifyTag(GetString(vfd, "driveTag"), plant, loc), GetString(vfd, "drivePart"), "1", false);
-                            addItem(QualifyTag(GetString(vfd, "breakerTag"), plant, loc), GetString(vfd, "breakerPart"), "1", false);
-                            addItem(QualifyTag(GetString(vfd, "contactorTag"), plant, loc), GetString(vfd, "contactorPart"), "1", false);
+                            string vv = GetString(vfd, "articleVariant") ?? GetString(vfd, "variant") ?? entryVar;
+                            addItem(QualifyTag(GetString(vfd, "driveTag"), plant, loc), GetString(vfd, "drivePart"),
+                                GetString(vfd, "driveArticleVariant") ?? vv, false);
+                            addItem(QualifyTag(GetString(vfd, "breakerTag"), plant, loc), GetString(vfd, "breakerPart"),
+                                GetString(vfd, "breakerArticleVariant") ?? vv, false);
+                            addItem(QualifyTag(GetString(vfd, "contactorTag"), plant, loc), GetString(vfd, "contactorPart"), vv, false);
                             var br = GetDict(vfd, "brakeResistor");
                             if (br != null)
-                                addItem(QualifyTag(GetString(br, "tag"), plant, loc), GetString(br, "partNumber"), "1", false);
+                                addItem(QualifyTag(GetString(br, "tag"), plant, loc), GetString(br, "partNumber"), GetArticleVariant(br), false);
                             string strip = QualifyTag(GetString(vfd, "stripTag"), plant, loc);
-                            addItem(strip, GetString(vfd, "feedTerminalPart"), "1", true);
-                            addItem(strip, GetString(vfd, "earthTerminalPart"), "1", true);
+                            addItem(strip, GetString(vfd, "feedTerminalPart") ?? GetString(entry, "feedTerminalPart") ?? batchFeed, vv, true);
+                            addItem(strip, GetString(vfd, "earthTerminalPart") ?? GetString(entry, "earthTerminalPart") ?? batchEarth, vv, true);
                         }
                         else if (kind == DriveKind.Servo)
                         {
                             var srv = GetDict(entry, "servo") ?? entry;
-                            addItem(QualifyTag(GetString(srv, "driveTag"), plant, loc), GetString(srv, "drivePart"), "1", false);
-                            addItem(QualifyTag(GetString(srv, "breakerTag"), plant, loc), GetString(srv, "breakerPart"), "1", false);
-                            addItem(QualifyTag(GetString(srv, "controlBreakerTag"), plant, loc), GetString(srv, "controlBreakerPart"), "1", false);
+                            string sv = GetString(srv, "articleVariant") ?? GetString(srv, "variant") ?? entryVar;
+                            addItem(QualifyTag(GetString(srv, "driveTag"), plant, loc), GetString(srv, "drivePart"),
+                                GetString(srv, "driveArticleVariant") ?? sv, false);
+                            addItem(QualifyTag(GetString(srv, "breakerTag"), plant, loc), GetString(srv, "breakerPart"),
+                                GetString(srv, "breakerArticleVariant") ?? sv, false);
+                            addItem(QualifyTag(GetString(srv, "controlBreakerTag"), plant, loc), GetString(srv, "controlBreakerPart"), sv, false);
                             var brake = GetDict(srv, "brake");
                             if (brake != null)
-                                addItem(QualifyTag(GetString(brake, "relayTag"), plant, loc), GetString(brake, "relayPart"), "1", false);
+                                addItem(QualifyTag(GetString(brake, "relayTag"), plant, loc), GetString(brake, "relayPart"), GetArticleVariant(brake), false);
                         }
                     }
                 }
@@ -1529,7 +2680,7 @@ namespace EplanEngineering.Runtime
                                 var sl = slots[s] as IDictionary<string, object>;
                                 if (sl == null || !GetBool(sl, "isMainFunction", false)) continue;
                                 addItem(QualifyTag(GetString(sl, "moduleTag"), plant, loc),
-                                    GetString(sl, "partNumber"), GetString(sl, "articleVariant") ?? "1", false);
+                                    GetString(sl, "partNumber"), GetArticleVariant(sl), false);
                             }
                         }
                     }
@@ -1553,7 +2704,7 @@ namespace EplanEngineering.Runtime
                                 string loc = (GetString(cab, "location") ?? defaults.Location).Trim().TrimStart('+');
                                 var sw = GetDict(cab, "switchConfig") ?? cab;
                                 addItem(QualifyTag(GetString(sw, "switchTag"), plant, loc),
-                                    GetString(sw, "switchPartNumber"), GetString(sw, "switchArticleVariant") ?? "1", false);
+                                    GetString(sw, "switchPartNumber"), GetArticleVariant(sw, "switchArticleVariant"), false);
                             }
                         }
                         IList trunks = GetList(item, "trunks");
@@ -1566,11 +2717,11 @@ namespace EplanEngineering.Runtime
                                 var sc = GetDict(tr, "sourceConverter");
                                 if (sc != null)
                                     addItem(QualifyTag(GetString(sc, "deviceTag"), plant, (GetString(tr, "sourceCabinet") ?? defaults.Location).Trim().TrimStart('+')),
-                                        GetString(sc, "partNumber"), GetString(sc, "articleVariant") ?? "1", false);
+                                        GetString(sc, "partNumber"), GetArticleVariant(sc), false);
                                 var tc = GetDict(tr, "targetConverter");
                                 if (tc != null)
                                     addItem(QualifyTag(GetString(tc, "deviceTag"), plant, (GetString(tr, "targetCabinet") ?? defaults.Location).Trim().TrimStart('+')),
-                                        GetString(tc, "partNumber"), GetString(tc, "articleVariant") ?? "1", false);
+                                        GetString(tc, "partNumber"), GetArticleVariant(tc), false);
                             }
                         }
                     }
@@ -1586,7 +2737,7 @@ namespace EplanEngineering.Runtime
                                 string loc = (GetString(swItem, "location") ?? defaults.Location).Trim().TrimStart('+');
                                 var sw = GetDict(swItem, "switchConfig") ?? swItem;
                                 addItem(QualifyTag(GetString(sw, "switchTag"), GetString(swItem, "plant") ?? plant, loc),
-                                    GetString(sw, "switchPartNumber"), GetString(sw, "switchArticleVariant") ?? "1", false);
+                                    GetString(sw, "switchPartNumber"), GetArticleVariant(sw, "switchArticleVariant"), false);
                             }
                         }
                     }
@@ -1595,7 +2746,7 @@ namespace EplanEngineering.Runtime
                         string loc = (GetString(item, "location") ?? defaults.Location).Trim().TrimStart('+');
                         var sw = GetDict(item, "switchConfig") ?? item;
                         addItem(QualifyTag(GetString(sw, "switchTag"), plant, loc),
-                            GetString(sw, "switchPartNumber"), GetString(sw, "switchArticleVariant") ?? "1", false);
+                            GetString(sw, "switchPartNumber"), GetArticleVariant(sw, "switchArticleVariant"), false);
                     }
                 }
 
@@ -1607,8 +2758,9 @@ namespace EplanEngineering.Runtime
                     string plant = GetString(st, "plant") ?? defaults.Plant;
                     string loc = (GetString(st, "location") ?? defaults.Location).Trim().TrimStart('+');
                     addItem(QualifyTag(GetString(st, "plcTag"), plant, loc),
-                        GetString(st, "plcPartNumber"), GetString(st, "plcArticleVariant") ?? "1", false);
-                    addItem(QualifyTag(GetString(st, "stripTag"), plant, loc), GetString(st, "terminalPartNumber"), "1", true);
+                        GetString(st, "plcPartNumber"), GetArticleVariant(st, "plcArticleVariant"), false);
+                    addItem(QualifyTag(GetString(st, "stripTag"), plant, loc), GetString(st, "terminalPartNumber"),
+                        GetArticleVariant(st, "terminalArticleVariant"), true);
                     IList channels = GetList(st, "channels");
                     if (channels != null)
                     {
@@ -1619,7 +2771,7 @@ namespace EplanEngineering.Runtime
                             if (ParseEnum(GetString(ch, "fieldKind"), PlcFieldDeviceKind.CrossPageOnly) == PlcFieldDeviceKind.RelayCoil)
                             {
                                 addItem(QualifyTag(GetString(ch, "fieldDeviceTag"), plant, loc),
-                                    GetString(ch, "fieldPartNumber"), GetString(ch, "fieldPartVariant") ?? "1", false);
+                                    GetString(ch, "fieldPartNumber"), GetArticleVariant(ch, "fieldPartVariant"), false);
                             }
                         }
                     }
@@ -1633,9 +2785,10 @@ namespace EplanEngineering.Runtime
                     string plant = GetString(batch, "plant") ?? defaults.Plant;
                     string loc = (GetString(batch, "location") ?? defaults.Location).Trim().TrimStart('+');
                     string stripPrefix = QualifyTag(GetString(batch, "stripTagPrefix"), plant, loc);
-                    addItem(stripPrefix, GetString(batch, "feedTerminalPart"), "1", true);
-                    addItem(stripPrefix, GetString(batch, "neutralTerminalPart"), "1", true);
-                    addItem(stripPrefix, GetString(batch, "earthTerminalPart"), "1", true);
+                    string bVar = GetArticleVariant(batch);
+                    addItem(stripPrefix, GetString(batch, "feedTerminalPart"), bVar, true);
+                    addItem(stripPrefix, GetString(batch, "neutralTerminalPart"), bVar, true);
+                    addItem(stripPrefix, GetString(batch, "earthTerminalPart"), bVar, true);
                     IList entries = GetList(batch, "entries");
                     if (entries == null) continue;
                     for (int e = 0; e < entries.Count; e++)
@@ -1649,14 +2802,42 @@ namespace EplanEngineering.Runtime
                             var valve = GetDict(scv, "valve");
                             var relay = valve != null ? GetDict(valve, "relay") : null;
                             if (relay != null)
-                                addItem(QualifyTag(GetString(relay, "tag"), plant, loc), GetString(relay, "partNumber"), "1", false);
+                                addItem(QualifyTag(GetString(relay, "tag"), plant, loc), GetString(relay, "partNumber"), GetArticleVariant(relay), false);
                         }
                         else if (kind == FieldMechanismKind.HeaterZone)
                         {
                             var hz = GetDict(entry, "heaterZone") ?? entry;
-                            addItem(QualifyTag(GetString(hz, "breakerTag"), plant, loc), GetString(hz, "breakerPart"), "1", false);
-                            addItem(QualifyTag(GetString(hz, "ssrTag"), plant, loc), GetString(hz, "ssrPart"), "1", false);
+                            string hv = GetArticleVariant(hz);
+                            addItem(QualifyTag(GetString(hz, "breakerTag"), plant, loc), GetString(hz, "breakerPart"), hv, false);
+                            addItem(QualifyTag(GetString(hz, "ssrTag"), plant, loc), GetString(hz, "ssrPart"), hv, false);
                         }
+                    }
+                }
+
+                // fieldLoops (cabinet-side relay coils and valve relays)
+                IList<IDictionary<string, object>> flBatches = GetDictItems(root, "fieldLoops");
+                for (int i = 0; i < flBatches.Count; i++)
+                {
+                    var batch = flBatches[i];
+                    string plant = GetString(batch, "plant") ?? defaults.Plant;
+                    string loc = (GetString(batch, "location") ?? defaults.Location).Trim().TrimStart('+');
+                    IList entries = GetList(batch, "entries");
+                    if (entries == null) continue;
+                    for (int e = 0; e < entries.Count; e++)
+                    {
+                        var entry = entries[e] as IDictionary<string, object>;
+                        if (entry == null) continue;
+                        FieldLoopKind kind = ParseEnum(GetString(entry, "kind"), FieldLoopKind.SingleSolenoidValve);
+                        if (kind == FieldLoopKind.RelayCoil)
+                        {
+                            addItem(QualifyTag(GetString(entry, "tag"), plant, loc), GetString(entry, "partNumber"), GetArticleVariant(entry), false);
+                        }
+                        var relay = GetDict(entry, "relay");
+                        if (relay != null)
+                            addItem(QualifyTag(GetString(relay, "tag"), plant, loc), GetString(relay, "partNumber"), GetArticleVariant(relay), false);
+                        var coilBRelay = GetDict(entry, "coilBRelay");
+                        if (coilBRelay != null)
+                            addItem(QualifyTag(GetString(coilBRelay, "tag"), plant, loc), GetString(coilBRelay, "partNumber"), GetArticleVariant(coilBRelay), false);
                     }
                 }
 
@@ -1667,10 +2848,12 @@ namespace EplanEngineering.Runtime
                     var sf = safetyItems[i];
                     string plant = GetString(sf, "plant") ?? defaults.Plant;
                     string loc = (GetString(sf, "location") ?? defaults.Location).Trim().TrimStart('+');
-                    addItem(QualifyTag(GetString(sf, "controllerTag"), plant, loc), GetString(sf, "controllerPartNumber"), "1", false);
+                    string sfVar = GetArticleVariant(sf);
+                    addItem(QualifyTag(GetString(sf, "controllerTag"), plant, loc), GetString(sf, "controllerPartNumber"),
+                        GetArticleVariant(sf, "controllerArticleVariant"), false);
                     string stripPrefix = QualifyTag(GetString(sf, "stripTagPrefix"), plant, loc);
-                    addItem(stripPrefix, GetString(sf, "feedTerminalPart"), "1", true);
-                    addItem(stripPrefix, GetString(sf, "earthTerminalPart"), "1", true);
+                    addItem(stripPrefix, GetString(sf, "feedTerminalPart"), sfVar, true);
+                    addItem(stripPrefix, GetString(sf, "earthTerminalPart"), sfVar, true);
                     IList zones = GetList(sf, "outputZones");
                     if (zones != null)
                     {
@@ -1678,8 +2861,9 @@ namespace EplanEngineering.Runtime
                         {
                             var zone = zones[z] as IDictionary<string, object>;
                             if (zone == null) continue;
-                            addItem(QualifyTag(GetString(zone, "contactor1Tag"), plant, loc), GetString(zone, "contactor1Part"), "1", false);
-                            addItem(QualifyTag(GetString(zone, "contactor2Tag"), plant, loc), GetString(zone, "contactor2Part"), "1", false);
+                            string zv = GetArticleVariant(zone);
+                            addItem(QualifyTag(GetString(zone, "contactor1Tag"), plant, loc), GetString(zone, "contactor1Part"), zv, false);
+                            addItem(QualifyTag(GetString(zone, "contactor2Tag"), plant, loc), GetString(zone, "contactor2Part"), zv, false);
                         }
                     }
                 }
@@ -1692,8 +2876,9 @@ namespace EplanEngineering.Runtime
                     string plant = GetString(op, "plant") ?? defaults.Plant;
                     string cabLoc = (GetString(op, "cabinetLocation") ?? GetString(op, "location") ?? defaults.Location).Trim().TrimStart('+');
                     string strip = QualifyTag(GetString(op, "stripTag"), plant, cabLoc);
-                    addItem(strip, GetString(op, "feedTerminalPart"), "1", true);
-                    addItem(strip, GetString(op, "earthTerminalPart"), "1", true);
+                    string opVar = GetArticleVariant(op);
+                    addItem(strip, GetString(op, "feedTerminalPart"), opVar, true);
+                    addItem(strip, GetString(op, "earthTerminalPart"), opVar, true);
                     IList devs = GetList(op, "devices");
                     if (devs == null) continue;
                     for (int d = 0; d < devs.Count; d++)
@@ -1701,8 +2886,20 @@ namespace EplanEngineering.Runtime
                         var dev = devs[d] as IDictionary<string, object>;
                         if (dev == null) continue;
                         addItem(QualifyTag(GetString(dev, "supplyBreakerTag"), plant, cabLoc),
-                            GetString(dev, "supplyBreakerPart"), "1", false);
+                            GetString(dev, "supplyBreakerPart"), GetArticleVariant(dev, "supplyBreakerArticleVariant"), false);
                     }
+                }
+
+                // plcIpOverview (main PLC master)
+                IList<IDictionary<string, object>> ipItems = GetDictItems(root, "plcIpOverview");
+                for (int i = 0; i < ipItems.Count; i++)
+                {
+                    var ov = ipItems[i];
+                    if (!GetBool(ov, "plcIsMainFunction", true)) continue;
+                    string plant = GetString(ov, "plant") ?? defaults.Plant;
+                    string cab = (GetString(ov, "cabinet") ?? GetString(ov, "location") ?? defaults.Location).Trim().TrimStart('+');
+                    addItem(QualifyTag(GetString(ov, "plcTag"), plant, cab),
+                        GetString(ov, "plcPartNumber"), GetArticleVariant(ov, "plcArticleVariant"), false);
                 }
 
                 return items;
@@ -1719,11 +2916,27 @@ namespace EplanEngineering.Runtime
                 ProjectDefaults defaults,
                 string imageRoot)
             {
+                return !String.IsNullOrWhiteSpace(ResolveHealthyVendorMacroPath(
+                    articleIndex, partNr, partVar, requiredFuncType, isTerminal,
+                    macroDirectory, explicitMacroPath, defaults, imageRoot));
+            }
+
+            private static string ResolveHealthyVendorMacroPath(
+                Dictionary<string, Article> articleIndex,
+                string partNr,
+                string partVar,
+                int requiredFuncType,
+                bool isTerminal,
+                string macroDirectory,
+                string explicitMacroPath,
+                ProjectDefaults defaults,
+                string imageRoot)
+            {
                 if (!String.IsNullOrWhiteSpace(explicitMacroPath))
                 {
                     string resolvedExplicit = ResolveMacroCandidatePath(explicitMacroPath, defaults);
                     if (IsHealthyVendorMacroFile(resolvedExplicit, requiredFuncType, imageRoot))
-                        return true;
+                        return resolvedExplicit;
                 }
 
                 Article article = null;
@@ -1744,7 +2957,7 @@ namespace EplanEngineering.Runtime
                         if (String.IsNullOrWhiteSpace(ordered[i])) continue;
                         string resolved = ResolveMacroCandidatePath(ordered[i], defaults);
                         if (IsHealthyVendorMacroFile(resolved, requiredFuncType, imageRoot))
-                            return true;
+                            return resolved;
                     }
                 }
 
@@ -1755,9 +2968,12 @@ namespace EplanEngineering.Runtime
                     var baseNames = new List<string>();
                     string safePart = SafeMacroFileName(normPart);
                     string safeOrder = article != null ? SafeMacroFileName(SafeArticlePropString(article.Properties.ARTICLE_ORDERNR)) : null;
+                    string strippedPart = SafeMacroFileName(StripBrandPrefixForMatch(normPart));
                     if (safePart != null) baseNames.Add(safePart);
-                    if (safeOrder != null && !String.Equals(safeOrder, safePart, StringComparison.OrdinalIgnoreCase))
+                    if (safeOrder != null && !baseNames.Contains(safeOrder, StringComparer.OrdinalIgnoreCase))
                         baseNames.Add(safeOrder);
+                    if (strippedPart != null && !baseNames.Contains(strippedPart, StringComparer.OrdinalIgnoreCase))
+                        baseNames.Add(strippedPart);
 
                     var dirCandidates = new List<string>();
                     if (isTerminal)
@@ -1778,11 +2994,11 @@ namespace EplanEngineering.Runtime
                     for (int i = 0; i < dirCandidates.Count; i++)
                     {
                         if (IsHealthyVendorMacroFile(dirCandidates[i], requiredFuncType, imageRoot))
-                            return true;
+                            return dirCandidates[i];
                     }
                 }
 
-                return false;
+                return null;
             }
 
             private static string SafeArticlePropString(PropertyValue value)
@@ -2008,7 +3224,7 @@ namespace EplanEngineering.Runtime
                     var driveRes = BuildDrivePages(project, config);
                     RecordPages(driveRes.Pages, createdOrder, createdSet);
 
-                    // DirectOnLine uses AddMotorStarterColumn, which leaves terminal strip finalization to caller.
+                    // DirectOnLine, Reversing, and StarDelta leave terminal strip finalization to caller.
                     int blockIdx = 0;
                     for (int p = 0; p < driveRes.Plan.Count && p < driveRes.Pages.Count; p++)
                     {
@@ -2020,16 +3236,22 @@ namespace EplanEngineering.Runtime
                             if (blockIdx >= driveRes.Blocks.Count) break;
                             var slot = planned.Slots[s];
                             var block = driveRes.Blocks[blockIdx++];
-                            if (slot.Entry.Kind == DriveKind.DirectOnLine &&
-                                slot.Entry.DirectOnLine != null &&
-                                !String.IsNullOrWhiteSpace(slot.Entry.DirectOnLine.StripTag) &&
+                            string stripTag = null;
+                            if (slot.Entry.Kind == DriveKind.DirectOnLine && slot.Entry.DirectOnLine != null)
+                                stripTag = slot.Entry.DirectOnLine.StripTag;
+                            else if (slot.Entry.Kind == DriveKind.Reversing && slot.Entry.Reversing != null)
+                                stripTag = slot.Entry.Reversing.StripTag;
+                            else if (slot.Entry.Kind == DriveKind.StarDelta && slot.Entry.StarDelta != null)
+                                stripTag = slot.Entry.StarDelta.StripTag;
+
+                            if (!String.IsNullOrWhiteSpace(stripTag) &&
                                 block != null && block.Terminals.Count > 0 &&
                                 slot.EntryIndex >= 0 && slot.EntryIndex < entryTerminalMeta.Count)
                             {
                                 var meta = entryTerminalMeta[slot.EntryIndex];
                                 if (!String.IsNullOrWhiteSpace(meta.Item1) || !String.IsNullOrWhiteSpace(meta.Item2) || !String.IsNullOrWhiteSpace(meta.Item3))
                                 {
-                                    FinalizeTerminalStrip(page, slot.Entry.DirectOnLine.StripTag, block.Terminals,
+                                    FinalizeTerminalStrip(page, stripTag, block.Terminals,
                                         meta.Item1, null, meta.Item2, meta.Item3);
                                 }
                             }
@@ -2161,25 +3383,48 @@ namespace EplanEngineering.Runtime
                     if ((stationCfg.PowerPins != null && stationCfg.PowerPins.Length > 0) ||
                         (stationCfg.Channels != null && stationCfg.Channels.Length > 0))
                     {
-                        BuildPlcPages(project, stationCfg);
+                        IList<CircuitBlockResult> plcBlocks = BuildPlcPages(project, stationCfg);
+                        RecordBlockPages(plcBlocks, createdOrder, createdSet);
                     }
 
                     IList analogList = GetList(stationDict, "analogChannels");
                     if (analogList != null && analogList.Count > 0)
                     {
-                        string analogCounter = GetString(stationDict, "analogPageCounter") ??
-                            GetInt(stationDict, "analogPageNumber", stationCfg.StartPageNumber + 5).ToString(CultureInfo.InvariantCulture);
-                        string analogTitle = GetString(stationDict, "analogPageTitle") ?? (stationCfg.PageTitlePrefix + " 模拟量回路");
-                        Page analogPage = FindProjectPage(project, "/" + analogCounter) ??
-                            CreatePage(project, stationCfg.Plant, stationCfg.Location, analogCounter, analogTitle, frame: stationCfg.Frame);
-                        RecordPage(analogPage, createdOrder, createdSet);
-
+                        var validAnalog = new List<IDictionary<string, object>>();
                         for (int a = 0; a < analogList.Count; a++)
                         {
                             var chDict = analogList[a] as IDictionary<string, object>;
-                            if (chDict == null) continue;
-                            var analogCfg = ParseAnalogChannelConfig(chDict, stationCfg, a, defaults);
-                            AddAnalogChannelLoop(analogPage, analogCfg);
+                            if (chDict != null) validAnalog.Add(chDict);
+                        }
+                        if (validAnalog.Count > 0)
+                        {
+                            string baseAnalogCounter = GetString(stationDict, "analogPageCounter") ??
+                                GetInt(stationDict, "analogPageNumber", stationCfg.StartPageNumber + 5).ToString(CultureInfo.InvariantCulture);
+                            string baseAnalogTitle = GetString(stationDict, "analogPageTitle") ?? (stationCfg.PageTitlePrefix + " 模拟量回路");
+                            int maxAnalogPerPage = Math.Max(1, Math.Min(4, GetInt(stationDict, "maxAnalogChannelsPerPage", 4)));
+                            var analogPages = new Dictionary<int, Page>();
+
+                            for (int a = 0; a < validAnalog.Count; a++)
+                            {
+                                int pageIdx = a / maxAnalogPerPage;
+                                int slotIdx = a % maxAnalogPerPage;
+                                Page analogPage;
+                                if (!analogPages.TryGetValue(pageIdx, out analogPage))
+                                {
+                                    string pageCounter = pageIdx == 0
+                                        ? baseAnalogCounter
+                                        : baseAnalogCounter + "." + pageIdx.ToString(CultureInfo.InvariantCulture);
+                                    string pageTitle = pageIdx == 0
+                                        ? baseAnalogTitle
+                                        : baseAnalogTitle + " (续 " + pageIdx.ToString(CultureInfo.InvariantCulture) + ")";
+                                    analogPage = FindProjectPage(project, "/" + pageCounter) ??
+                                        CreatePage(project, stationCfg.Plant, stationCfg.Location, pageCounter, pageTitle, frame: stationCfg.Frame);
+                                    RecordPage(analogPage, createdOrder, createdSet);
+                                    analogPages[pageIdx] = analogPage;
+                                }
+                                var analogCfg = ParseAnalogChannelConfig(validAnalog[a], stationCfg, slotIdx, defaults);
+                                AddAnalogChannelLoop(analogPage, analogCfg);
+                            }
                         }
                     }
                 }
@@ -2244,9 +3489,11 @@ namespace EplanEngineering.Runtime
                     TopRight = GetPoint(d, "topRight", defaults.TopRight),
                     GridMm = GetPositiveDouble(d, "gridMm", defaults.GridMm),
                     MechanicalDxfPath = ResolveRelativePath(GetString(d, "mechanicalDxfPath"), defaults.BaseDirectory),
+                    MechanicalPageCounter = GetString(d, "mechanicalPageCounter"),
                     MechanicalTitle = GetString(d, "mechanicalTitle") ?? "设备机械布置总图",
                     MechanicalScaleNote = GetString(d, "mechanicalScaleNote"),
                     DxfEvidence = GetString(d, "dxfEvidence"),
+                    RoutingPageCounter = GetString(d, "routingPageCounter"),
                     RoutingTitle = GetString(d, "routingTitle") ?? "设备分布与动力弱电走线总览",
                     IncludeLegend = GetBool(d, "includeLegend", true),
                     ZoneTitle = GetString(d, "zoneTitle"),
@@ -2791,13 +4038,25 @@ namespace EplanEngineering.Runtime
                                 entry.DirectOnLine = ParseMotorStarterConfig(dol, plant, loc, fieldLoc, defaults);
                                 break;
                             case DriveKind.Reversing:
-                                entry.Reversing = ParseReversingStarterConfig(GetDict(e, "reversing") ?? e, plant, loc, fieldLoc, defaults);
+                                IDictionary<string, object> rev = GetDict(e, "reversing") ?? e;
+                                entryFeed = GetString(rev, "feedTerminalPart") ?? entryFeed;
+                                entryEarth = GetString(rev, "earthTerminalPart") ?? entryEarth;
+                                entryStripDesc = GetString(rev, "stripDescription") ?? entryStripDesc;
+                                entry.Reversing = ParseReversingStarterConfig(rev, plant, loc, fieldLoc, defaults);
                                 break;
                             case DriveKind.StarDelta:
-                                entry.StarDelta = ParseStarDeltaStarterConfig(GetDict(e, "starDelta") ?? e, plant, loc, fieldLoc, defaults);
+                                IDictionary<string, object> sd = GetDict(e, "starDelta") ?? e;
+                                entryFeed = GetString(sd, "feedTerminalPart") ?? entryFeed;
+                                entryEarth = GetString(sd, "earthTerminalPart") ?? entryEarth;
+                                entryStripDesc = GetString(sd, "stripDescription") ?? entryStripDesc;
+                                entry.StarDelta = ParseStarDeltaStarterConfig(sd, plant, loc, fieldLoc, defaults);
                                 break;
                             case DriveKind.Vfd:
                                 entry.Vfd = ParseVfdDriveConfig(GetDict(e, "vfd") ?? e, plant, loc, fieldLoc, defaults);
+                                if (String.IsNullOrWhiteSpace(entry.Vfd.FeedTerminalPart))
+                                    entry.Vfd.FeedTerminalPart = entryFeed;
+                                if (String.IsNullOrWhiteSpace(entry.Vfd.EarthTerminalPart))
+                                    entry.Vfd.EarthTerminalPart = entryEarth;
                                 break;
                             case DriveKind.Servo:
                                 entry.Servo = ParseServoDriveConfig(GetDict(e, "servo") ?? e, plant, loc, fieldLoc, defaults);
@@ -3479,15 +4738,48 @@ namespace EplanEngineering.Runtime
                 SwitchPortDistribution dist;
                 string distText = GetString(d, "fallbackPortDistribution");
 
+                string switchPartNumber = GetString(d, "switchPartNumber");
+                string switchArticleVariant = GetString(d, "switchArticleVariant") ?? "1";
+                string fallbackMacroPath = ResolveAssetPath(GetString(d, "fallbackMacroPath"), defaults);
+                if (String.IsNullOrWhiteSpace(fallbackMacroPath) && !String.IsNullOrWhiteSpace(switchPartNumber))
+                {
+                    var articleIndex = BuildProjectArticleIndex(project);
+                    string imageRoot = SafeSubstitutePath("$(MD_IMG)");
+                    fallbackMacroPath = ResolveHealthyVendorMacroPath(
+                        articleIndex, switchPartNumber, switchArticleVariant, 1, false,
+                        defaults.MacroDirectory, null, defaults, imageRoot);
+                    if (String.IsNullOrWhiteSpace(fallbackMacroPath))
+                    {
+                        Article hydratedArticle;
+                        string key = switchPartNumber.Trim() + "|" +
+                            (String.IsNullOrWhiteSpace(switchArticleVariant) ? "1" : switchArticleVariant.Trim());
+                        if (articleIndex.TryGetValue(key, out hydratedArticle) && hydratedArticle != null)
+                        {
+                            string artMacro = SafeArticlePropString(hydratedArticle.Properties.ARTICLE_MACRO);
+                            if (!String.IsNullOrWhiteSpace(artMacro))
+                            {
+                                string candidate = ResolveMacroCandidatePath(artMacro, defaults);
+                                if (IsHealthyVendorMacroFile(candidate, 1, imageRoot))
+                                    fallbackMacroPath = candidate;
+                                else if (artMacro.StartsWith("$(", StringComparison.Ordinal) &&
+                                    artMacro.EndsWith(".ema", StringComparison.OrdinalIgnoreCase))
+                                    fallbackMacroPath = artMacro;
+                            }
+                        }
+                    }
+                }
+
                 var cfg = new SwitchTopologyConfig
                 {
                     SwitchTag = QualifyTag(GetString(d, "switchTag"), plant, loc),
                     SwitchDescription = GetString(d, "switchDescription") ?? "工业以太网交换机",
                     SwitchModelCaption = GetString(d, "switchModelCaption"),
-                    SwitchPartNumber = GetString(d, "switchPartNumber"),
-                    SwitchArticleVariant = GetString(d, "switchArticleVariant") ?? "1",
+                    SwitchPartNumber = switchPartNumber,
+                    SwitchArticleVariant = switchArticleVariant,
                     PreferredMacroVariant = TryGetInt(d, "preferredMacroVariant", out prefVar) ? (int?)prefVar : null,
-                    FallbackMacroPath = ResolveAssetPath(GetString(d, "fallbackMacroPath"), defaults),
+                    MacroDirectory = ResolveRelativePath(GetString(d, "macroDirectory"), defaults.BaseDirectory) ?? defaults.MacroDirectory,
+                    PowerStripLabel = GetString(d, "powerStripLabel"),
+                    FallbackMacroPath = fallbackMacroPath,
                     FallbackAnchorsJsonPath = ResolveAssetPath(GetString(d, "fallbackAnchorsJsonPath"), defaults),
                     AreaBottomLeft = TryGetPoint(d, "areaBottomLeft", out bl) ? (PointD?)bl : null,
                     AreaTopRight = TryGetPoint(d, "areaTopRight", out tr) ? (PointD?)tr : null,
@@ -3597,6 +4889,21 @@ namespace EplanEngineering.Runtime
                     RepeatPowerPinsOnAllPages = GetBool(d, "repeatPowerPinsOnAllPages", false)
                 };
                 cfg.PlacePowerPinsOnRight = GetBool(d, "placePowerPinsOnRight", cfg.PlacePowerPinsOnRight);
+                cfg.AllowMixedIoOverride = GetBool(d, "allowMixedIoOverride", false);
+                IList allowedRolesRaw = GetList(d, "allowedRoles");
+                if (allowedRolesRaw != null && allowedRolesRaw.Count > 0)
+                {
+                    var roleList = new List<PlcChannelRole>();
+                    for (int r = 0; r < allowedRolesRaw.Count; r++)
+                    {
+                        string roleStr = allowedRolesRaw[r] as string;
+                        PlcChannelRole parsedRole;
+                        if (TryParseEnum<PlcChannelRole>(roleStr, out parsedRole))
+                            roleList.Add(parsedRole);
+                    }
+                    if (roleList.Count > 0)
+                        cfg.AllowedRoles = roleList.ToArray();
+                }
                 string upperZoneCaption = GetString(d, "upperZoneCaption");
                 if (upperZoneCaption != null) cfg.UpperZoneCaption = upperZoneCaption;
                 string lowerZoneCaption = GetString(d, "lowerZoneCaption");
@@ -3708,6 +5015,7 @@ namespace EplanEngineering.Runtime
                     PositiveSignalNet = GetString(d, "positiveSignalNet"),
                     NegativeSignalNet = GetString(d, "negativeSignalNet"),
                     ThirdSignalNet = GetString(d, "thirdSignalNet"),
+                    DataType = GetString(d, "dataType") ?? "INT",
                     ArticleVariant = GetString(d, "articleVariant") ?? "1",
                     GridMm = GetPositiveDouble(d, "gridMm", defaults.GridMm),
                     LanePitchMm = GetPositiveDouble(d, "lanePitchMm", 12.0)
@@ -4080,6 +5388,10 @@ namespace EplanEngineering.Runtime
                     PinEvidence = GetString(d, "pinEvidence"),
                     SafetyCategoryNote = GetString(d, "safetyCategoryNote") ?? "PL d / Cat. 3",
                     ControllerMacroPath = ResolveAssetPath(GetString(d, "controllerMacroPath"), defaults),
+                    MacroDirectory = ResolveRelativePath(GetString(d, "macroDirectory"), defaults.BaseDirectory) ?? defaults.MacroDirectory,
+                    AllowMacroFallback = GetBool(d, "allowMacroFallback", true),
+                    RelayInputPins = GetStringArray(d, "relayInputPins") ?? new[] { "S11", "S12", "S21", "S22" },
+                    ChainNetPrefix = GetString(d, "chainNetPrefix"),
                     NoteLines = GetStringArray(d, "noteLines")
                 };
                 int safetyMacroVar;
@@ -4224,8 +5536,12 @@ namespace EplanEngineering.Runtime
                             TargetDescriptions = GetStringArray(z, "targetDescriptions"),
                             Contactor1Tag = QualifyTag(GetString(z, "contactor1Tag"), plant, loc),
                             Contactor1Part = GetString(z, "contactor1Part"),
+                            Contactor1ContactPins = GetStringArray(z, "contactor1ContactPins"),
+                            Contactor1CoilPins = GetStringArray(z, "contactor1CoilPins"),
                             Contactor2Tag = QualifyTag(GetString(z, "contactor2Tag"), plant, loc),
                             Contactor2Part = GetString(z, "contactor2Part"),
+                            Contactor2ContactPins = GetStringArray(z, "contactor2ContactPins"),
+                            Contactor2CoilPins = GetStringArray(z, "contactor2CoilPins"),
                             CoilReturnNet = GetString(z, "coilReturnNet")
                         });
                     }
@@ -4348,6 +5664,8 @@ namespace EplanEngineering.Runtime
                             TierPins = GetStringArray(dev, "tierPins"),
                             CommonPin = GetString(dev, "commonPin"),
                             SupplyPins = GetStringArray(dev, "supplyPins"),
+                            SupplyVoltage = GetString(dev, "supplyVoltage"),
+                            SupplyKind = GetString(dev, "supplyKind"),
                             EarthPin = GetString(dev, "earthPin") ?? "PE",
                             SupplyBreakerTag = QualifyTag(GetString(dev, "supplyBreakerTag"), plant, cabLoc),
                             SupplyBreakerPart = GetString(dev, "supplyBreakerPart"),
@@ -4464,6 +5782,7 @@ namespace EplanEngineering.Runtime
                 cfg.StepPerReportType = GetInt(d, "stepPerReportType", cfg.StepPerReportType);
                 cfg.RefreshTableOfContentsLast = GetBool(d, "refreshTableOfContentsLast", cfg.RefreshTableOfContentsLast);
                 cfg.FailOnMissingRequired = GetBool(d, "failOnMissingRequired", cfg.FailOnMissingRequired);
+                cfg.PruneUnusedArticles = GetBool(d, "pruneUnusedArticles", cfg.PruneUnusedArticles);
 
                 string[] extraDirs = GetStringArray(d, "additionalFormDirectories");
                 if (extraDirs != null)
@@ -4502,6 +5821,418 @@ namespace EplanEngineering.Runtime
                             GetInt(sp, "startPageCounter", cfg.ReportBandStart + i * cfg.StepPerReportType)));
                     }
                     cfg.FormSpecs = specList;
+                }
+
+                return cfg;
+            }
+
+            private static RoutingOverviewConfig ParseRoutingOverviewConfig(
+                IDictionary<string, object> d,
+                ProjectDefaults defaults)
+            {
+                var cfg = new RoutingOverviewConfig
+                {
+                    Plant = GetString(d, "plant") ?? defaults.Plant,
+                    Cabinet = (GetString(d, "cabinet") ?? GetString(d, "location") ?? defaults.Location).Trim().TrimStart('+'),
+                    PageCounter = GetString(d, "pageCounter") ?? "2",
+                    PageTitle = GetString(d, "pageTitle") ?? "设备布局与动力/弱电走线总览",
+                    Frame = GetString(d, "frame") ?? defaults.Frame,
+                    PageType = ParseEnum(GetString(d, "pageType"), DocumentType.Overview),
+                    LegendOriginX = GetDouble(d, "legendOriginX", 310.0),
+                    LegendTopY = GetDouble(d, "legendTopY", 258.0),
+                    LegendCol1WidthMm = GetPositiveDouble(d, "legendCol1WidthMm", 26.0),
+                    LegendCol2WidthMm = GetPositiveDouble(d, "legendCol2WidthMm", 60.0),
+                    LegendRowHeightMm = GetPositiveDouble(d, "legendRowHeightMm", 6.2),
+                    LegendCol1Header = GetString(d, "legendCol1Header") ?? "符号",
+                    LegendCol2Header = GetString(d, "legendCol2Header") ?? "名称",
+                    AutoAppendRouteLegend = GetBool(d, "autoAppendRouteLegend", true),
+                    Notes = GetStringArray(d, "notes") ?? new string[0]
+                };
+
+                IList eqs = GetList(d, "equipmentOutlines");
+                if (eqs != null)
+                {
+                    var list = new List<RoutingEquipmentOutline>();
+                    for (int i = 0; i < eqs.Count; i++)
+                    {
+                        var eq = eqs[i] as IDictionary<string, object>;
+                        if (eq == null) continue;
+                        list.Add(new RoutingEquipmentOutline
+                        {
+                            SymbolCode = GetString(eq, "symbolCode"),
+                            Name = GetString(eq, "name"),
+                            X = GetDouble(eq, "x", 0.0),
+                            Y = GetDouble(eq, "y", 0.0),
+                            Width = GetDouble(eq, "width", 0.0),
+                            Height = GetDouble(eq, "height", 0.0),
+                            Dashed = GetBool(eq, "dashed", false),
+                            ColorId = (short)GetInt(eq, "colorId", 0),
+                            LineWidthMm = GetPositiveDouble(eq, "lineWidthMm", 0.24),
+                            IncludeInLegend = GetBool(eq, "includeInLegend", true)
+                        });
+                    }
+                    cfg.EquipmentOutlines = list.ToArray();
+                }
+
+                IList cabs = GetList(d, "cabinets");
+                if (cabs != null)
+                {
+                    var list = new List<RoutingCabinetBox>();
+                    for (int i = 0; i < cabs.Count; i++)
+                    {
+                        var cab = cabs[i] as IDictionary<string, object>;
+                        if (cab == null) continue;
+                        list.Add(new RoutingCabinetBox
+                        {
+                            SymbolCode = GetString(cab, "symbolCode"),
+                            Name = GetString(cab, "name"),
+                            X = GetDouble(cab, "x", 0.0),
+                            Y = GetDouble(cab, "y", 0.0),
+                            Width = GetDouble(cab, "width", 0.0),
+                            Height = GetDouble(cab, "height", 0.0),
+                            IsFieldBox = GetBool(cab, "isFieldBox", false),
+                            ColorId = (short)GetInt(cab, "colorId", 134),
+                            LineWidthMm = GetPositiveDouble(cab, "lineWidthMm", 0.28),
+                            IncludeInLegend = GetBool(cab, "includeInLegend", true)
+                        });
+                    }
+                    cfg.Cabinets = list.ToArray();
+                }
+
+                IList routes = GetList(d, "routes");
+                if (routes != null)
+                {
+                    var list = new List<RoutingPathSpec>();
+                    for (int i = 0; i < routes.Count; i++)
+                    {
+                        var r = routes[i] as IDictionary<string, object>;
+                        if (r == null) continue;
+                        PointD[] pts = GetPointArray(r, "waypoints");
+                        var rpts = new RoutingPoint[pts == null ? 0 : pts.Length];
+                        for (int k = 0; k < rpts.Length; k++)
+                            rpts[k] = new RoutingPoint(pts[k].X, pts[k].Y);
+                        list.Add(new RoutingPathSpec
+                        {
+                            Kind = ParseEnum(GetString(r, "kind"), RoutingPathKind.Power),
+                            Label = GetString(r, "label"),
+                            Waypoints = rpts,
+                            SegmentLengthsMeters = GetDoubleArray(r, "segmentLengthsMeters"),
+                            RequireOrthogonal = GetBool(r, "requireOrthogonal", true),
+                            ShowNodes = GetBool(r, "showNodes", true),
+                            ShowLengthLabels = GetBool(r, "showLengthLabels", true),
+                            ColorId = (short)GetInt(r, "colorId", 0),
+                            LineWidthMm = GetDouble(r, "lineWidthMm", 0.0),
+                            DashMm = GetPositiveDouble(r, "dashMm", 2.5),
+                            GapMm = GetDouble(r, "gapMm", 1.5)
+                        });
+                    }
+                    cfg.Routes = list.ToArray();
+                }
+
+                IList legendRows = GetList(d, "legendRows");
+                if (legendRows != null)
+                {
+                    var list = new List<RoutingLegendRow>();
+                    for (int i = 0; i < legendRows.Count; i++)
+                    {
+                        var lr = legendRows[i] as IDictionary<string, object>;
+                        if (lr == null) continue;
+                        list.Add(new RoutingLegendRow
+                        {
+                            Symbol = GetString(lr, "symbol"),
+                            Name = GetString(lr, "name"),
+                            LineKind = ParseEnum(GetString(lr, "lineKind"), RoutingLegendLineKind.None)
+                        });
+                    }
+                    cfg.LegendRows = list.ToArray();
+                }
+
+                return cfg;
+            }
+
+            private static InterCabinetFeedBatchConfig ParseInterCabinetFeedBatchConfig(
+                IDictionary<string, object> d,
+                ProjectDefaults defaults)
+            {
+                string batchPlant = GetString(d, "defaultPlant") ?? GetString(d, "plant") ?? defaults.Plant;
+                string batchSrcCab = (GetString(d, "defaultSourceCabinet") ?? GetString(d, "sourceCabinet") ?? defaults.Location).Trim().TrimStart('+');
+
+                var cfg = new InterCabinetFeedBatchConfig
+                {
+                    DefaultPlant = batchPlant,
+                    DefaultSourceCabinet = batchSrcCab,
+                    DefaultFrame = GetString(d, "defaultFrame") ?? GetString(d, "frame") ?? defaults.Frame,
+                    SourcePageCounter = GetString(d, "sourcePageCounter") ?? "12",
+                    SourcePageTitle = GetString(d, "sourcePageTitle") ?? "跨柜出线馈电",
+                    GridMm = GetPositiveDouble(d, "gridMm", defaults.GridMm),
+                    AreaLeft = GetDouble(d, "areaLeft", 32.0),
+                    AreaRight = GetDouble(d, "areaRight", 400.0),
+                    AreaBottom = GetDouble(d, "areaBottom", 44.0),
+                    AreaTop = GetDouble(d, "areaTop", 268.0),
+                    CoreMap = defaults.CoreMap
+                };
+
+                IList feeds = GetList(d, "feeds");
+                var list = new List<InterCabinetFeedSpec>();
+                if (feeds != null)
+                {
+                    for (int i = 0; i < feeds.Count; i++)
+                    {
+                        var f = feeds[i] as IDictionary<string, object>;
+                        if (f == null) continue;
+                        string srcPlant = GetString(f, "sourcePlant") ?? batchPlant;
+                        string srcCab = (GetString(f, "sourceCabinet") ?? batchSrcCab).Trim().TrimStart('+');
+                        string dstPlant = GetString(f, "targetPlant") ?? srcPlant;
+                        string dstCab = (GetString(f, "targetCabinet") ?? srcCab).Trim().TrimStart('+');
+                        list.Add(new InterCabinetFeedSpec
+                        {
+                            FeedId = GetString(f, "feedId"),
+                            Kind = ParseEnum(GetString(f, "kind"), InterCabinetFeedKind.Power),
+                            SourcePlant = srcPlant,
+                            SourceCabinet = srcCab,
+                            TargetPlant = dstPlant,
+                            TargetCabinet = dstCab,
+                            SourcePageCounter = GetString(f, "sourcePageCounter"),
+                            SourcePageTitle = GetString(f, "sourcePageTitle"),
+                            TargetPageCounter = GetString(f, "targetPageCounter"),
+                            TargetPageTitle = GetString(f, "targetPageTitle"),
+                            SourceBreakerTag = GetString(f, "sourceBreakerTag"),
+                            SourceBreakerPart = GetString(f, "sourceBreakerPart"),
+                            SourceStripTag = GetString(f, "sourceStripTag"),
+                            CableTag = GetString(f, "cableTag"),
+                            CableType = GetString(f, "cableType"),
+                            CableLength = GetString(f, "cableLength"),
+                            CablePart = GetString(f, "cablePart"),
+                            TargetBreakerTag = GetString(f, "targetBreakerTag"),
+                            TargetBreakerPart = GetString(f, "targetBreakerPart"),
+                            Description = GetString(f, "description"),
+                            Conductors = GetStringArray(f, "conductors"),
+                            CoreIds = GetStringArray(f, "coreIds"),
+                            SourceIncomingNets = GetStringArray(f, "sourceIncomingNets"),
+                            TargetBusNets = GetStringArray(f, "targetBusNets"),
+                            SourceTerminals = GetStringArray(f, "sourceTerminals"),
+                            NetworkPrefix = GetString(f, "networkPrefix"),
+                            ProtectedPoles = GetInt(f, "protectedPoles", 0),
+                            FeedTerminalPart = GetString(f, "feedTerminalPart"),
+                            NeutralTerminalPart = GetString(f, "neutralTerminalPart"),
+                            EarthTerminalPart = GetString(f, "earthTerminalPart"),
+                            TargetBusStarSource = GetBool(f, "targetBusStarSource", false)
+                        });
+                    }
+                }
+                cfg.Feeds = list.ToArray();
+                return cfg;
+            }
+
+            private static ValveRelayConfig ParseValveRelayConfig(
+                IDictionary<string, object> relay,
+                string plant,
+                string loc)
+            {
+                if (relay == null) return null;
+                return new ValveRelayConfig
+                {
+                    Tag = QualifyTag(GetString(relay, "tag"), plant, loc),
+                    PartNumber = GetString(relay, "partNumber"),
+                    CoilCommonNet = GetString(relay, "coilCommonNet"),
+                    ValveFeedNet = GetString(relay, "valveFeedNet"),
+                    CoilPins = GetStringArray(relay, "coilPins") ?? new[] { "A1", "A2" },
+                    ContactPins = GetStringArray(relay, "contactPins") ?? new[] { "13", "14" },
+                    NormallyClosed = GetBool(relay, "normallyClosed", false)
+                };
+            }
+
+            private static FieldLoopBatchConfig ParseFieldLoopBatchConfig(
+                IDictionary<string, object> d,
+                ProjectDefaults defaults)
+            {
+                string plant = GetString(d, "plant") ?? defaults.Plant;
+                string loc = (GetString(d, "location") ?? defaults.Location).Trim().TrimStart('+');
+                string fieldLoc = (GetString(d, "fieldLocation") ?? defaults.FieldLocation).Trim().TrimStart('+');
+
+                var cfg = new FieldLoopBatchConfig
+                {
+                    Plant = plant,
+                    Location = loc,
+                    FieldLocation = fieldLoc,
+                    Frame = GetString(d, "frame") ?? defaults.Frame,
+                    StartPageCounter = GetInt(d, "startPageCounter", GetInt(d, "startPageNumber", 200)),
+                    PageTitlePrefix = GetString(d, "pageTitlePrefix") ?? "现场执行器回路",
+                    BottomLeft = GetPoint(d, "bottomLeft", defaults.BottomLeft),
+                    TopRight = GetPoint(d, "topRight", defaults.TopRight),
+                    GridMm = GetPositiveDouble(d, "gridMm", defaults.GridMm),
+                    MaxColumnsPerPage = GetInt(d, "maxColumnsPerPage", 8),
+                    MinColumnPitchMm = GetPositiveDouble(d, "minColumnPitchMm", 32.0),
+                    MaxColumnPitchMm = GetPositiveDouble(d, "maxColumnPitchMm", 48.0),
+                    MarginMm = GetDouble(d, "marginMm", 8.0),
+                    LabelRotateThresholdMm = GetPositiveDouble(d, "labelRotateThresholdMm", 28.0),
+                    GroupByLocation = GetBool(d, "groupByLocation", false),
+                    NoteLines = GetStringArray(d, "noteLines"),
+                    CoreMap = defaults.CoreMap
+                };
+
+                IList entries = GetList(d, "entries");
+                var list = new List<FieldLoopEntry>();
+                if (entries != null)
+                {
+                    for (int i = 0; i < entries.Count; i++)
+                    {
+                        var e = entries[i] as IDictionary<string, object>;
+                        if (e == null) continue;
+                        FieldLoopKind kind = ParseEnum(GetString(e, "kind"), FieldLoopKind.SingleSolenoidValve);
+                        string defaultTagLoc = kind == FieldLoopKind.RelayCoil ? loc : fieldLoc;
+                        double cableLen;
+                        var item = new FieldLoopEntry
+                        {
+                            Kind = kind,
+                            Tag = QualifyTag(GetString(e, "tag"), plant, defaultTagLoc),
+                            Description = GetString(e, "description"),
+                            PartNumber = GetString(e, "partNumber"),
+                            ArticleVariant = GetArticleVariant(e),
+                            DevicePins = GetStringArray(e, "devicePins"),
+                            StripTag = QualifyTag(GetString(e, "stripTag"), plant, loc),
+                            TerminalNumbers = GetStringArray(e, "terminalNumbers"),
+                            ControlNet = GetString(e, "controlNet"),
+                            CommonNet = GetString(e, "commonNet"),
+                            SupplyNet = GetString(e, "supplyNet"),
+                            OutputSide = ParseEnum(GetString(e, "outputSide"), FieldOutputSide.HighSide),
+                            Relay = ParseValveRelayConfig(GetDict(e, "relay"), plant, loc),
+                            RelayContactPins = GetStringArray(e, "relayContactPins"),
+                            RelayContactNormallyClosed = GetBool(e, "relayContactNormallyClosed", false),
+                            RelayContactFeedNet = GetString(e, "relayContactFeedNet"),
+                            RelayContactOutputNet = GetString(e, "relayContactOutputNet"),
+                            CoilBTag = QualifyTag(GetString(e, "coilBTag"), plant, fieldLoc),
+                            CoilBDescription = GetString(e, "coilBDescription"),
+                            CoilBDoNet = GetString(e, "coilBDoNet"),
+                            CoilBPins = GetStringArray(e, "coilBPins"),
+                            CoilBTerminalNumbers = GetStringArray(e, "coilBTerminalNumbers"),
+                            CoilBRelay = ParseValveRelayConfig(GetDict(e, "coilBRelay"), plant, loc),
+                            CoilBCableTag = QualifyTag(GetString(e, "coilBCableTag"), plant, loc),
+                            CoilBCableCoreIds = GetStringArray(e, "coilBCableCoreIds"),
+                            ExtendFeedbackTag = QualifyTag(GetString(e, "extendFeedbackTag"), plant, fieldLoc),
+                            ExtendFeedbackDescription = GetString(e, "extendFeedbackDescription"),
+                            ExtendFeedbackPartNumber = GetString(e, "extendFeedbackPartNumber"),
+                            ExtendFeedbackDiNet = GetString(e, "extendFeedbackDiNet"),
+                            ExtendFeedbackPins = GetStringArray(e, "extendFeedbackPins"),
+                            ExtendFeedbackTerminalNumbers = GetStringArray(e, "extendFeedbackTerminalNumbers"),
+                            RetractFeedbackTag = QualifyTag(GetString(e, "retractFeedbackTag"), plant, fieldLoc),
+                            RetractFeedbackDescription = GetString(e, "retractFeedbackDescription"),
+                            RetractFeedbackPartNumber = GetString(e, "retractFeedbackPartNumber"),
+                            RetractFeedbackDiNet = GetString(e, "retractFeedbackDiNet"),
+                            RetractFeedbackPins = GetStringArray(e, "retractFeedbackPins"),
+                            RetractFeedbackTerminalNumbers = GetStringArray(e, "retractFeedbackTerminalNumbers"),
+                            FeedbackPositiveNet = GetString(e, "feedbackPositiveNet"),
+                            FeedbackZeroNet = GetString(e, "feedbackZeroNet"),
+                            FeedbackStripTag = QualifyTag(GetString(e, "feedbackStripTag"), plant, loc),
+                            FeedbackSensorOutput = ParseEnum(GetString(e, "feedbackSensorOutput"), SensorOutput.Pnp),
+                            FeedbackPinEvidence = GetString(e, "feedbackPinEvidence"),
+                            SensorOutput = ParseEnum(GetString(e, "sensorOutput"), SensorOutput.Pnp),
+                            MagneticSensor = GetBool(e, "magneticSensor", false),
+                            NormallyClosed = GetBool(e, "normallyClosed", false),
+                            SensorVariant = GetInt(e, "sensorVariant", 6),
+                            SensorNativePinIndices = GetIntArray(e, "sensorNativePinIndices"),
+                            PinEvidence = GetString(e, "pinEvidence"),
+                            ButtonContact = ParseEnum(GetString(e, "buttonContact"), ButtonDiContact.PushButton),
+                            MainContact = GetBool(e, "mainContact", true),
+                            Cable = ParseFieldCableConfig(GetDict(e, "cable"), plant, loc, defaults),
+                            CableTag = QualifyTag(GetString(e, "cableTag"), plant, loc),
+                            CableType = GetString(e, "cableType"),
+                            CablePartNumber = GetString(e, "cablePartNumber"),
+                            CableLengthMeters = TryGetDouble(e, "cableLengthMeters", out cableLen) && cableLen > 0.0 ? (double?)cableLen : null,
+                            CableWireCount = GetInt(e, "cableWireCount", 0),
+                            CableCoreIds = GetStringArray(e, "cableCoreIds"),
+                            SupplyKind = GetString(e, "supplyKind"),
+                            NeutralNet = GetString(e, "neutralNet"),
+                            IncludePe = GetBool(e, "includePe", false),
+                            EarthNet = GetString(e, "earthNet") ?? "PE",
+                            PeTerminalNumber = GetString(e, "peTerminalNumber"),
+                            PePin = GetString(e, "pePin") ?? "PE",
+                            PeCoreId = GetString(e, "peCoreId") ?? "GNYE",
+                            LocationGroup = GetString(e, "locationGroup"),
+                            LocationLabel = GetString(e, "locationLabel")
+                        };
+                        var ac = GetDict(e, "actuatedContact");
+                        if (ac != null)
+                        {
+                            item.ActuatedContact = new ActuatedContactConfig
+                            {
+                                Symbol = GetString(ac, "symbol"),
+                                FunctionDefinitionName = GetString(ac, "functionDefinitionName"),
+                                Evidence = GetString(ac, "evidence"),
+                                Variant = GetInt(ac, "variant", 0),
+                                Actuator = ParseEnum(GetString(ac, "actuator"), ButtonDiContact.Selector),
+                                NormallyClosed = GetBool(ac, "normallyClosed", false)
+                            };
+                        }
+                        list.Add(item);
+                    }
+                }
+                cfg.Entries = list.ToArray();
+                return cfg;
+            }
+
+            private static PlcIpOverviewConfig ParsePlcIpOverviewConfig(
+                IDictionary<string, object> d,
+                ProjectDefaults defaults)
+            {
+                string plant = GetString(d, "plant") ?? defaults.Plant;
+                string cab = (GetString(d, "cabinet") ?? GetString(d, "location") ?? defaults.Location).Trim().TrimStart('+');
+
+                var cfg = new PlcIpOverviewConfig
+                {
+                    Plant = plant,
+                    Cabinet = cab,
+                    PageCounter = GetString(d, "pageCounter") ?? "100",
+                    PageTitle = GetString(d, "pageTitle") ?? "PLC 主站总览与全机 IP 地址总表",
+                    Frame = GetString(d, "frame") ?? defaults.Frame,
+                    PageType = ParseEnum(GetString(d, "pageType"), DocumentType.Circuit),
+                    TableTitle = GetString(d, "tableTitle") ?? "全机以太网 / PROFINET IP 地址总表",
+                    PlcTag = GetString(d, "plcTag"),
+                    PlcName = GetString(d, "plcName") ?? "主站 PLC 控制器",
+                    PlcPartNumber = GetString(d, "plcPartNumber"),
+                    PlcIpAddress = GetString(d, "plcIpAddress"),
+                    PlcInterfaceName = GetString(d, "plcInterfaceName") ?? "PROFINET",
+                    PlcProtocol = GetString(d, "plcProtocol") ?? "PROFINET",
+                    PlcMacroPath = ResolveAssetPath(GetString(d, "plcMacroPath"), defaults),
+                    PlcMacroVariant = GetInt(d, "plcMacroVariant", 0),
+                    PlcIsMainFunction = GetBool(d, "plcIsMainFunction", true),
+                    IncludePlcMasterInTable = GetBool(d, "includePlcMasterInTable", true),
+                    SupplyPositiveNet = GetString(d, "supplyPositiveNet"),
+                    SupplyZeroNet = GetString(d, "supplyZeroNet"),
+                    EarthNet = GetString(d, "earthNet"),
+                    SupplyPositivePin = GetString(d, "supplyPositivePin") ?? "L+",
+                    SupplyZeroPin = GetString(d, "supplyZeroPin") ?? "M",
+                    EarthPin = GetString(d, "earthPin") ?? "PE",
+                    DefaultSubnetPrefix = GetString(d, "defaultSubnetPrefix") ?? "/24",
+                    FirstPageMaxRows = GetInt(d, "firstPageMaxRows", 20),
+                    ContinuationPageMaxRows = GetInt(d, "continuationPageMaxRows", 26),
+                    RowHeightMm = GetPositiveDouble(d, "rowHeightMm", 8.0)
+                };
+
+                IList external = GetList(d, "externalEntries");
+                if (external != null)
+                {
+                    var list = new List<NetworkIpEntry>();
+                    for (int i = 0; i < external.Count; i++)
+                    {
+                        var en = external[i] as IDictionary<string, object>;
+                        if (en == null) continue;
+                        list.Add(new NetworkIpEntry
+                        {
+                            DeviceTag = GetString(en, "deviceTag"),
+                            Location = GetString(en, "location"),
+                            DeviceName = GetString(en, "deviceName"),
+                            ModelOrPart = GetString(en, "modelOrPart"),
+                            InterfaceName = GetString(en, "interfaceName"),
+                            IpAddress = GetString(en, "ipAddress"),
+                            SubnetMaskOrPrefix = GetString(en, "subnetMaskOrPrefix"),
+                            Protocol = GetString(en, "protocol"),
+                            DetailPage = GetString(en, "detailPage"),
+                            Remark = GetString(en, "remark"),
+                            IsExternal = GetBool(en, "isExternal", true)
+                        });
+                    }
+                    cfg.ExternalEntries = list.ToArray();
                 }
 
                 return cfg;
@@ -4628,23 +6359,52 @@ namespace EplanEngineering.Runtime
                 return fallback;
             }
 
-            private static bool TryGetInt(IDictionary<string, object> dict, string key, out int value)
+            private static string GetArticleVariant(IDictionary<string, object> dict, string specificKey = null)
+            {
+                if (dict == null) return "1";
+                if (!String.IsNullOrWhiteSpace(specificKey))
+                {
+                    string specific = GetString(dict, specificKey);
+                    if (!String.IsNullOrWhiteSpace(specific)) return specific;
+                }
+                return GetString(dict, "articleVariant") ?? GetString(dict, "variant") ?? "1";
+            }
+
+            private static bool TryConvertInt(object raw, out int value)
             {
                 value = 0;
-                object raw = GetRaw(dict, key);
                 if (raw == null || raw is bool) return false;
                 if (raw is int) { value = (int)raw; return true; }
-                if (raw is long) { value = (int)(long)raw; return true; }
-                if (raw is decimal) { value = (int)(decimal)raw; return true; }
+                if (raw is long)
+                {
+                    long l = (long)raw;
+                    if (l < Int32.MinValue || l > Int32.MaxValue) return false;
+                    value = (int)l;
+                    return true;
+                }
+                if (raw is decimal)
+                {
+                    decimal dec = (decimal)raw;
+                    if (dec != Math.Truncate(dec) || dec < Int32.MinValue || dec > Int32.MaxValue) return false;
+                    value = (int)dec;
+                    return true;
+                }
                 if (raw is double)
                 {
                     double d = (double)raw;
-                    if (Double.IsNaN(d) || Double.IsInfinity(d) || Math.Abs(d - Math.Round(d)) > 1e-6) return false;
+                    if (Double.IsNaN(d) || Double.IsInfinity(d) || Math.Abs(d - Math.Round(d)) > 1e-6 ||
+                        d < Int32.MinValue || d > Int32.MaxValue)
+                        return false;
                     value = (int)Math.Round(d);
                     return true;
                 }
                 string text = raw as string;
                 return text != null && Int32.TryParse(text.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out value);
+            }
+
+            private static bool TryGetInt(IDictionary<string, object> dict, string key, out int value)
+            {
+                return TryConvertInt(GetRaw(dict, key), out value);
             }
 
             private static int GetInt(IDictionary<string, object> dict, string key, int fallback)
@@ -4695,12 +6455,41 @@ namespace EplanEngineering.Runtime
 
             private static int[] GetIntArray(IDictionary<string, object> dict, string key)
             {
-                IList list = GetList(dict, key);
-                if (list == null) return null;
+                object raw = GetRaw(dict, key);
+                if (raw == null) return null;
+                IList list = raw as IList;
+                if (list == null)
+                    throw new InvalidDataException("Expected an integer array for '" + key + "'.");
                 var result = new int[list.Count];
                 for (int i = 0; i < list.Count; i++)
                 {
-                    result[i] = Convert.ToInt32(list[i], CultureInfo.InvariantCulture);
+                    int parsed;
+                    if (!TryConvertInt(list[i], out parsed))
+                    {
+                        string valText = list[i] == null ? "null" : Convert.ToString(list[i], CultureInfo.InvariantCulture);
+                        throw new InvalidDataException("Invalid integer at '" + key + "[" +
+                            i.ToString(CultureInfo.InvariantCulture) + "]': '" + valText + "'.");
+                    }
+                    result[i] = parsed;
+                }
+                return result;
+            }
+
+            private static double[] GetDoubleArray(IDictionary<string, object> dict, string key)
+            {
+                IList list = GetList(dict, key);
+                if (list == null) return null;
+                var result = new double[list.Count];
+                for (int i = 0; i < list.Count; i++)
+                {
+                    double parsed;
+                    if (!TryConvertDouble(list[i], out parsed))
+                    {
+                        string valText = list[i] == null ? "null" : Convert.ToString(list[i], CultureInfo.InvariantCulture);
+                        throw new InvalidDataException("Invalid number at '" + key + "[" +
+                            i.ToString(CultureInfo.InvariantCulture) + "]': '" + valText + "'.");
+                    }
+                    result[i] = parsed;
                 }
                 return result;
             }
@@ -4875,6 +6664,41 @@ namespace EplanEngineering.Runtime
                 if (pages == null) return;
                 foreach (Page page in pages)
                     RecordPage(page, order, seen);
+            }
+
+            private static void RecordBlockPages(IEnumerable<CircuitBlockResult> blocks, List<string> order, HashSet<string> seen)
+            {
+                if (blocks == null) return;
+                var pages = new List<Page>();
+                foreach (CircuitBlockResult block in blocks)
+                {
+                    if (block == null) continue;
+                    if (block.Functions != null)
+                    {
+                        for (int i = 0; i < block.Functions.Count; i++)
+                            if (block.Functions[i] != null && block.Functions[i].Page != null)
+                                pages.Add(block.Functions[i].Page);
+                    }
+                    if (block.Terminals != null)
+                    {
+                        for (int i = 0; i < block.Terminals.Count; i++)
+                            if (block.Terminals[i] != null && block.Terminals[i].Page != null)
+                                pages.Add(block.Terminals[i].Page);
+                    }
+                    if (block.Cables != null)
+                    {
+                        for (int i = 0; i < block.Cables.Count; i++)
+                            if (block.Cables[i] != null && block.Cables[i].Page != null)
+                                pages.Add(block.Cables[i].Page);
+                    }
+                    if (block.Interruptions != null)
+                    {
+                        for (int i = 0; i < block.Interruptions.Count; i++)
+                            if (block.Interruptions[i] != null && block.Interruptions[i].Page != null)
+                                pages.Add(block.Interruptions[i].Page);
+                    }
+                }
+                RecordPages(pages, order, seen);
             }
 
             private static void RecordPageName(string name, List<string> order, HashSet<string> seen)

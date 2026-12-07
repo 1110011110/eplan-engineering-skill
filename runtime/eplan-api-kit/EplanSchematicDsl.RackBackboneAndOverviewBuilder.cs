@@ -265,9 +265,11 @@ namespace EplanEngineering.Runtime
             public PointD TopRight { get; set; }
             public double GridMm { get; set; }
             public string MechanicalDxfPath { get; set; }
+            public string MechanicalPageCounter { get; set; }
             public string MechanicalTitle { get; set; }
             public string MechanicalScaleNote { get; set; }
             public string DxfEvidence { get; set; }
+            public string RoutingPageCounter { get; set; }
             public string RoutingTitle { get; set; }
             public OverviewBlockSpec[] Blocks { get; set; }
             public RoutingSegmentSpec[] Routes { get; set; }
@@ -1739,9 +1741,93 @@ namespace EplanEngineering.Runtime
                 throw new ArgumentException("RoutingSegmentSpec.Kind must be Power, Control, Network, or Fiber (got '" + raw + "').", "config");
             }
 
+            private static bool IsUnsetArea(PointD bl, PointD tr)
+            {
+                return Math.Abs(bl.X) < Tolerance && Math.Abs(bl.Y) < Tolerance &&
+                    Math.Abs(tr.X) < Tolerance && Math.Abs(tr.Y) < Tolerance;
+            }
+
+            private static void ResolveOverviewDrawingBounds(Page page, PointD configBl, PointD configTr,
+                out PointD resolvedBl, out PointD resolvedTr)
+            {
+                if (!IsUnsetArea(configBl, configTr))
+                {
+                    resolvedBl = configBl;
+                    resolvedTr = configTr;
+                    return;
+                }
+                double[] bounds = null;
+                try { bounds = EplanProjectCli.VerifiedDrawingBounds(page); }
+                catch (BaseException) { bounds = null; }
+                catch (InvalidOperationException) { bounds = null; }
+
+                if (bounds != null && bounds.Length == 4 &&
+                    IsFinite(bounds[0]) && IsFinite(bounds[1]) && IsFinite(bounds[2]) && IsFinite(bounds[3]) &&
+                    bounds[2] > bounds[0] + 40.0 && bounds[3] > bounds[1] + 40.0)
+                {
+                    resolvedBl = new PointD(bounds[0], bounds[1]);
+                    resolvedTr = new PointD(bounds[2], bounds[3]);
+                }
+                else
+                {
+                    resolvedBl = new PointD(16.0, 40.0);
+                    resolvedTr = new PointD(404.0, 280.0);
+                }
+            }
+
+            private static bool IsPageCounterOccupied(Project project, string plant, string location, string counter)
+            {
+                if (project == null || project.Pages == null) return false;
+                string expectedName = "=" + plant + "+" + location + "/" + counter;
+                string counterSuffix = "/" + counter;
+                foreach (var p in project.Pages)
+                {
+                    if (p == null || !p.IsValid) continue;
+                    string name = p.Name ?? "";
+                    if (String.Equals(name, expectedName, StringComparison.OrdinalIgnoreCase))
+                        return true;
+                    if (p.PageType == DocumentType.TitlePage &&
+                        name.EndsWith(counterSuffix, StringComparison.OrdinalIgnoreCase))
+                        return true;
+                }
+                return false;
+            }
+
+            private static string ResolveOverviewPageCounter(
+                Project project,
+                string plant,
+                string location,
+                string explicitCounter,
+                int defaultStartNumber,
+                HashSet<string> reservedCounters)
+            {
+                if (!String.IsNullOrWhiteSpace(explicitCounter))
+                {
+                    string chosen = explicitCounter.Trim();
+                    reservedCounters.Add(chosen);
+                    return chosen;
+                }
+                int candidate = Math.Max(1, defaultStartNumber);
+                while (candidate < 900)
+                {
+                    string text = candidate.ToString(CultureInfo.InvariantCulture);
+                    if (!reservedCounters.Contains(text) && !IsPageCounterOccupied(project, plant, location, text))
+                    {
+                        reservedCounters.Add(text);
+                        return text;
+                    }
+                    candidate++;
+                }
+                string fallback = defaultStartNumber.ToString(CultureInfo.InvariantCulture);
+                reservedCounters.Add(fallback);
+                return fallback;
+            }
+
             public static OverviewAndRoutingResult BuildOverviewAndRoutingPages(Project project, OverviewAndRoutingConfig config)
             {
-                RequireArea(config.BottomLeft, config.TopRight);
+                bool autoArea = IsUnsetArea(config.BottomLeft, config.TopRight);
+                if (!autoArea)
+                    RequireArea(config.BottomLeft, config.TopRight);
                 if (!IsFinite(config.GridMm) || config.GridMm <= 0)
                     throw new ArgumentOutOfRangeException("config", "GridMm must be finite and positive.");
                 string plant = CleanStructure(RequireText(config.Plant, "config",
@@ -1762,26 +1848,35 @@ namespace EplanEngineering.Runtime
                 if (buildMechanical)
                 {
                     dxfEntities = ReadValidatedDxf(config.MechanicalDxfPath);
-                    ComputeDxfFit(config.BottomLeft, config.TopRight, dxfEntities, out dxfOrigin, out dxfScale);
+                    if (!autoArea)
+                        ComputeDxfFit(config.BottomLeft, config.TopRight, dxfEntities, out dxfOrigin, out dxfScale);
                 }
 
                 List<BlockLayout> validatedBlocks = null;
                 Dictionary<string, BlockLayout> blockById = null;
                 List<Tuple<RoutingSegmentSpec, string>> validatedRoutes = null;
-                if (buildRouting)
+                if (buildRouting && !autoArea)
                 {
-                    ValidateRoutingSpecs(config, out validatedBlocks, out blockById, out validatedRoutes);
+                    ValidateRoutingSpecs(config, config.BottomLeft, config.TopRight, out validatedBlocks, out blockById, out validatedRoutes);
                 }
 
                 var result = new OverviewAndRoutingResult();
+                var reservedCounters = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
-                // Render /1 mechanical DXF overview
+                // Render mechanical DXF overview (default /1, auto-advancing if /1 is occupied e.g. by TitlePage)
                 if (buildMechanical)
                 {
+                    string mechCounter = ResolveOverviewPageCounter(
+                        project, plant, location, config.MechanicalPageCounter, 1, reservedCounters);
                     string mechTitle = String.IsNullOrWhiteSpace(config.MechanicalTitle)
                         ? "设备机械布置总图" : config.MechanicalTitle.Trim();
-                    var mechPage = CreatePage(project, plant, location, "1", mechTitle,
+                    var mechPage = CreatePage(project, plant, location, mechCounter, mechTitle,
                         DocumentType.Graphics, config.Frame);
+                    PointD mechBl, mechTr;
+                    ResolveOverviewDrawingBounds(mechPage, config.BottomLeft, config.TopRight, out mechBl, out mechTr);
+                    if (autoArea)
+                        ComputeDxfFit(mechBl, mechTr, dxfEntities, out dxfOrigin, out dxfScale);
+
                     var rendered = EplanApiToolkit.RenderDxfGeometry(mechPage, dxfEntities, dxfOrigin, dxfScale);
                     foreach (var placement in rendered)
                     {
@@ -1789,8 +1884,8 @@ namespace EplanEngineering.Runtime
                         if (bb == null) continue;
                         for (int i = 0; i < bb.Length; i++)
                         {
-                            if (bb[i].X < config.BottomLeft.X - 1.0 || bb[i].X > config.TopRight.X + 1.0 ||
-                                bb[i].Y < config.BottomLeft.Y - 1.0 || bb[i].Y > config.TopRight.Y + 1.0)
+                            if (bb[i].X < mechBl.X - 1.0 || bb[i].X > mechTr.X + 1.0 ||
+                                bb[i].Y < mechBl.Y - 1.0 || bb[i].Y > mechTr.Y + 1.0)
                                 throw new InvalidOperationException("Rendered DXF entity exceeds the working frame bounds.");
                         }
                     }
@@ -1803,22 +1898,39 @@ namespace EplanEngineering.Runtime
                     if (!String.IsNullOrWhiteSpace(config.DxfEvidence))
                         scaleCaption += "   |   依据: " + config.DxfEvidence.Trim();
                     DrawLabel(mechPage, scaleCaption,
-                        new PointD(config.BottomLeft.X + 2.0, config.BottomLeft.Y + 2.0),
+                        new PointD(mechBl.X + 2.0, mechBl.Y + 2.0),
                         1.5, G.TextBase.JustificationType.BottomLeft, ColorGray);
 
                     result.MechanicalPage = mechPage;
                     result.FittedDxfScale = dxfScale;
                 }
 
-                // Render /2 simplified equipment & orthogonal cable routing overview
+                // Render simplified equipment & orthogonal cable routing overview (default /2 or next free counter)
                 if (buildRouting)
                 {
+                    string routeCounter = ResolveOverviewPageCounter(
+                        project, plant, location, config.RoutingPageCounter, 2, reservedCounters);
                     string routeTitle = String.IsNullOrWhiteSpace(config.RoutingTitle)
                         ? "设备分布与动力弱电走线总览" : config.RoutingTitle.Trim();
-                    var routingPage = CreatePage(project, plant, location, "2", routeTitle,
+                    var routingPage = CreatePage(project, plant, location, routeCounter, routeTitle,
                         DocumentType.Graphics, config.Frame);
 
-                    RectBox outerFrame = ComputeOverviewOuterFrame(config.BottomLeft, config.TopRight, validatedBlocks);
+                    PointD routeBl, routeTr;
+                    ResolveOverviewDrawingBounds(routingPage, config.BottomLeft, config.TopRight, out routeBl, out routeTr);
+                    if (autoArea)
+                    {
+                        try
+                        {
+                            ValidateRoutingSpecs(config, routeBl, routeTr, out validatedBlocks, out blockById, out validatedRoutes);
+                        }
+                        catch (ArgumentException)
+                        {
+                            if (routingPage != null && routingPage.IsValid) routingPage.Remove();
+                            throw;
+                        }
+                    }
+
+                    RectBox outerFrame = ComputeOverviewOuterFrame(routeBl, routeTr, validatedBlocks);
                     DrawRect(routingPage, new PointD(outerFrame.Left, outerFrame.Bottom),
                         new PointD(outerFrame.Right, outerFrame.Top), ColorBlack, 0.25);
 
@@ -1879,10 +1991,10 @@ namespace EplanEngineering.Runtime
                         exitCounter[toBlock.Spec.Id.Trim()] = toRank + 1;
 
                         PointD[] path = (route.Waypoints != null && route.Waypoints.Length > 0)
-                            ? BuildExplicitOrthogonalRoute(fromBlock, toBlock, route.Waypoints, config.BottomLeft, config.TopRight)
+                            ? BuildExplicitOrthogonalRoute(fromBlock, toBlock, route.Waypoints, routeBl, routeTr)
                             : AutoRouteOrthogonal(fromBlock, toBlock, validatedBlocks, legendBox, summaryBox,
                                 zoneHeaderBands, zoneLabelBoxes,
-                                config.BottomLeft, config.TopRight, config.GridMm, isPower, fromRank, toRank, routeGridState);
+                                routeBl, routeTr, config.GridMm, isPower, fromRank, toRank, routeGridState);
 
                         RenderRoutingPath(
                             routingPage, path, kind, route.CableTag, route.Label, outerFrame, occupiedLabelBoxes);
@@ -1964,7 +2076,7 @@ namespace EplanEngineering.Runtime
                     (fitBottom + fitTop - (minY + maxY) * scale) / 2.0);
             }
 
-            private static void ValidateRoutingSpecs(OverviewAndRoutingConfig config,
+            private static void ValidateRoutingSpecs(OverviewAndRoutingConfig config, PointD areaBl, PointD areaTr,
                 out List<BlockLayout> layouts, out Dictionary<string, BlockLayout> byId,
                 out List<Tuple<RoutingSegmentSpec, string>> routes)
             {
@@ -1973,8 +2085,8 @@ namespace EplanEngineering.Runtime
 
                 layouts = new List<BlockLayout>();
                 byId = new Dictionary<string, BlockLayout>(StringComparer.OrdinalIgnoreCase);
-                double areaLeft = config.BottomLeft.X, areaBottom = config.BottomLeft.Y;
-                double areaRight = config.TopRight.X, areaTop = config.TopRight.Y;
+                double areaLeft = areaBl.X, areaBottom = areaBl.Y;
+                double areaRight = areaTr.X, areaTop = areaTr.Y;
 
                 for (int i = 0; i < config.Blocks.Length; i++)
                 {

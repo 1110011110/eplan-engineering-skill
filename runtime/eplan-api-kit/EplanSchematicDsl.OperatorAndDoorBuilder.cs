@@ -109,6 +109,8 @@ namespace EplanEngineering.Runtime
             public string EarthPin { get; set; }
             public string SupplyBreakerTag { get; set; }
             public string SupplyBreakerPart { get; set; }
+            public string SupplyVoltage { get; set; }
+            public string SupplyKind { get; set; }
             public string IpAddress { get; set; }
 
             // Optional explicit cabinet-to-door transition terminal designations and pin evidence.
@@ -280,6 +282,12 @@ namespace EplanEngineering.Runtime
             private static readonly Regex MetadataTextRegex = new Regex(
                 @"^(?:[A-Z]{2,}\.[A-Z0-9._-]{3,}|[0-9]{4,}[-_][0-9A-Z_-]+|W\d+xH\d+xD\d+|scale\s*1\s*:\s*\d+|M\s*1\s*:\s*\d+)$",
                 RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+            private static readonly Regex AcNetRegex = new Regex(
+                @"^(?:L[123]?|AC\w*|220V\w*|230V\w*|110V\w*|120V\w*|380V\w*|400V\w*)$",
+                RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+            private static readonly Regex AcNeutralNetRegex = new Regex(
+                @"^(?:N\d*|N_.*|NEUTRAL)$",
+                RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
             private sealed class ResolvedMechanical
             {
@@ -311,6 +319,8 @@ namespace EplanEngineering.Runtime
                 public double OriginYPaper;
                 public double WidthPaper;
                 public double HeightPaper;
+                public double SheetWidthPaper;
+                public double SheetHeightPaper;
                 public bool HasVerifiedBounds;
             }
 
@@ -353,6 +363,9 @@ namespace EplanEngineering.Runtime
                 public string[] TierPins;
                 public string[] TierCommonPins;
                 public string CommonPin;
+                public bool IsAcSupply;
+                public bool Is24VdcSupply;
+                public string SupplyVoltageLabel;
             }
 
             private sealed class SchematicPagePlan
@@ -636,11 +649,118 @@ namespace EplanEngineering.Runtime
                 };
             }
 
+            private static bool IsAcSupplySpec(OperatorDoorDeviceSpec spec)
+            {
+                if (spec == null) return false;
+                string kind = (spec.SupplyKind ?? "").Trim();
+                if (kind.StartsWith("AC", StringComparison.OrdinalIgnoreCase)) return true;
+                if (kind.StartsWith("DC", StringComparison.OrdinalIgnoreCase)) return false;
+                string voltage = (spec.SupplyVoltage ?? "").Trim();
+                if (voltage.Length > 0)
+                {
+                    if (voltage.IndexOf("AC", StringComparison.OrdinalIgnoreCase) >= 0) return true;
+                    if (voltage.IndexOf("DC", StringComparison.OrdinalIgnoreCase) >= 0) return false;
+                    if (voltage.IndexOf("230", StringComparison.Ordinal) >= 0 ||
+                        voltage.IndexOf("220", StringComparison.Ordinal) >= 0 ||
+                        voltage.IndexOf("110", StringComparison.Ordinal) >= 0 ||
+                        voltage.IndexOf("120", StringComparison.Ordinal) >= 0 ||
+                        voltage.IndexOf("380", StringComparison.Ordinal) >= 0 ||
+                        voltage.IndexOf("400", StringComparison.Ordinal) >= 0)
+                        return true;
+                }
+                string pos = (spec.PositiveNet ?? "").Trim();
+                string zero = (spec.ZeroNet ?? "").Trim();
+                if (pos.Length > 0 && (AcNetRegex.IsMatch(pos) || pos.IndexOf("AC", StringComparison.OrdinalIgnoreCase) >= 0))
+                    return true;
+                if (zero.Length > 0 && AcNeutralNetRegex.IsMatch(zero))
+                    return true;
+                return false;
+            }
+
+            private static bool Is24VdcSupplySpec(OperatorDoorDeviceSpec spec, bool isAc, string positiveNet)
+            {
+                if (isAc) return false;
+                string voltage = spec != null ? (spec.SupplyVoltage ?? "").Trim() : "";
+                if (voltage.Length > 0)
+                    return voltage.IndexOf("24", StringComparison.Ordinal) >= 0;
+                string pos = (positiveNet ?? "").Trim();
+                if (pos.Length == 0) return true;
+                return pos.IndexOf("24", StringComparison.Ordinal) >= 0;
+            }
+
+            private static string FormatBreakerOutputWireLabel(SchematicDevicePlan dev)
+            {
+                if (dev.Is24VdcSupply)
+                    return dev.ShortTag + "+24V";
+                if (!String.IsNullOrWhiteSpace(dev.SupplyVoltageLabel))
+                    return dev.ShortTag + "_" + dev.SupplyVoltageLabel.Replace(" ", "");
+                return dev.IsAcSupply ? dev.ShortTag + "_L" : dev.ShortTag + "_PWR";
+            }
+
+            private static string FormatBreakerOutputWireColor(SchematicDevicePlan dev)
+            {
+                return dev.Is24VdcSupply ? "BU" : null;
+            }
+
+            private static double ComputeSafeBottomPaper(FramePaperMetrics metrics)
+            {
+                double fallback = metrics.SheetHeightPaper >= 260.0 ? 55.0 : metrics.OriginYPaper + 10.0;
+                if (metrics.HasVerifiedBounds)
+                    return Math.Max(metrics.OriginYPaper + 10.0, fallback);
+                double innerBottom = metrics.SheetHeightPaper >= 260.0
+                    ? Math.Max(metrics.OriginYPaper, 42.0)
+                    : metrics.OriginYPaper;
+                return Math.Max(innerBottom + 13.0, fallback);
+            }
+
+            private static void ComputeDoorVerticalEnvelope(
+                FramePaperMetrics metrics,
+                out double safeBottomPaper,
+                out double minDoorBottomPaper,
+                out double maxDoorTopPaper,
+                out double availPaperH)
+            {
+                double frameTopPaper = metrics.OriginYPaper + metrics.HeightPaper;
+                safeBottomPaper = ComputeSafeBottomPaper(metrics);
+                minDoorBottomPaper = safeBottomPaper + 4.0;
+                maxDoorTopPaper = frameTopPaper - 22.0;
+                availPaperH = Math.Max(40.0, maxDoorTopPaper - minDoorBottomPaper);
+            }
+
+            private static FramePaperMetrics DefaultFramePaperMetrics()
+            {
+                return new FramePaperMetrics
+                {
+                    OriginXPaper = 16.0,
+                    OriginYPaper = 38.0,
+                    WidthPaper = 388.0,
+                    HeightPaper = 247.0,
+                    SheetWidthPaper = 420.0,
+                    SheetHeightPaper = 297.0,
+                    HasVerifiedBounds = false
+                };
+            }
+
+            private static FramePaperMetrics MeasureProjectFrameMetrics(Project project)
+            {
+                if (project != null && project.Pages != null)
+                {
+                    Page sample = project.Pages.FirstOrDefault(p =>
+                        p != null && p.IsValid && p.PageType == DocumentTypeManager.DocumentType.PanelLayout);
+                    if (sample == null)
+                        sample = project.Pages.FirstOrDefault(p => p != null && p.IsValid);
+                    if (sample != null)
+                        return MeasureFramePaperArea(sample);
+                }
+                return DefaultFramePaperMetrics();
+            }
+
             private static PanelScaleLayout SelectDoorScale(
                 double doorWidthMm,
                 double doorHeightMm,
                 double frameWidthMm,
-                double frameHeightMm)
+                double frameHeightMm,
+                double availPaperHeightOverride = 0.0)
             {
                 double legendReserve;
                 double leftLabel;
@@ -657,11 +777,16 @@ namespace EplanEngineering.Runtime
                     leftLabel = Math.Min(16.0, frameWidthMm * 0.06);
                     margin = Math.Min(8.0, Math.Min(frameWidthMm, frameHeightMm) * 0.05);
                 }
+                double bottomReservePaper = frameHeightMm >= 220.0 ? 21.0 : 10.0;
+                double availPaperH = availPaperHeightOverride > 0.0
+                    ? availPaperHeightOverride
+                    : Math.Max(40.0, frameHeightMm - 22.0 - bottomReservePaper);
+                double effectiveFrameHeight = availPaperH + 2.0 * margin;
                 return SelectOptimalPanelScale(
                     doorWidthMm,
                     doorHeightMm,
                     frameWidthMm,
-                    frameHeightMm,
+                    effectiveFrameHeight,
                     legendReserve,
                     leftLabel,
                     margin);
@@ -671,6 +796,24 @@ namespace EplanEngineering.Runtime
                 OperatorDoorConfig config,
                 double frameWidthMm,
                 double frameHeightMm)
+            {
+                return PlanDoorLayoutCore(config, frameWidthMm, frameHeightMm, 0.0);
+            }
+
+            private static DoorLayoutPlan PlanDoorLayoutWithMetrics(
+                OperatorDoorConfig config,
+                FramePaperMetrics metrics)
+            {
+                double safeBottom, minDoorBottom, maxDoorTop, availPaperH;
+                ComputeDoorVerticalEnvelope(metrics, out safeBottom, out minDoorBottom, out maxDoorTop, out availPaperH);
+                return PlanDoorLayoutCore(config, metrics.WidthPaper, metrics.HeightPaper, availPaperH);
+            }
+
+            private static DoorLayoutPlan PlanDoorLayoutCore(
+                OperatorDoorConfig config,
+                double frameWidthMm,
+                double frameHeightMm,
+                double availPaperHeightOverride)
             {
                 RequirePositiveFinite(config.DoorWidthMm, "DoorWidthMm");
                 RequirePositiveFinite(config.DoorHeightMm, "DoorHeightMm");
@@ -704,7 +847,8 @@ namespace EplanEngineering.Runtime
                     resolved.Add(item);
                 }
 
-                var scaleFit = SelectDoorScale(config.DoorWidthMm, config.DoorHeightMm, frameWidthMm, frameHeightMm);
+                var scaleFit = SelectDoorScale(
+                    config.DoorWidthMm, config.DoorHeightMm, frameWidthMm, frameHeightMm, availPaperHeightOverride);
 
                 // Stage 1: Group by RowGroup ascending and pack into aligned horizontal rows (auto-wrapping only on width overflow).
                 var rowDrafts = new List<DoorRowDraft>();
@@ -756,10 +900,16 @@ namespace EplanEngineering.Runtime
 
                 // Stage 2: Vertical ergonomics & gap resolution inside [DoorMarginMm, DoorHeightMm - DoorMarginMm].
                 var edgeGaps = new double[Math.Max(0, rowDrafts.Count - 1)];
-                double totalHeight = ComputeVerticalStack(rowDrafts, config.VerticalPitchMm, false, edgeGaps);
+                bool scaleAwareDoorGaps = config.DoorHeightMm > 1000.0 || scaleFit.Scale >= 8;
+                double totalHeight = ComputeVerticalStack(
+                    rowDrafts, config.VerticalPitchMm, false, edgeGaps, scaleAwareDoorGaps ? scaleFit.Scale : 0);
+                if (totalHeight > usableH + GeometryEps && scaleAwareDoorGaps)
+                {
+                    totalHeight = ComputeVerticalStack(rowDrafts, config.VerticalPitchMm, false, edgeGaps, 0);
+                }
                 if (totalHeight > usableH + GeometryEps)
                 {
-                    totalHeight = ComputeVerticalStack(rowDrafts, config.VerticalPitchMm, true, edgeGaps);
+                    totalHeight = ComputeVerticalStack(rowDrafts, config.VerticalPitchMm, true, edgeGaps, 0);
                 }
                 if (totalHeight > usableH + GeometryEps)
                 {
@@ -769,9 +919,22 @@ namespace EplanEngineering.Runtime
                 }
 
                 double usableTop = config.DoorHeightMm - config.DoorMarginMm;
-                double slack = Math.Max(0.0, usableH - totalHeight);
-                double topOffset = Math.Min(slack * 0.30, 85.0);
-                double cursorTop = usableTop - topOffset;
+                double usableBottom = config.DoorMarginMm;
+                double cursorTop;
+                if (config.DoorHeightMm >= 1400.0)
+                {
+                    // Tall floor-standing doors: start controls at ergonomic operator height (~0.82 * doorH),
+                    // clamped so all rows fit strictly inside [doorMargin, doorHeight - doorMargin].
+                    double ergonomicTop = config.DoorHeightMm * 0.82;
+                    double minTop = usableBottom + totalHeight;
+                    cursorTop = Math.Max(minTop, Math.Min(usableTop, ergonomicTop));
+                }
+                else
+                {
+                    double slack = Math.Max(0.0, usableH - totalHeight);
+                    double topOffset = Math.Min(slack * 0.30, 85.0);
+                    cursorTop = usableTop - topOffset;
+                }
 
                 var plannedCutouts = new List<PlannedDoorCutout>(resolved.Count);
                 int nextLegendNumber = 1;
@@ -845,9 +1008,13 @@ namespace EplanEngineering.Runtime
                 List<DoorRowDraft> rows,
                 double verticalPitchMm,
                 bool compactMode,
-                double[] edgeGaps)
+                double[] edgeGaps,
+                int scaleForPaperClearance = 0)
             {
                 if (rows.Count == 0) return 0.0;
+                double scaleEdgeFloor = (!compactMode && scaleForPaperClearance > 0)
+                    ? Math.Max(verticalPitchMm, 8.5 * scaleForPaperClearance)
+                    : 0.0;
                 double total = rows[0].RowHeightMm;
                 for (int r = 0; r < rows.Count - 1; r++)
                 {
@@ -871,6 +1038,8 @@ namespace EplanEngineering.Runtime
                             ? Math.Max(14.0, verticalPitchMm * 0.25)
                             : Math.Max(28.0, verticalPitchMm * 0.60);
                     }
+                    if (scaleEdgeFloor > edgeGap)
+                        edgeGap = scaleEdgeFloor;
                     edgeGaps[r] = edgeGap;
                     total += edgeGap + lower.RowHeightMm;
                 }
@@ -962,10 +1131,11 @@ namespace EplanEngineering.Runtime
                     throw new ArgumentException("Supply at least one operator/door device.", "config");
 
                 var result = new OperatorDoorResult();
+                var projectMetrics = MeasureProjectFrameMetrics(project);
                 if (!config.GenerateSchematic && !config.GenerateDoorLayout)
                 {
                     // Still validate mechanical specs so caller gets immediate feedback on malformed device specs.
-                    PlanDoorLayout(config, 260.0, 180.0);
+                    PlanDoorLayoutWithMetrics(config, projectMetrics);
                     return result;
                 }
 
@@ -982,7 +1152,7 @@ namespace EplanEngineering.Runtime
                 {
                     if (config.DoorLayoutPage <= 0)
                         throw new ArgumentOutOfRangeException("DoorLayoutPage", "DoorLayoutPage must be positive.");
-                    PlanDoorLayout(config, 260.0, 180.0);
+                    PlanDoorLayoutWithMetrics(config, projectMetrics);
                 }
 
                 var createdMainByTag = new Dictionary<string, Function>(StringComparer.OrdinalIgnoreCase);
@@ -1227,13 +1397,22 @@ namespace EplanEngineering.Runtime
                         : spec.Description.Trim();
                     string variant = String.IsNullOrWhiteSpace(spec.ArticleVariant) ? "1" : spec.ArticleVariant.Trim();
 
+                    bool isAc = IsAcSupplySpec(spec);
+                    string supplyVoltageLabel = String.IsNullOrWhiteSpace(spec.SupplyVoltage)
+                        ? ""
+                        : spec.SupplyVoltage.Trim();
+                    string defaultPosNet = isAc ? "L" : "24V";
+                    string defaultZeroNet = isAc ? "N" : "0V";
+
                     var plan = new SchematicDevicePlan
                     {
                         Spec = spec,
                         DeviceTag = tag,
                         ShortTag = shortTag,
                         Description = desc,
-                        ArticleVariant = variant
+                        ArticleVariant = variant,
+                        IsAcSupply = isAc,
+                        SupplyVoltageLabel = supplyVoltageLabel
                     };
 
                     switch (spec.Kind)
@@ -1241,8 +1420,8 @@ namespace EplanEngineering.Runtime
                         case OperatorDeviceKind.HmiPanel:
                         case OperatorDeviceKind.PanelMeter:
                         {
-                            string pos = String.IsNullOrWhiteSpace(spec.PositiveNet) ? "24V" : spec.PositiveNet.Trim();
-                            string zero = String.IsNullOrWhiteSpace(spec.ZeroNet) ? "0V" : spec.ZeroNet.Trim();
+                            string pos = String.IsNullOrWhiteSpace(spec.PositiveNet) ? defaultPosNet : spec.PositiveNet.Trim();
+                            string zero = String.IsNullOrWhiteSpace(spec.ZeroNet) ? defaultZeroNet : spec.ZeroNet.Trim();
                             if (String.Equals(pos, zero, StringComparison.OrdinalIgnoreCase))
                                 throw new ArgumentException("Device " + tag + " PositiveNet and ZeroNet must be distinct.");
                             bool hasEarth = !String.IsNullOrWhiteSpace(spec.EarthNet);
@@ -1250,7 +1429,7 @@ namespace EplanEngineering.Runtime
                             if (hasEarth && (String.Equals(earth, pos, StringComparison.OrdinalIgnoreCase) ||
                                 String.Equals(earth, zero, StringComparison.OrdinalIgnoreCase)))
                                 throw new ArgumentException("Device " + tag + " EarthNet must differ from supply nets.");
-                            var sPins = ResolvePinPair(spec.SupplyPins, "L+", "M", "SupplyPins", tag);
+                            var sPins = ResolvePinPair(spec.SupplyPins, isAc ? "L" : "L+", isAc ? "N" : "M", "SupplyPins", tag);
                             string ePin = String.IsNullOrWhiteSpace(spec.EarthPin) ? "PE" : spec.EarthPin.Trim();
                             if (hasEarth && (String.Equals(ePin, sPins[0], StringComparison.OrdinalIgnoreCase) ||
                                 String.Equals(ePin, sPins[1], StringComparison.OrdinalIgnoreCase)))
@@ -1261,6 +1440,7 @@ namespace EplanEngineering.Runtime
                             plan.EarthNet = earth;
                             plan.SupplyPins = sPins;
                             plan.EarthPin = ePin;
+                            plan.Is24VdcSupply = Is24VdcSupplySpec(spec, isAc, pos);
                             plan.HasEarthColumn = hasEarth;
                             plan.HasSupplyBreaker = !String.IsNullOrWhiteSpace(spec.SupplyBreakerTag);
                             plan.HasLowerTerminals = false;
@@ -1282,7 +1462,7 @@ namespace EplanEngineering.Runtime
                                 if (!tierSet.Add(tierNets[t]))
                                     throw new ArgumentException("StackLight " + tag + " has duplicate net in TierNets: " + tierNets[t] + ".");
                             }
-                            string zero = String.IsNullOrWhiteSpace(spec.ZeroNet) ? "0V" : spec.ZeroNet.Trim();
+                            string zero = String.IsNullOrWhiteSpace(spec.ZeroNet) ? defaultZeroNet : spec.ZeroNet.Trim();
                             if (tierSet.Contains(zero))
                                 throw new ArgumentException("StackLight " + tag + " ZeroNet collides with TierNets.");
 
@@ -1355,7 +1535,7 @@ namespace EplanEngineering.Runtime
                         case OperatorDeviceKind.PushButtonNC:
                         {
                             bool nc = spec.Kind == OperatorDeviceKind.PushButtonNC;
-                            string pos = String.IsNullOrWhiteSpace(spec.PositiveNet) ? "24V" : spec.PositiveNet.Trim();
+                            string pos = String.IsNullOrWhiteSpace(spec.PositiveNet) ? defaultPosNet : spec.PositiveNet.Trim();
                             if (String.IsNullOrWhiteSpace(spec.DiNet))
                                 throw new ArgumentException("Button " + tag + " requires a non-empty DiNet.");
                             string di = spec.DiNet.Trim();
@@ -1363,6 +1543,7 @@ namespace EplanEngineering.Runtime
                                 throw new ArgumentException("Button " + tag + " PositiveNet and DiNet must be distinct.");
                             plan.PositiveNet = pos;
                             plan.DiNet = di;
+                            plan.Is24VdcSupply = Is24VdcSupplySpec(spec, isAc, pos);
                             plan.ContactPins = ResolvePinPair(spec.ContactPins, nc ? "21" : "13", nc ? "22" : "14", "ContactPins", tag);
                             plan.HasLowerTerminals = true;
                             plan.ColumnCount = 1;
@@ -1371,8 +1552,8 @@ namespace EplanEngineering.Runtime
                         }
                         case OperatorDeviceKind.IlluminatedButton:
                         {
-                            string pos = String.IsNullOrWhiteSpace(spec.PositiveNet) ? "24V" : spec.PositiveNet.Trim();
-                            string zero = String.IsNullOrWhiteSpace(spec.ZeroNet) ? "0V" : spec.ZeroNet.Trim();
+                            string pos = String.IsNullOrWhiteSpace(spec.PositiveNet) ? defaultPosNet : spec.PositiveNet.Trim();
+                            string zero = String.IsNullOrWhiteSpace(spec.ZeroNet) ? defaultZeroNet : spec.ZeroNet.Trim();
                             if (String.IsNullOrWhiteSpace(spec.DiNet))
                                 throw new ArgumentException("IlluminatedButton " + tag + " requires a non-empty DiNet.");
                             if (String.IsNullOrWhiteSpace(spec.LampDoNet))
@@ -1392,6 +1573,7 @@ namespace EplanEngineering.Runtime
                             plan.ZeroNet = zero;
                             plan.DiNet = di;
                             plan.LampTopNet = lampDo;
+                            plan.Is24VdcSupply = Is24VdcSupplySpec(spec, isAc, pos);
                             plan.ContactPins = cPins;
                             plan.LampPins = lPins;
                             plan.HasLowerTerminals = true;
@@ -1403,7 +1585,7 @@ namespace EplanEngineering.Runtime
                         case OperatorDeviceKind.EmergencyStop:
                         {
                             bool isEstop = spec.Kind == OperatorDeviceKind.EmergencyStop;
-                            string pos = String.IsNullOrWhiteSpace(spec.PositiveNet) ? "24V" : spec.PositiveNet.Trim();
+                            string pos = String.IsNullOrWhiteSpace(spec.PositiveNet) ? defaultPosNet : spec.PositiveNet.Trim();
                             if (String.IsNullOrWhiteSpace(spec.DiNet))
                                 throw new ArgumentException("Device " + tag + " requires a non-empty DiNet.");
                             string di1 = spec.DiNet.Trim();
@@ -1427,6 +1609,7 @@ namespace EplanEngineering.Runtime
                             plan.PositiveNet = pos;
                             plan.DiNet = di1;
                             plan.SecondDiNet = di2;
+                            plan.Is24VdcSupply = Is24VdcSupplySpec(spec, isAc, pos);
                             plan.ContactPins = p1;
                             plan.SecondContactPins = p2;
                             plan.HasLowerTerminals = true;
@@ -1441,12 +1624,13 @@ namespace EplanEngineering.Runtime
                                 : (!String.IsNullOrWhiteSpace(spec.PositiveNet) ? spec.PositiveNet.Trim() : null);
                             if (String.IsNullOrWhiteSpace(topNet))
                                 throw new ArgumentException("PilotLamp " + tag + " requires LampDoNet or PositiveNet.");
-                            string zero = String.IsNullOrWhiteSpace(spec.ZeroNet) ? "0V" : spec.ZeroNet.Trim();
+                            string zero = String.IsNullOrWhiteSpace(spec.ZeroNet) ? defaultZeroNet : spec.ZeroNet.Trim();
                             if (String.Equals(topNet, zero, StringComparison.OrdinalIgnoreCase))
                                 throw new ArgumentException("PilotLamp " + tag + " top net and ZeroNet must be distinct.");
 
                             plan.LampTopNet = topNet;
                             plan.ZeroNet = zero;
+                            plan.Is24VdcSupply = Is24VdcSupplySpec(spec, isAc, topNet);
                             plan.LampPins = ResolvePinPair(spec.LampPins, "X1", "X2", "LampPins", tag);
                             plan.HasLowerTerminals = true;
                             plan.ColumnCount = 1;
@@ -1908,10 +2092,16 @@ namespace EplanEngineering.Runtime
                 string[] hmiNoteLines = hmiPlan != null ? ResolveHmiNoteLines(config, hmiPlan, doorLoc) : null;
                 bool hasHmiNoteBox = hmiPlan != null && hmiNoteLines != null && hmiNoteLines.Length > 0;
 
+                bool firstHasWideLeftOffset = pagePlan.Devices.Count > 0 &&
+                    (pagePlan.Devices[0].Spec.Kind == OperatorDeviceKind.PushButtonNO ||
+                     pagePlan.Devices[0].Spec.Kind == OperatorDeviceKind.PushButtonNC ||
+                     pagePlan.Devices[0].Spec.Kind == OperatorDeviceKind.IlluminatedButton ||
+                     pagePlan.Devices[0].Spec.Kind == OperatorDeviceKind.SelectorSwitch ||
+                     pagePlan.Devices[0].Spec.Kind == OperatorDeviceKind.EmergencyStop);
                 double leftBoxPad = pagePlan.Devices.Any(d =>
                     d.Spec.Kind == OperatorDeviceKind.HmiPanel || d.Spec.Kind == OperatorDeviceKind.PanelMeter)
                     ? 12.0 * grid
-                    : 8.0 * grid;
+                    : (firstHasWideLeftOffset ? 10.0 * grid : 8.0 * grid);
                 double rightBoxPad = 4.0 * grid;
 
                 // Compute grid-aligned column X coordinates via AutoColumns.
@@ -1991,11 +2181,36 @@ namespace EplanEngineering.Runtime
                     {
                         columns = AutoColumns(left, right, pagePlan.TotalColumns, grid, 4.0 * grid, maxPitch, 3.0 * grid);
                     }
+
+                    // Ensure col 0 leaves full leftBoxPad inside [left + grid, right - grid] so col 0 left labels
+                    // never cross the cyan dashed +doorLocation border on dense 7-10 column pages.
+                    double minSafeCol0 = left + grid + leftBoxPad;
+                    if (columns.Length > 0 && columns[0] < minSafeCol0 - 1e-6)
+                    {
+                        double safeLeftArg = minSafeCol0 - marginX;
+                        double safeRightArg = right - grid - rightBoxPad + marginX;
+                        if (safeRightArg - safeLeftArg >= 2.0 * marginX + Math.Max(0, pagePlan.TotalColumns - 1) * 4.0 * grid)
+                        {
+                            try
+                            {
+                                columns = AutoColumns(safeLeftArg, safeRightArg, pagePlan.TotalColumns, grid, minPitch, maxPitch, marginX);
+                            }
+                            catch (ArgumentException)
+                            {
+                                try
+                                {
+                                    columns = AutoColumns(safeLeftArg, safeRightArg, pagePlan.TotalColumns, grid, 4.0 * grid, maxPitch, marginX);
+                                }
+                                catch (ArgumentException) { }
+                            }
+                        }
+                    }
                 }
 
                 // Draw +doorLocation dashed native LocationBox enclosing all door-mounted devices and their left labels.
                 double doorBoxLeft = Math.Max(left + grid, columns[0] - leftBoxPad);
                 double doorBoxRight = Math.Min(right - grid, columns[columns.Length - 1] + rightBoxPad);
+                double colPitch = columns.Length >= 2 ? (columns[1] - columns[0]) : Math.Max(32.0, leftBoxPad);
                 AddDoorLocationBox(
                     page,
                     plant,
@@ -2042,24 +2257,27 @@ namespace EplanEngineering.Runtime
                         double xZero = columns[startCol + 1];
                         double boxLeft = columns[startCol] - 2.0 * grid;
                         double boxRight = columns[endCol] + 2.0 * grid;
+                        double hmiLeftAvail = Math.Max(16.0, (boxLeft - 5.5) - (doorBoxLeft + 4.0));
+                        string wrappedHmiDesc = WrapOperatorFuncText(dev.Description, hmiLeftAvail, 4, 6);
 
                         Function hmiMain = null;
                         if (spec.Kind == OperatorDeviceKind.HmiPanel)
                         {
                             hmiMain = TryPlaceHmiVendorMacro(
-                                page, config, dev, new PointD(boxLeft, boxBottom), new PointD(boxRight, boxTop));
+                                page, config, dev, new PointD(boxLeft, boxBottom), new PointD(boxRight, boxTop), wrappedHmiDesc);
                         }
                         if (hmiMain == null)
                         {
                             var box = AddDeviceBox(page, dev.DeviceTag, new PointD(boxLeft, boxBottom),
-                                new PointD(boxRight, boxTop), dev.Description, null, dev.ArticleVariant);
+                                new PointD(boxRight, boxTop), wrappedHmiDesc, null, dev.ArticleVariant);
                             AttachArticleSafely(box, spec.PartNumber, dev.ArticleVariant);
                             if (!String.IsNullOrWhiteSpace(spec.PartNumber))
                                 ShowArticlePartNr(box, new PointD(6.0, -4.0));
-                            ArrangeLeftLabels(box, boxLeft - box.Location.X - 5.5, (boxTop + boxBottom) / 2.0 - box.Location.Y + 5.0);
+                            ArrangeOperatorLeftLabels(
+                                box, boxLeft - box.Location.X - 5.5, (boxTop + boxBottom) / 2.0 - box.Location.Y + 5.0, wrappedHmiDesc);
                             hmiMain = box;
                         }
-                        PositionDeviceBoxCrossReferences(hmiMain, boxLeft, boxBottom, boxTop);
+                        PositionDeviceBoxCrossReferences(hmiMain, boxLeft, boxBottom, boxTop, CountTextLines(wrappedHmiDesc));
                         block.Functions.Add(hmiMain);
                         createdMainByTag[dev.DeviceTag] = hmiMain;
 
@@ -2069,7 +2287,7 @@ namespace EplanEngineering.Runtime
                                 new PointD(boxLeft + 2.0, boxBottom + 5.0), 1.5);
                         }
 
-                        // Positive (+24V) column with optional supply breaker.
+                        // Supply live/positive column with optional supply breaker.
                         block.Interruptions.Add(AddInterruptionUp(page, dev.PositiveNet, new PointD(xPos, topBusY)));
                         if (dev.HasSupplyBreaker)
                         {
@@ -2084,20 +2302,22 @@ namespace EplanEngineering.Runtime
                             ArrangeLeftLabels(brk, -5.0, 4.0);
                             block.Functions.Add(brk);
                             AddWireNumber(page, dev.PositiveNet, new PointD(xPos, (topBusY + breakerY) / 2.0));
-                            AddWireNumber(page, dev.ShortTag + "+24V", new PointD(xPos, (breakerY + upperTermY) / 2.0), "BU");
+                            AddWireNumber(page, FormatBreakerOutputWireLabel(dev),
+                                new PointD(xPos, (breakerY + upperTermY) / 2.0),
+                                FormatBreakerOutputWireColor(dev));
                         }
                         else
                         {
                             AddWireNumber(page, dev.PositiveNet, new PointD(xPos, (topBusY + upperTermY) / 2.0));
                         }
-                        placeUpperTerminal(xPos, dev.Terminals[0], TerminalKind.FeedThrough, dev.Description + " +");
+                        placeUpperTerminal(xPos, dev.Terminals[0], TerminalKind.FeedThrough, dev.Description + (dev.IsAcSupply ? " L" : " +"));
                         if (hasCable) upperCrossings.Add(new DoorCableCrossing(new PointD(xPos, upperCableY), cableState.NextCoreId(false)));
                         PlaceDeviceBoxPin(page, block, dev.DeviceTag, dev.SupplyPins[0], new PointD(xPos, boxTop), dev.DeviceTag + ":" + dev.SupplyPins[0]);
 
-                        // Zero (0V) column.
+                        // Supply neutral/0V column.
                         block.Interruptions.Add(AddInterruptionUp(page, dev.ZeroNet, new PointD(xZero, topBusY)));
                         AddWireNumber(page, dev.ZeroNet, new PointD(xZero, (topBusY + upperTermY) / 2.0));
-                        placeUpperTerminal(xZero, dev.Terminals[1], TerminalKind.FeedThrough, dev.Description + " -");
+                        placeUpperTerminal(xZero, dev.Terminals[1], TerminalKind.FeedThrough, dev.Description + (dev.IsAcSupply ? " N" : " -"));
                         if (hasCable) upperCrossings.Add(new DoorCableCrossing(new PointD(xZero, upperCableY), cableState.NextCoreId(false)));
                         PlaceDeviceBoxPin(page, block, dev.DeviceTag, dev.SupplyPins[1], new PointD(xZero, boxTop), dev.DeviceTag + ":" + dev.SupplyPins[1]);
 
@@ -2121,15 +2341,25 @@ namespace EplanEngineering.Runtime
                             double x = columns[startCol + t];
                             string tierNet = dev.TierNets[t];
                             string tierLabel = dev.TierLabels[t];
-                            string lampDesc = String.IsNullOrWhiteSpace(tierLabel)
-                                ? dev.Description
-                                : dev.Description + " " + tierLabel;
                             bool isMain = t == 0;
+                            double tierAvail = ComputeLeftLabelWidthBudget(columns, startCol + t, -4.5, doorBoxLeft, colPitch);
+                            string lampDesc;
+                            if (isMain)
+                            {
+                                lampDesc = WrapOperatorFuncText(dev.Description, tierAvail, 4, 6);
+                            }
+                            else
+                            {
+                                string conciseTier = !String.IsNullOrWhiteSpace(tierLabel)
+                                    ? tierLabel
+                                    : ("T" + (t + 1).ToString(CultureInfo.InvariantCulture));
+                                lampDesc = WrapOperatorFuncText(conciseTier, tierAvail, 2, 3);
+                            }
                             string commonPinName = (dev.TierCommonPins != null && t < dev.TierCommonPins.Length)
                                 ? dev.TierCommonPins[t]
                                 : dev.CommonPin;
                             var lamp = AddPilotLamp(page, dev.DeviceTag, new PointD(x, deviceY),
-                                isMain ? dev.Description : lampDesc,
+                                lampDesc,
                                 null, new[] { dev.TierPins[t], commonPinName }, 0, isMain, dev.ArticleVariant);
                             if (isMain)
                             {
@@ -2140,7 +2370,9 @@ namespace EplanEngineering.Runtime
                             }
                             AlignHorizontalToPin(lamp, 0, x);
                             if (isMain)
-                                ArrangeLeftLabels(lamp, -4.5, 4.0);
+                                ArrangeOperatorLeftLabels(lamp, -4.5, 4.0, lampDesc);
+                            else
+                                ArrangeAuxLeftText(lamp, -4.5, 1.2, 1.5);
                             block.Functions.Add(lamp);
                             block.Ports[dev.DeviceTag + ":" + dev.TierPins[t]] = new PointD(x, deviceY);
 
@@ -2174,13 +2406,15 @@ namespace EplanEngineering.Runtime
                     {
                         double x = columns[startCol];
                         bool nc = spec.Kind == OperatorDeviceKind.PushButtonNC;
+                        double btnAvail = ComputeLeftLabelWidthBudget(columns, startCol, -12.0, doorBoxLeft, colPitch);
+                        string wrappedBtnDesc = WrapOperatorFuncText(dev.Description, btnAvail, 4, 6);
                         var btn = AddPushButton(page, dev.DeviceTag, new PointD(x, deviceY), nc,
-                            dev.Description, null, dev.ContactPins, 0, dev.ArticleVariant);
+                            wrappedBtnDesc, null, dev.ContactPins, 0, dev.ArticleVariant);
                         AttachArticleSafely(btn, spec.PartNumber, dev.ArticleVariant);
                         if (!String.IsNullOrWhiteSpace(spec.PartNumber))
                             ShowArticlePartNr(btn, new PointD(6.0, -4.0));
                         AlignHorizontalToPin(btn, 0, x);
-                        ArrangeLeftLabels(btn, -12.0, 4.5);
+                        ArrangeOperatorLeftLabels(btn, -12.0, 4.5, wrappedBtnDesc);
                         block.Functions.Add(btn);
                         createdMainByTag[dev.DeviceTag] = btn;
 
@@ -2199,13 +2433,15 @@ namespace EplanEngineering.Runtime
                     {
                         double x = columns[startCol];
                         string lampText = FormatLampCaption(dev.Description, spec.LampColor);
-                        var lamp = AddPilotLamp(page, dev.DeviceTag, new PointD(x, deviceY), lampText,
+                        double lampAvail = ComputeLeftLabelWidthBudget(columns, startCol, -4.5, doorBoxLeft, colPitch);
+                        string wrappedLampText = WrapOperatorFuncText(lampText, lampAvail, 4, 6);
+                        var lamp = AddPilotLamp(page, dev.DeviceTag, new PointD(x, deviceY), wrappedLampText,
                             null, dev.LampPins, 0, true, dev.ArticleVariant);
                         AttachArticleSafely(lamp, spec.PartNumber, dev.ArticleVariant);
                         if (!String.IsNullOrWhiteSpace(spec.PartNumber))
                             ShowArticlePartNr(lamp, new PointD(6.0, -4.0));
                         AlignHorizontalToPin(lamp, 0, x);
-                        ArrangeLeftLabels(lamp, -4.5, 4.0);
+                        ArrangeOperatorLeftLabels(lamp, -4.5, 4.0, wrappedLampText);
                         block.Functions.Add(lamp);
                         createdMainByTag[dev.DeviceTag] = lamp;
 
@@ -2225,15 +2461,17 @@ namespace EplanEngineering.Runtime
                         double xBtn = columns[startCol];
                         double xLamp = columns[startCol + 1];
                         string lampText = FormatLampCaption(dev.Description + " 指示", spec.LampColor);
+                        double btnAvail = ComputeLeftLabelWidthBudget(columns, startCol, -12.0, doorBoxLeft, colPitch);
+                        string wrappedBtnDesc = WrapOperatorFuncText(dev.Description, btnAvail, 4, 6);
 
                         // Column 1: Main pushbutton NO contact (owns article).
                         var btn = AddPushButton(page, dev.DeviceTag, new PointD(xBtn, deviceY), false,
-                            dev.Description, null, dev.ContactPins, 0, dev.ArticleVariant);
+                            wrappedBtnDesc, null, dev.ContactPins, 0, dev.ArticleVariant);
                         AttachArticleSafely(btn, spec.PartNumber, dev.ArticleVariant);
                         if (!String.IsNullOrWhiteSpace(spec.PartNumber))
                             ShowArticlePartNr(btn, new PointD(6.0, -4.0));
                         AlignHorizontalToPin(btn, 0, xBtn);
-                        ArrangeLeftLabels(btn, -12.0, 4.5);
+                        ArrangeOperatorLeftLabels(btn, -12.0, 4.5, wrappedBtnDesc);
                         block.Functions.Add(btn);
                         createdMainByTag[dev.DeviceTag] = btn;
 
@@ -2249,10 +2487,15 @@ namespace EplanEngineering.Runtime
                         block.Ports[dev.DeviceTag + ":DI"] = new PointD(xBtn, bottomBusY);
 
                         // Column 2: Auxiliary integrated lamp under same DeviceTag (IsMainFunction = false).
-                        var lamp = AddPilotLamp(page, dev.DeviceTag, new PointD(xLamp, deviceY), lampText,
+                        double auxLampAvail = ComputeLeftLabelWidthBudget(columns, startCol + 1, -4.5, doorBoxLeft, colPitch);
+                        string auxLampDesc = EstimateTextWidthMm(lampText, 2.0) > auxLampAvail
+                            ? FormatLampCaption("指示灯", spec.LampColor)
+                            : lampText;
+                        auxLampDesc = WrapOperatorFuncText(auxLampDesc, auxLampAvail, 3, 4);
+                        var lamp = AddPilotLamp(page, dev.DeviceTag, new PointD(xLamp, deviceY), auxLampDesc,
                             null, dev.LampPins, 0, false, dev.ArticleVariant);
                         AlignHorizontalToPin(lamp, 0, xLamp);
-                        ArrangeLeftLabels(lamp, -4.5, 4.0);
+                        ArrangeOperatorLeftLabels(lamp, -4.5, 4.0, auxLampDesc);
                         block.Functions.Add(lamp);
 
                         block.Interruptions.Add(AddInterruptionUp(page, dev.LampTopNet, new PointD(xLamp, topBusY)));
@@ -2274,16 +2517,18 @@ namespace EplanEngineering.Runtime
                     {
                         bool isEstop = spec.Kind == OperatorDeviceKind.EmergencyStop;
                         double x1 = columns[startCol];
+                        double c1Avail = ComputeLeftLabelWidthBudget(columns, startCol, -12.0, doorBoxLeft, colPitch);
+                        string wrappedC1Desc = WrapOperatorFuncText(dev.Description, c1Avail, 4, 6);
                         Function contact1 = isEstop
-                            ? AddEmergencyStop(page, dev.DeviceTag, new PointD(x1, deviceY), dev.Description,
+                            ? AddEmergencyStop(page, dev.DeviceTag, new PointD(x1, deviceY), wrappedC1Desc,
                                 null, dev.ContactPins, 0, true, dev.ArticleVariant)
-                            : PlaceSelectorContact(page, dev.DeviceTag, new PointD(x1, deviceY), dev.Description,
+                            : PlaceSelectorContact(page, dev.DeviceTag, new PointD(x1, deviceY), wrappedC1Desc,
                                 null, dev.ContactPins, true, dev.ArticleVariant);
                         AttachArticleSafely(contact1, spec.PartNumber, dev.ArticleVariant);
                         if (!String.IsNullOrWhiteSpace(spec.PartNumber))
                             ShowArticlePartNr(contact1, new PointD(6.0, -4.0));
                         AlignHorizontalToPin(contact1, 0, x1);
-                        ArrangeLeftLabels(contact1, -12.0, 4.5);
+                        ArrangeOperatorLeftLabels(contact1, -12.0, 4.5, wrappedC1Desc);
                         block.Functions.Add(contact1);
                         createdMainByTag[dev.DeviceTag] = contact1;
 
@@ -2301,12 +2546,18 @@ namespace EplanEngineering.Runtime
                         if (!String.IsNullOrWhiteSpace(dev.SecondDiNet))
                         {
                             double x2 = columns[startCol + 1];
+                            double c2Avail = ComputeLeftLabelWidthBudget(columns, startCol + 1, -12.0, doorBoxLeft, colPitch);
+                            string rawC2 = isEstop ? (dev.Description + " 通道2") : (dev.Description + " 挡位2");
+                            string c2Desc = EstimateTextWidthMm(rawC2, 2.0) > c2Avail
+                                ? (isEstop ? "急停 通道2" : "选择 挡位2")
+                                : rawC2;
+                            c2Desc = WrapOperatorFuncText(c2Desc, c2Avail, 3, 4);
                             Function contact2 = isEstop
-                                ? AddContactNC(page, dev.DeviceTag, new PointD(x2, deviceY), dev.Description + " 通道2", dev.SecondContactPins, 0)
-                                : PlaceSelectorContact(page, dev.DeviceTag, new PointD(x2, deviceY), dev.Description + " 挡位2",
+                                ? AddContactNC(page, dev.DeviceTag, new PointD(x2, deviceY), c2Desc, dev.SecondContactPins, 0)
+                                : PlaceSelectorContact(page, dev.DeviceTag, new PointD(x2, deviceY), c2Desc,
                                     null, dev.SecondContactPins, false, dev.ArticleVariant);
                             AlignHorizontalToPin(contact2, 0, x2);
-                            ArrangeLeftLabels(contact2, -12.0, 4.5);
+                            ArrangeOperatorLeftLabels(contact2, -12.0, 4.5, c2Desc);
                             block.Functions.Add(contact2);
 
                             block.Interruptions.Add(AddInterruptionUp(page, dev.PositiveNet, new PointD(x2, topBusY)));
@@ -2388,6 +2639,106 @@ namespace EplanEngineering.Runtime
                 return block;
             }
 
+            private static int CountTextLines(string text)
+            {
+                if (String.IsNullOrEmpty(text)) return 1;
+                string normalized = text.Replace("\r\n", "\n").Replace('\r', '\n');
+                int lines = 1;
+                for (int i = 0; i < normalized.Length; i++)
+                    if (normalized[i] == '\n') lines++;
+                return lines;
+            }
+
+            private static bool IsOperatorLeftLabelProperty(int propId)
+            {
+                return propId == 20005 || propId == 20006 || propId == 20009 || propId == 20010 || propId == 20012 ||
+                       propId == 20011 || propId == 20031 || propId == 20100 || propId == 20101 || propId == 20106;
+            }
+
+            private static double ComputeLeftLabelWidthBudget(
+                double[] columns,
+                int colIndex,
+                double leftOffset,
+                double doorBoxLeft,
+                double colPitch)
+            {
+                double labelRightX = columns[colIndex] + leftOffset;
+                double leftLimitX = colIndex == 0
+                    ? (doorBoxLeft + 3.0)
+                    : (columns[colIndex - 1] + 5.0);
+                // Actual rendered left-label font is 1.6 mm while WrapOperatorFuncText wraps at 2.0 mm (1.25x margin),
+                // so scaling the physical boundary by 1.12 still keeps rendered text <= 0.896 * byBoundary strictly clear.
+                double byBoundary = (labelRightX - leftLimitX) * 1.12;
+                double byPitch = colPitch - 10.0;
+                double upper = Math.Min(byPitch, byBoundary);
+                double floor = byBoundary < 16.0 ? Math.Max(8.0, byBoundary) : 16.0;
+                return Math.Max(floor, upper);
+            }
+
+            private static string WrapOperatorFuncText(
+                string text,
+                double maxWidthMm,
+                int preferredMaxLines = 4,
+                int hardMaxLines = 6)
+            {
+                if (String.IsNullOrWhiteSpace(text)) return text ?? "";
+                string wrapped = WrapTextToWidth(text, maxWidthMm, 2.0, preferredMaxLines);
+                if (EstimateTextWidthMm(wrapped, 2.0) <= maxWidthMm)
+                    return wrapped;
+                wrapped = WrapTextToWidth(text, maxWidthMm, 2.0, hardMaxLines);
+                if (EstimateTextWidthMm(wrapped, 2.0) <= maxWidthMm)
+                    return wrapped;
+                string[] lines = wrapped.Replace("\r\n", "\n").Replace('\r', '\n').Split('\n');
+                for (int i = 0; i < lines.Length; i++)
+                {
+                    if (EstimateTextWidthMm(lines[i], 2.0) > maxWidthMm)
+                        lines[i] = FitTextToSingleLineWidth(lines[i], maxWidthMm, 2.0);
+                }
+                return String.Join("\n", lines);
+            }
+
+            private static void ArrangeOperatorLeftLabels(
+                Function function,
+                double left,
+                double top,
+                string wrappedDesc,
+                double spacing = 2.8,
+                double height = 1.6)
+            {
+                ArrangeLeftLabels(function, left, top, spacing, height);
+                int lines = CountTextLines(wrappedDesc);
+                if (lines > 1 && function != null)
+                {
+                    double targetPartY = top - (1 + lines) * spacing;
+                    foreach (var pp in function.PropertyPlacements)
+                    {
+                        if (pp != null && pp.IsValid && pp.DisplayedProperty.AsInt == 20100)
+                        {
+                            pp.Location = new PointD(left, targetPartY);
+                        }
+                    }
+                }
+            }
+
+            private static void ArrangeAuxLeftText(
+                Function function,
+                double left,
+                double top,
+                double height = 1.5)
+            {
+                if (function == null || !function.IsValid) return;
+                if (!function.UseLocalPropertyPlacements) function.SwitchLocalPropertyPlacements(true);
+                foreach (var old in function.PropertyPlacements.Where(p =>
+                    p != null && p.IsValid && IsOperatorLeftLabelProperty(p.DisplayedProperty.AsInt)).ToArray())
+                    old.Remove();
+                EplanApiToolkit.AppendProperty(
+                    function,
+                    Properties.Function.FUNC_TEXT,
+                    new PointD(left, top),
+                    height,
+                    G.TextBase.JustificationType.TopRight);
+            }
+
             private static bool IsCrossReferencePropertyId(int propId)
             {
                 return propId == 20017 || propId == 20018 || propId == 20039 ||
@@ -2398,10 +2749,11 @@ namespace EplanEngineering.Runtime
                 Function host,
                 double boxLeft,
                 double boxBottom,
-                double boxTop)
+                double boxTop,
+                int funcTextLines = 1)
             {
                 if (host == null || !host.IsValid) return;
-                host.SwitchLocalPropertyPlacements(true);
+                if (!host.UseLocalPropertyPlacements) host.SwitchLocalPropertyPlacements(true);
 
                 double refLeft = boxLeft;
                 try
@@ -2417,7 +2769,9 @@ namespace EplanEngineering.Runtime
                 catch (BaseException) { }
 
                 double targetX = refLeft - host.Location.X - 5.5;
-                double baseY = (boxTop + boxBottom) / 2.0 - host.Location.Y - 4.0;
+                int clampedLines = funcTextLines < 1 ? 1 : funcTextLines;
+                double relY = Math.Min(-4.0, 5.0 - (2 + clampedLines) * 2.8);
+                double baseY = (boxTop + boxBottom) / 2.0 - host.Location.Y + relY;
                 int visibleRow = 0;
                 int positionedCount = 0;
                 var existing = host.PropertyPlacements.ToArray();
@@ -2461,7 +2815,8 @@ namespace EplanEngineering.Runtime
                 OperatorDoorConfig config,
                 SchematicDevicePlan dev,
                 PointD boxBottomLeft,
-                PointD boxTopRight)
+                PointD boxTopRight,
+                string wrappedDescription = null)
             {
                 string candidate = null;
                 if (!String.IsNullOrWhiteSpace(config.HmiMacroPath))
@@ -2530,8 +2885,9 @@ namespace EplanEngineering.Runtime
                     host.IsMainFunction = true;
                     host.VisibleName = ShortVisibleTag(dev.DeviceTag);
                     if (host.Name != dev.DeviceTag) host.Name = dev.DeviceTag;
-                    if (!String.IsNullOrWhiteSpace(dev.Description))
-                        host.Properties.FUNC_TEXT = Localized(dev.Description);
+                    string macroDesc = !String.IsNullOrWhiteSpace(wrappedDescription) ? wrappedDescription : dev.Description;
+                    if (!String.IsNullOrWhiteSpace(macroDesc))
+                        host.Properties.FUNC_TEXT = Localized(macroDesc);
                     AttachArticleSafely(host, dev.Spec.PartNumber, dev.ArticleVariant);
                     return host;
                 }
@@ -2645,12 +3001,21 @@ namespace EplanEngineering.Runtime
                     mech.CutoutWidthMm,
                     mech.CutoutHeightMm,
                     config.DoorLayoutPage);
+                string supplyHeading;
+                if (hmiPlan.Is24VdcSupply)
+                    supplyHeading = "24V 供电";
+                else if (!String.IsNullOrWhiteSpace(hmiPlan.SupplyVoltageLabel))
+                    supplyHeading = hmiPlan.SupplyVoltageLabel + " 供电";
+                else if (hmiPlan.IsAcSupply)
+                    supplyHeading = "交流供电";
+                else
+                    supplyHeading = "电源供电";
                 return new[]
                 {
                     "· 设备型号：" + model,
                     "· 固定 IP：" + ip,
                     "· 柜门线缆：" + cable,
-                    "· 24V 供电：" + powerBranch,
+                    "· " + supplyHeading + "：" + powerBranch,
                     "· 安装开孔：" + cutout
                 };
             }
@@ -2710,6 +3075,8 @@ namespace EplanEngineering.Runtime
                         OriginYPaper = verified[1],
                         WidthPaper = verified[2] - verified[0],
                         HeightPaper = verified[3] - verified[1],
+                        SheetWidthPaper = paper.X,
+                        SheetHeightPaper = paper.Y,
                         HasVerifiedBounds = true
                     };
                 }
@@ -2724,6 +3091,8 @@ namespace EplanEngineering.Runtime
                     OriginYPaper = bottomMargin,
                     WidthPaper = Math.Max(100.0, paper.X - leftMargin - rightMargin),
                     HeightPaper = Math.Max(80.0, paper.Y - bottomMargin - topMargin),
+                    SheetWidthPaper = paper.X,
+                    SheetHeightPaper = paper.Y,
                     HasVerifiedBounds = false
                 };
             }
@@ -3203,12 +3572,64 @@ namespace EplanEngineering.Runtime
                 return null;
             }
 
+            private static string ResolveDoorCutoutCalloutText(
+                PlannedDoorCutout cutout,
+                double minRowPitchMm,
+                int colIndexInRow,
+                double availGapBelowMm,
+                int scale,
+                out double offsetBelowModel,
+                out double fontHeightModel)
+            {
+                offsetBelowModel = 1.2 * scale;
+                fontHeightModel = 1.05 * scale;
+                if (cutout == null || String.IsNullOrWhiteSpace(cutout.CutoutCallout))
+                    return "";
+
+                double pitchPaper = scale > 0 ? minRowPitchMm / scale : Double.PositiveInfinity;
+                if (pitchPaper >= 9.0)
+                    return cutout.CutoutCallout;
+
+                string compact;
+                if (cutout.CutoutShape == DoorCutoutShape.Circular)
+                    compact = String.Format(CultureInfo.InvariantCulture, "Ø{0:0.##}", cutout.CutoutWidthMm);
+                else if (cutout.CutoutShape == DoorCutoutShape.Rectangular)
+                    compact = String.Format(CultureInfo.InvariantCulture, "{0:0.##}×{1:0.##}", cutout.CutoutWidthMm, cutout.CutoutHeightMm);
+                else
+                    compact = cutout.CutoutCallout;
+
+                if (pitchPaper < 6.0)
+                {
+                    fontHeightModel = 0.88 * scale;
+                    if ((colIndexInRow % 2) == 1)
+                    {
+                        double desiredStagger = 1.7 * scale;
+                        if (!Double.IsPositiveInfinity(availGapBelowMm))
+                            desiredStagger = Math.Min(desiredStagger, Math.Max(0.6 * scale, availGapBelowMm - fontHeightModel - 0.25 * scale));
+                        offsetBelowModel = desiredStagger;
+                    }
+                    else
+                    {
+                        offsetBelowModel = 0.6 * scale;
+                    }
+                }
+                else
+                {
+                    fontHeightModel = 0.95 * scale;
+                }
+
+                return compact;
+            }
+
             private static void DrawDoorCutoutAndCallout(
                 Page page,
                 PlannedDoorCutout cutout,
                 double absCenterX,
                 double absCenterY,
-                int scale)
+                int scale,
+                double minRowPitchMm,
+                int colIndexInRow,
+                double availGapBelowMm)
             {
                 if (cutout.CutoutShape == DoorCutoutShape.Rectangular)
                 {
@@ -3242,10 +3663,15 @@ namespace EplanEngineering.Runtime
                     DrawCenterLine(page, new PointD(absCenterX, absCenterY - ext), new PointD(absCenterX, absCenterY + ext));
                 }
 
-                if (!String.IsNullOrWhiteSpace(cutout.CutoutCallout))
+                double offsetBelowModel;
+                double fontHeightModel;
+                string calloutText = ResolveDoorCutoutCalloutText(
+                    cutout, minRowPitchMm, colIndexInRow, availGapBelowMm, scale,
+                    out offsetBelowModel, out fontHeightModel);
+                if (!String.IsNullOrWhiteSpace(calloutText))
                 {
-                    double textY = absCenterY - cutout.FaceHeightMm / 2.0 - 1.2 * scale;
-                    var callout = AddZoneLabel(page, cutout.CutoutCallout, new PointD(absCenterX, textY), 1.05 * scale);
+                    double textY = absCenterY - cutout.FaceHeightMm / 2.0 - offsetBelowModel;
+                    var callout = AddZoneLabel(page, calloutText, new PointD(absCenterX, textY), fontHeightModel);
                     callout.Justification = G.TextBase.JustificationType.TopCenter;
                 }
             }
@@ -3324,7 +3750,8 @@ namespace EplanEngineering.Runtime
                 for (int i = 0; i < config.Devices.Length; i++)
                     specByTag[config.Devices[i].DeviceTag.Trim()] = config.Devices[i];
 
-                var prePlan = PlanDoorLayout(config, 260.0, 180.0);
+                var initialMetrics = MeasureProjectFrameMetrics(project);
+                var prePlan = PlanDoorLayoutWithMetrics(config, initialMetrics);
                 var macroCache = new Dictionary<string, ResolvedDoorMacro>(StringComparer.OrdinalIgnoreCase);
                 var missingDoorMacros = new List<string>();
                 var missingDoorMacroSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -3388,23 +3815,54 @@ namespace EplanEngineering.Runtime
                     1.0);
 
                 var frameMetrics = MeasureFramePaperArea(doorPage);
-                renderedPlan = PlanDoorLayout(config, frameMetrics.WidthPaper, frameMetrics.HeightPaper);
+                try
+                {
+                    renderedPlan = PlanDoorLayoutWithMetrics(config, frameMetrics);
+                }
+                catch
+                {
+                    if (doorPage != null && doorPage.IsValid) doorPage.Remove();
+                    throw;
+                }
                 int scale = renderedPlan.Scale;
                 doorPage.Properties.PAGE_SCALE = scale;
 
+                double frameTopPaper = frameMetrics.OriginYPaper + frameMetrics.HeightPaper;
+                double frameTopModel = frameTopPaper * scale;
+                double safeBottomPaper, minDoorBottomPaper, maxDoorTopPaper, availPaperH;
+                ComputeDoorVerticalEnvelope(
+                    frameMetrics, out safeBottomPaper, out minDoorBottomPaper, out maxDoorTopPaper, out availPaperH);
+                double doorPaperH = config.DoorHeightMm / scale;
+                double doorBottomPaper = availPaperH >= doorPaperH
+                    ? minDoorBottomPaper + (availPaperH - doorPaperH) * 0.5
+                    : Math.Max(frameMetrics.OriginYPaper + 10.0, maxDoorTopPaper - doorPaperH);
+
                 double doorOriginX = renderedPlan.OriginX + frameMetrics.OriginXPaper * scale;
-                double doorOriginY = renderedPlan.OriginY + frameMetrics.OriginYPaper * scale;
+                double doorOriginY = doorBottomPaper * scale;
                 double legendAnchorX = renderedPlan.LegendX + frameMetrics.OriginXPaper * scale;
-                double legendAnchorY = renderedPlan.LegendY + frameMetrics.OriginYPaper * scale;
+                double legendAnchorY = Math.Min(frameTopPaper - 23.0, (doorOriginY + config.DoorHeightMm) / scale) * scale;
 
                 renderedPlan.OriginX = doorOriginX;
                 renderedPlan.OriginY = doorOriginY;
                 renderedPlan.LegendX = legendAnchorX;
                 renderedPlan.LegendY = legendAnchorY;
 
+                // Compute subtitle Y before placing sheet header so tall doors never collide with headerLbl.
+                double subtitleY = Math.Min(
+                    doorOriginY + config.DoorHeightMm + 3.0 * scale,
+                    frameTopModel - 18.5 * scale);
+                double subtitleTopPaper = subtitleY / scale + 1.65;
+                double headerBottomPaper = frameTopPaper - 12.5 - 1.85;
+                double headerAnchorX = (frameMetrics.OriginXPaper + 13.0) * scale;
+                if (subtitleTopPaper > headerBottomPaper - 1.0)
+                {
+                    double rightZoneX = Math.Max(legendAnchorX, doorOriginX + config.DoorWidthMm + 4.0 * scale);
+                    double maxHeaderX = (frameMetrics.OriginXPaper + frameMetrics.WidthPaper - 13.0) * scale;
+                    if (rightZoneX < maxHeaderX - 40.0 * scale)
+                        headerAnchorX = rightZoneX;
+                }
+
                 // R05 top sheet header caption in sheet coordinates (>= 8.8 mm left/top PDF margin > 8.0 mm gate).
-                double frameTopPaper = frameMetrics.OriginYPaper + frameMetrics.HeightPaper;
-                double frameTopModel = frameTopPaper * scale;
                 string sheetHeader = String.Format(
                     CultureInfo.InvariantCulture,
                     "+{0} 柜门正面布置与开孔加工图（1:{1} · 门板 {2:0.##}×{3:0.##} mm · 原生 2D 部件与 4 列清单）",
@@ -3412,7 +3870,7 @@ namespace EplanEngineering.Runtime
                 var headerLbl = AddZoneLabel(
                     doorPage,
                     sheetHeader,
-                    new PointD((frameMetrics.OriginXPaper + 13.0) * scale, frameTopModel - 12.5 * scale),
+                    new PointD(headerAnchorX, frameTopModel - 12.5 * scale),
                     1.85 * scale);
                 headerLbl.Justification = G.TextBase.JustificationType.TopLeft;
 
@@ -3445,9 +3903,6 @@ namespace EplanEngineering.Runtime
                 string subtitle = String.Format(CultureInfo.InvariantCulture,
                     "+{0} 柜门正面布置与开孔图 ({1:0.##}×{2:0.##} mm  1:{3})",
                     doorLoc, config.DoorWidthMm, config.DoorHeightMm, scale);
-                double subtitleY = Math.Min(
-                    doorOriginY + config.DoorHeightMm + 3.0 * scale,
-                    frameTopModel - 18.5 * scale);
                 var subLabel = AddZoneLabel(
                     doorPage,
                     subtitle,
@@ -3556,11 +4011,14 @@ namespace EplanEngineering.Runtime
                     ap.Name = cutout.DeviceTag;
                     ap.IsMainFunction = false;
 
-                    // Sync FUNC_TEXT (20011) across both door PANP and main schematic function.
-                    var localizedDesc = Localized(description);
+                    // Fit single-line PANP FUNC_TEXT to Col 3 (78 mm @ 1.50 mm font -> <= 73 mm) so /805 legend never bleeds into 类型号.
+                    // Preserve wrapped multi-line FUNC_TEXT on schematic main functions freshly created in RenderSchematicPage;
+                    // sync onto pre-existing schematic main functions only in door-only mode or when empty.
+                    string fittedLegendDesc = FitTextToSingleLineWidth(description, 73.0, 1.50);
+                    var localizedDesc = Localized(fittedLegendDesc);
                     ap.Properties.FUNC_TEXT = localizedDesc;
                     var mainFn = FindProjectMainFunction(project, cutout.DeviceTag, createdMainByTag);
-                    if (mainFn != null)
+                    if (mainFn != null && (!createdMainByTag.ContainsKey(cutout.DeviceTag) || mainFn.Properties.FUNC_TEXT.IsEmpty))
                         mainFn.Properties.FUNC_TEXT = localizedDesc;
 
                     AttachArticleSafely(ap, partNr, partVar);
@@ -3578,7 +4036,38 @@ namespace EplanEngineering.Runtime
                         },
                         img => IsBadDoorImage(img, project, macro.Directory));
 
-                    DrawDoorCutoutAndCallout(doorPage, cutout, absCenterX, absCenterY, scale);
+                    // Compute horizontal neighbor pitch and below-row vertical gap for dense callout spacing.
+                    var sameRow = renderedPlan.Cutouts
+                        .Where(c => Math.Abs(c.CenterYMm - cutout.CenterYMm) <= 1.0)
+                        .OrderBy(c => c.CenterXMm)
+                        .ToArray();
+                    int colIdxInRow = 0;
+                    double minRowPitch = Double.PositiveInfinity;
+                    for (int sIdx = 0; sIdx < sameRow.Length; sIdx++)
+                    {
+                        if (Object.ReferenceEquals(sameRow[sIdx], cutout))
+                        {
+                            colIdxInRow = sIdx;
+                            if (sIdx > 0)
+                                minRowPitch = Math.Min(minRowPitch, Math.Abs(sameRow[sIdx].CenterXMm - sameRow[sIdx - 1].CenterXMm));
+                            if (sIdx + 1 < sameRow.Length)
+                                minRowPitch = Math.Min(minRowPitch, Math.Abs(sameRow[sIdx + 1].CenterXMm - sameRow[sIdx].CenterXMm));
+                            break;
+                        }
+                    }
+                    double cutoutBottomLocal = cutout.CenterYMm - cutout.FaceHeightMm / 2.0;
+                    double availGapBelow = Double.PositiveInfinity;
+                    for (int oIdx = 0; oIdx < renderedPlan.Cutouts.Length; oIdx++)
+                    {
+                        var other = renderedPlan.Cutouts[oIdx];
+                        if (other.CenterYMm >= cutout.CenterYMm - 1.0) continue;
+                        double otherTopLocal = other.CenterYMm + other.FaceHeightMm / 2.0;
+                        double gap = cutoutBottomLocal - otherTopLocal;
+                        if (gap > 0.0 && gap < availGapBelow)
+                            availGapBelow = gap;
+                    }
+
+                    DrawDoorCutoutAndCallout(doorPage, cutout, absCenterX, absCenterY, scale, minRowPitch, colIdxInRow, availGapBelow);
                     doorPlacements.Add(ap);
                 }
 
@@ -3591,7 +4080,6 @@ namespace EplanEngineering.Runtime
 
                 // Embed right-side STANDARD_PANEL_4COL 4-column legend strictly inside >= 13.0 mm sheet margins (>= 9.19 mm PDF).
                 double rightBoxLeftModel = Math.Max(legendAnchorX, doorOriginX + config.DoorWidthMm + 4.0 * scale);
-                double safeBottomPaper = Math.Max(frameMetrics.OriginYPaper + 13.0, 55.0);
                 double legendBottomPaper = frameTopPaper - 18.0;
                 double noteBoxLeftModel = rightBoxLeftModel;
                 if (doorPlacements.Count > 0 && !String.IsNullOrWhiteSpace(config.LegendForm))
@@ -3648,7 +4136,7 @@ namespace EplanEngineering.Runtime
                     ClampEmbeddedDoorLegendToMargins(
                         doorPage,
                         beforeLegendIds,
-                        doorOriginX + config.DoorWidthMm + 3.0 * scale,
+                        doorOriginX + config.DoorWidthMm + 2.0 * scale,
                         (frameMetrics.OriginXPaper + frameMetrics.WidthPaper - 13.0) * scale,
                         safeBottomPaper * scale,
                         (frameTopPaper - 13.0) * scale);
@@ -3798,7 +4286,7 @@ namespace EplanEngineering.Runtime
                 double headerBandPaper = 6.5;
                 double lineStepPaper = 4.2;
                 double targetPaperH = headerBandPaper + lines.Length * lineStepPaper + 3.5;
-                double boxBottomPaper = Math.Max(frameMetrics.OriginYPaper + 13.0, 55.0);
+                double boxBottomPaper = ComputeSafeBottomPaper(frameMetrics);
                 double maxBoxTopPaper = legendBottomPaper - 4.0;
                 if (maxBoxTopPaper - boxBottomPaper < 14.0) return;
 

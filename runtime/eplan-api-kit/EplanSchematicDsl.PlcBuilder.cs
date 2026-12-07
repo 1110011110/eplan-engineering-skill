@@ -47,6 +47,7 @@ namespace EplanEngineering.Runtime
             public string PositiveSignalNet;
             public string NegativeSignalNet;
             public string ThirdSignalNet;
+            public string DataType = "INT";
             public string ArticleVariant = "1";
             public double GridMm = 4;
             public double LanePitchMm = 12;
@@ -111,6 +112,7 @@ namespace EplanEngineering.Runtime
             public string SensorPositiveNet;
             public string SensorZeroNet;
             public string[] RelayContactPins;
+            public string DataType;
             public string FieldPartVariant = "1";
         }
 
@@ -154,6 +156,8 @@ namespace EplanEngineering.Runtime
             public bool PlacePowerPinsOnRight { get; set; }
             public string UpperZoneCaption { get; set; }
             public string LowerZoneCaption { get; set; }
+            public PlcChannelRole[] AllowedRoles;
+            public bool AllowMixedIoOverride;
             public PlcPowerPinSpec[] PowerPins;
             public PlcChannelSpec[] Channels;
         }
@@ -471,7 +475,8 @@ namespace EplanEngineering.Runtime
             }
 
             private static Function PlacePlcConnectionPoint(Page page, string plcTag, PointD pinAt, bool upper,
-                string plug, string pin, short group, short kind, string address, string dataType, string description)
+                string plug, string pin, short group, short kind, string address, string dataType, string description,
+                double columnPitchMm = 28.0)
             {
                 int variant = upper ? 0 : 2;
                 var f = PlaceDevice(page, plcTag, "SPECIAL", "PLCCP", variant, pinAt, description, main: false);
@@ -493,26 +498,43 @@ namespace EplanEngineering.Runtime
                 foreach (var existing in f.PropertyPlacements.ToArray())
                     existing.IsVisible = false;
 
-                // Strictly inset inside the PLCC box away from the edge connection-point marker.
+                // Strictly inset inside the PLCC box away from the edge connection-point marker,
+                // shrinking long symbolic/tag addresses to fit inside columnPitchMm so adjacent labels never collide.
+                double maxLabelW = Math.Max(10.0, columnPitchMm - 3.0);
                 double row1Y = offset.Y + (upper ? -5.0 : 11.0);
                 double row2Y = offset.Y + (upper ? -8.5 : 7.5);
+                double row1H = 1.4;
                 if (!String.IsNullOrWhiteSpace(plug))
                 {
+                    double plugW = EstimateCaptionWidthMm(plug.Trim(), row1H);
+                    double pinW = EstimateCaptionWidthMm(pin.Trim(), row1H);
+                    double halfBudget = Math.Max(5.0, (maxLabelW - 2.4) / 2.0);
+                    double maxHalf = Math.Max(plugW, pinW);
+                    if (maxHalf > halfBudget && maxHalf > Tolerance)
+                        row1H = Math.Max(0.95, Math.Min(1.4, row1H * (halfBudget / maxHalf)));
                     EplanApiToolkit.AppendProperty(f, Properties.Function.FUNC_PLCPLUG_DESIGNATION_MANUAL,
-                        new PointD(offset.X - 1.2, row1Y), 1.4, G.TextBase.JustificationType.TopRight);
+                        new PointD(offset.X - 1.2, row1Y), row1H, G.TextBase.JustificationType.TopRight);
                     EplanApiToolkit.AppendProperty(f, MakeProperty(20022, 1),
-                        new PointD(offset.X + 1.2, row1Y), 1.4, G.TextBase.JustificationType.TopLeft);
+                        new PointD(offset.X + 1.2, row1Y), row1H, G.TextBase.JustificationType.TopLeft);
                 }
                 else
                 {
+                    double pinW = EstimateCaptionWidthMm(pin.Trim(), row1H);
+                    if (pinW > maxLabelW && pinW > Tolerance)
+                        row1H = Math.Max(0.95, Math.Min(1.4, row1H * (maxLabelW / pinW)));
                     EplanApiToolkit.AppendProperty(f, MakeProperty(20022, 1),
-                        new PointD(offset.X, row1Y), 1.4, G.TextBase.JustificationType.TopCenter);
+                        new PointD(offset.X, row1Y), row1H, G.TextBase.JustificationType.TopCenter);
                 }
                 AnyPropertyId secondProp = !String.IsNullOrWhiteSpace(address)
                     ? (AnyPropertyId)Properties.Function.FUNC_PLCADDRESS
                     : (AnyPropertyId)Properties.Function.FUNC_TEXT;
+                string secondText = !String.IsNullOrWhiteSpace(address) ? address.Trim() : TrimOrEmpty(description);
+                double row2H = 1.4;
+                double secondW = EstimateCaptionWidthMm(secondText, row2H);
+                if (secondW > maxLabelW && secondW > Tolerance)
+                    row2H = Math.Max(0.85, Math.Min(1.4, row2H * (maxLabelW / secondW)));
                 EplanApiToolkit.AppendProperty(f, secondProp,
-                    new PointD(offset.X, row2Y), 1.4, G.TextBase.JustificationType.TopCenter);
+                    new PointD(offset.X, row2Y), row2H, G.TextBase.JustificationType.TopCenter);
                 return f;
             }
 
@@ -1028,12 +1050,14 @@ namespace EplanEngineering.Runtime
                     {
                         if (plan.UseNativePlc)
                         {
+                            string analogDataType = String.IsNullOrWhiteSpace(config.DataType) ? "INT" : config.DataType.Trim();
                             var plccp = PlacePlcConnectionPoint(page, config.PlcTag.Trim(),
                                 new PointD(laneX, plcY), !plan.IsOutput, config.PlcPlug, lane.PlcPin,
                                 plan.PlcDefGroup, plan.PlcDefKind,
                                 lane.CarriesAddress ? config.Address : null,
-                                "INT",
-                                lane.CarriesAddress ? config.Description : lane.LaneDescription);
+                                analogDataType,
+                                lane.CarriesAddress ? config.Description : lane.LaneDescription,
+                                pitch);
                             result.Functions.Add(plccp);
                             result.Ports[lane.RoleKey] = WorldPin(plccp, 0);
                         }
@@ -1067,9 +1091,10 @@ namespace EplanEngineering.Runtime
                 // Optional separate PLC negative reference pin placed adjacent to PLC positive pin so SH/PE sits cleanly outside PLCC.
                 if (hasSeparateRef)
                 {
+                    string analogRefDataType = String.IsNullOrWhiteSpace(config.DataType) ? "INT" : config.DataType.Trim();
                     var refPin = PlacePlcConnectionPoint(page, config.PlcTag.Trim(),
                         new PointD(refX, plcY), true, config.PlcPlug, plan.SeparatePlcReturnPin,
-                        plan.PlcDefGroup, plan.PlcDefKind, null, "INT", "AI 参考负端");
+                        plan.PlcDefGroup, plan.PlcDefKind, null, analogRefDataType, "AI 参考负端", pitch);
                     result.Functions.Add(refPin);
                     result.Ports["plc:negative"] = WorldPin(refPin, 0);
                     var retIp = AddInterruptionUp(page, plan.SeparatePlcReturnNet, new PointD(refX, termY));
@@ -1172,23 +1197,53 @@ namespace EplanEngineering.Runtime
                 return result;
             }
 
+            private static System.Reflection.PropertyInfo FindScalarPropertySafe(Type type, string name)
+            {
+                if (type == null || String.IsNullOrEmpty(name)) return null;
+                const System.Reflection.BindingFlags flags =
+                    System.Reflection.BindingFlags.Public |
+                    System.Reflection.BindingFlags.Instance |
+                    System.Reflection.BindingFlags.DeclaredOnly;
+                for (Type t = type; t != null; t = t.BaseType)
+                {
+                    var props = t.GetProperties(flags);
+                    for (int i = 0; i < props.Length; i++)
+                    {
+                        if (String.Equals(props[i].Name, name, StringComparison.Ordinal) &&
+                            props[i].GetIndexParameters().Length == 0)
+                            return props[i];
+                    }
+                }
+                var allProps = type.GetProperties(
+                    System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance);
+                for (int i = 0; i < allProps.Length; i++)
+                {
+                    if (String.Equals(allProps[i].Name, name, StringComparison.Ordinal) &&
+                        allProps[i].GetIndexParameters().Length == 0)
+                        return allProps[i];
+                }
+                return null;
+            }
+
             private static void SetShieldPinPotentialSafe(Terminal terminal, PinBase.Directions fieldDirection)
             {
                 if (terminal == null || terminal.Pins == null) return;
                 for (int i = 0; i < terminal.Pins.Length; i++)
                 {
                     var pin = terminal.Pins[i];
-                    if (pin.Direction != fieldDirection) continue;
-                    var prop = pin.GetType().GetProperty("PinPotential");
-                    if (prop != null && prop.CanWrite && prop.PropertyType.IsEnum)
+                    if (pin == null || pin.Direction != fieldDirection) continue;
+                    try
                     {
-                        try
+                        var prop = FindScalarPropertySafe(pin.GetType(), "PinPotential");
+                        if (prop != null && prop.CanWrite && prop.PropertyType.IsEnum)
                         {
                             object shVal = Enum.Parse(prop.PropertyType, "SH");
                             prop.SetValue(pin, shVal, null);
                         }
-                        catch (ArgumentException) { }
                     }
+                    catch (ArgumentException) { }
+                    catch (System.Reflection.AmbiguousMatchException) { }
+                    catch (System.Reflection.TargetInvocationException) { }
                 }
             }
 
@@ -1225,6 +1280,133 @@ namespace EplanEngineering.Runtime
                 }
             }
 
+            private static readonly System.Text.RegularExpressions.Regex DiOnlyDescPattern =
+                new System.Text.RegularExpressions.Regex(@"\bDI\s*(?:\d+\s*X|\d+)\b",
+                    System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+
+            private static readonly System.Text.RegularExpressions.Regex DoOnlyDescPattern =
+                new System.Text.RegularExpressions.Regex(@"\bD[OQ]\s*(?:\d+\s*X|\d+)\b",
+                    System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+
+            private static readonly System.Text.RegularExpressions.Regex AiOnlyDescPattern =
+                new System.Text.RegularExpressions.Regex(@"\bAI\s*(?:\d+\s*X|\d+)\b",
+                    System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+
+            private static readonly System.Text.RegularExpressions.Regex AoOnlyDescPattern =
+                new System.Text.RegularExpressions.Regex(@"\bA[OQ]\s*(?:\d+\s*X|\d+)\b",
+                    System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+
+            private static PlcChannelRole? InferSingleRoleModuleFromMetadata(PlcStationConfig config)
+            {
+                string part = TrimOrEmpty(config.PlcPartNumber).ToUpperInvariant();
+                string desc = TrimOrEmpty(config.PlcDescription).ToUpperInvariant();
+                string combined = (part + " " + desc).Trim();
+                if (combined.Length == 0) return null;
+
+                // Never restrict multi-function CPUs or combo/mixed I/O modules.
+                bool looksLikeCpuOrCombo =
+                    combined.IndexOf("CPU", StringComparison.Ordinal) >= 0 ||
+                    combined.IndexOf("MIXED", StringComparison.Ordinal) >= 0 ||
+                    combined.IndexOf("DI/DO", StringComparison.Ordinal) >= 0 ||
+                    combined.IndexOf("DI/DQ", StringComparison.Ordinal) >= 0 ||
+                    combined.IndexOf("DI/AI", StringComparison.Ordinal) >= 0 ||
+                    combined.IndexOf("AI/AO", StringComparison.Ordinal) >= 0 ||
+                    combined.IndexOf("AI/AQ", StringComparison.Ordinal) >= 0 ||
+                    (combined.IndexOf("入", StringComparison.Ordinal) >= 0 && combined.IndexOf("出", StringComparison.Ordinal) >= 0);
+                if (looksLikeCpuOrCombo) return null;
+
+                // Deterministic part-number family heuristics for single-role I/O cards.
+                if (part.IndexOf("6ES7131", StringComparison.Ordinal) >= 0 ||
+                    part.IndexOf("6ES7221", StringComparison.Ordinal) >= 0 ||
+                    part.IndexOf("6ES7321", StringComparison.Ordinal) >= 0 ||
+                    part.IndexOf("6ES7521", StringComparison.Ordinal) >= 0 ||
+                    part.IndexOf("1756-IB", StringComparison.Ordinal) >= 0 ||
+                    part.IndexOf("1769-IQ", StringComparison.Ordinal) >= 0 ||
+                    part.IndexOf("1734-IB", StringComparison.Ordinal) >= 0 ||
+                    part.IndexOf("NX-ID", StringComparison.Ordinal) >= 0 ||
+                    part.IndexOf("CJ1W-ID", StringComparison.Ordinal) >= 0)
+                    return PlcChannelRole.DigitalInput;
+
+                if (part.IndexOf("6ES7132", StringComparison.Ordinal) >= 0 ||
+                    part.IndexOf("6ES7222", StringComparison.Ordinal) >= 0 ||
+                    part.IndexOf("6ES7322", StringComparison.Ordinal) >= 0 ||
+                    part.IndexOf("6ES7522", StringComparison.Ordinal) >= 0 ||
+                    part.IndexOf("1756-OB", StringComparison.Ordinal) >= 0 ||
+                    part.IndexOf("1769-OB", StringComparison.Ordinal) >= 0 ||
+                    part.IndexOf("1734-OB", StringComparison.Ordinal) >= 0 ||
+                    part.IndexOf("NX-OD", StringComparison.Ordinal) >= 0 ||
+                    part.IndexOf("CJ1W-OD", StringComparison.Ordinal) >= 0)
+                    return PlcChannelRole.DigitalOutput;
+
+                if (part.IndexOf("6ES7134", StringComparison.Ordinal) >= 0 ||
+                    part.IndexOf("6ES7231", StringComparison.Ordinal) >= 0 ||
+                    part.IndexOf("6ES7331", StringComparison.Ordinal) >= 0 ||
+                    part.IndexOf("6ES7531", StringComparison.Ordinal) >= 0 ||
+                    part.IndexOf("1756-IF", StringComparison.Ordinal) >= 0 ||
+                    part.IndexOf("1769-IF", StringComparison.Ordinal) >= 0 ||
+                    part.IndexOf("1734-IE", StringComparison.Ordinal) >= 0 ||
+                    part.IndexOf("NX-AD", StringComparison.Ordinal) >= 0)
+                    return PlcChannelRole.AnalogInput;
+
+                if (part.IndexOf("6ES7135", StringComparison.Ordinal) >= 0 ||
+                    part.IndexOf("6ES7232", StringComparison.Ordinal) >= 0 ||
+                    part.IndexOf("6ES7332", StringComparison.Ordinal) >= 0 ||
+                    part.IndexOf("6ES7532", StringComparison.Ordinal) >= 0 ||
+                    part.IndexOf("1756-OF", StringComparison.Ordinal) >= 0 ||
+                    part.IndexOf("1769-OF", StringComparison.Ordinal) >= 0 ||
+                    part.IndexOf("1734-OE", StringComparison.Ordinal) >= 0 ||
+                    part.IndexOf("NX-DA", StringComparison.Ordinal) >= 0)
+                    return PlcChannelRole.AnalogOutput;
+
+                // Description-level single-role patterns (only when strictly one role token is present).
+                bool hasDi = DiOnlyDescPattern.IsMatch(desc);
+                bool hasDo = DoOnlyDescPattern.IsMatch(desc);
+                bool hasAi = AiOnlyDescPattern.IsMatch(desc);
+                bool hasAo = AoOnlyDescPattern.IsMatch(desc);
+                int roleHits = (hasDi ? 1 : 0) + (hasDo ? 1 : 0) + (hasAi ? 1 : 0) + (hasAo ? 1 : 0);
+                if (roleHits == 1)
+                {
+                    if (hasDi) return PlcChannelRole.DigitalInput;
+                    if (hasDo) return PlcChannelRole.DigitalOutput;
+                    if (hasAi) return PlcChannelRole.AnalogInput;
+                    if (hasAo) return PlcChannelRole.AnalogOutput;
+                }
+                return null;
+            }
+
+            private static void ValidateModuleIoRoles(PlcStationConfig config)
+            {
+                if (config == null || config.Channels == null) return;
+                if (config.AllowedRoles != null && config.AllowedRoles.Length > 0)
+                {
+                    var allowed = new HashSet<PlcChannelRole>(config.AllowedRoles);
+                    for (int i = 0; i < config.Channels.Length; i++)
+                    {
+                        var ch = config.Channels[i];
+                        if (ch == null) continue;
+                        if (!allowed.Contains(ch.Role))
+                            throw new ArgumentException("PLC channel role " + ch.Role + " (pin " + TrimOrEmpty(ch.Pin) +
+                                ") is not permitted by AllowedRoles on module " + TrimOrEmpty(config.PlcTag) + ".");
+                    }
+                    return;
+                }
+                if (config.AllowMixedIoOverride) return;
+
+                PlcChannelRole? inferred = InferSingleRoleModuleFromMetadata(config);
+                if (!inferred.HasValue) return;
+                string moduleId = !String.IsNullOrWhiteSpace(config.PlcPartNumber)
+                    ? config.PlcPartNumber.Trim() : TrimOrEmpty(config.PlcDescription);
+                for (int i = 0; i < config.Channels.Length; i++)
+                {
+                    var ch = config.Channels[i];
+                    if (ch == null) continue;
+                    if (ch.Role != inferred.Value)
+                        throw new ArgumentException("PLC module '" + TrimOrEmpty(config.PlcTag) + "' (" + moduleId +
+                            ") is a " + inferred.Value + "-only module, but channel pin '" + TrimOrEmpty(ch.Pin) +
+                            "' declares role " + ch.Role + ". Move the channel to an appropriate module or set AllowMixedIoOverride = true.");
+                }
+            }
+
             private static void ValidateStationConfig(PlcStationConfig config,
                 out PlcPowerPinSpec[] upperPowerAll, out PlcPowerPinSpec[] lowerPowerAll,
                 out PlcChannelSpec[] upperChannelsAll, out PlcChannelSpec[] lowerChannelsAll)
@@ -1250,6 +1432,8 @@ namespace EplanEngineering.Runtime
                     throw new ArgumentException("PLCC box must lie inside the vertical drawing area with margin.");
                 if (config.Channels == null || config.Channels.Length == 0)
                     throw new ArgumentException("Supply at least one PLC channel in Channels.", "Channels");
+
+                ValidateModuleIoRoles(config);
 
                 var usedHardwarePins = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 var usedAddresses = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -1657,6 +1841,40 @@ namespace EplanEngineering.Runtime
                     if (boxLeft < config.AreaLeft + grid - Tolerance || boxRight > config.AreaRight - grid + Tolerance)
                         throw new ArgumentException("Elastic PLCC box exceeds drawing frame boundaries.");
 
+                    // Horizontally center narrow PLC slices (<= 6 channels per side, no right-hand relay contacts)
+                    // so the combined block + left labels/feed + right power pins balance around the sheet midpoint.
+                    if (Math.Max(upperCh.Length, lowerCh.Length) <= 6 && contactGroups.Length == 0)
+                    {
+                        bool hasLeftCommonBus =
+                            upperCh.Any(c => c.FieldKind != PlcFieldDeviceKind.CrossPageOnly && !String.IsNullOrWhiteSpace(c.CommonNet)) ||
+                            lowerCh.Any(c => c.FieldKind != PlcFieldDeviceKind.CrossPageOnly && !String.IsNullOrWhiteSpace(c.CommonNet)) ||
+                            (!config.PlacePowerPinsOnRight && nonFePowerCount > 0);
+                        bool hasLeftFieldLabels =
+                            upperCh.Any(c => c.FieldKind != PlcFieldDeviceKind.CrossPageOnly) ||
+                            lowerCh.Any(c => c.FieldKind != PlcFieldDeviceKind.CrossPageOnly);
+                        double leftExt = hasLeftCommonBus ? 46.0 : (hasLeftFieldLabels ? 30.0 : 0.0);
+                        double estLeft = Math.Max(config.AreaLeft, boxLeft - leftExt);
+                        double estRight = boxRight;
+                        double targetCenterX = (config.AreaLeft + config.AreaRight) / 2.0 -
+                            (config.AreaLeft >= 36.0 && config.AreaRight >= 390.0 ? 8.0 : 0.0);
+                        double desiredShiftX = SnapToGrid(targetCenterX - (estLeft + estRight) / 2.0, grid);
+                        double minShiftX = plcAreaLeft - boxLeft;
+                        double maxShiftX = plcAreaRight - boxRight;
+                        if (desiredShiftX < minShiftX) desiredShiftX = SnapCeiling(minShiftX, grid);
+                        if (desiredShiftX > maxShiftX) desiredShiftX = SnapFloor(maxShiftX, grid);
+                        if (Math.Abs(desiredShiftX) > Tolerance &&
+                            boxLeft + desiredShiftX >= plcAreaLeft - Tolerance &&
+                            boxRight + desiredShiftX <= plcAreaRight + Tolerance)
+                        {
+                            boxLeft += desiredShiftX;
+                            boxRight += desiredShiftX;
+                            for (int k = 0; k < upperChX.Length; k++) upperChX[k] += desiredShiftX;
+                            for (int k = 0; k < lowerChX.Length; k++) lowerChX[k] += desiredShiftX;
+                            for (int k = 0; k < upperPowX.Length; k++) upperPowX[k] += desiredShiftX;
+                            for (int k = 0; k < lowerPowX.Length; k++) lowerPowX[k] += desiredShiftX;
+                        }
+                    }
+
                     VerifySortedNoOverlap(upperPowX.Concat(upperChX).ToArray(), Math.Min(powerPitch, config.MinColumnPitchMm),
                         boxLeft, boxRight, grid, "Upper PLC pins");
                     VerifySortedNoOverlap(lowerPowX.Concat(lowerChX).ToArray(), Math.Min(powerPitch, config.MinColumnPitchMm),
@@ -1684,22 +1902,45 @@ namespace EplanEngineering.Runtime
                         : titlePrefix + " (" + (p + 1).ToString(CultureInfo.InvariantCulture) + "/" +
                           pageCount.ToString(CultureInfo.InvariantCulture) + ")";
 
-                    // Center single-sided continuation slices vertically so they do not drift to the top/bottom edge.
+                    // Center single-sided PLC slices vertically (even when opposite-side power pins exist)
+                    // so DO-only or DI-only modules balance near the sheet vertical midpoint instead of drifting.
                     double sliceYShift = 0.0;
-                    if (upperCh.Length > 0 && lowerCh.Length == 0 && lowerPow.Length == 0)
+                    if (upperCh.Length > 0 && lowerCh.Length == 0)
                     {
-                        double freeTop = config.AreaTop - upperBusY;
-                        double freeBottom = boxBottom - config.AreaBottom;
+                        bool upperHasCommon = upperCh.Any(c => c.FieldKind != PlcFieldDeviceKind.CrossPageOnly &&
+                            !String.IsNullOrWhiteSpace(c.CommonNet));
+                        double contentTop = upperHasCommon ? upperBusY : upperFieldY;
+                        double contentBottom = lowerPow.Length > 0
+                            ? Math.Min(boxBottom, lowerPowerBusY - 2 * grid)
+                            : boxBottom;
+                        double freeTop = config.AreaTop - contentTop;
+                        double freeBottom = contentBottom - config.AreaBottom;
                         double desiredShift = SnapFloor((freeBottom - freeTop) / 2.0, grid);
-                        if (desiredShift > 0.0 && boxBottom - desiredShift >= config.AreaBottom + 2 * grid)
+                        if (desiredShift > 0.0 &&
+                            contentBottom - desiredShift >= config.AreaBottom + 2 * grid &&
+                            boxBottom - desiredShift >= config.AreaBottom + 2 * grid)
                             sliceYShift = -desiredShift;
                     }
-                    else if (lowerCh.Length > 0 && upperCh.Length == 0 && upperPow.Length == 0)
+                    else if (lowerCh.Length > 0 && upperCh.Length == 0)
                     {
-                        double freeTop = config.AreaTop - boxTop;
-                        double freeBottom = lowerBusY - config.AreaBottom;
+                        var upperPowNetGroups = upperPow.Where(item => item.Kind != 4)
+                            .GroupBy(item => TrimOrEmpty(item.NetName), StringComparer.OrdinalIgnoreCase)
+                            .ToArray();
+                        int upperPowTiers = Math.Max(1, upperPowNetGroups.Length);
+                        bool upperMultiPin = upperPowNetGroups.Any(g => g.Count() > 1);
+                        double contentTop = upperPow.Length > 0
+                            ? Math.Max(boxTop, upperPowerBusY + (upperPowTiers - 1) * 2 * grid + (upperMultiPin ? 3 * grid : 0) + 2 * grid)
+                            : boxTop;
+                        bool lowerHasCommon = lowerCh.Any(c => c.FieldKind != PlcFieldDeviceKind.CrossPageOnly &&
+                            !String.IsNullOrWhiteSpace(c.CommonNet));
+                        double lowerChBot = lowerHasCommon ? lowerBusY : lowerFieldY;
+                        double contentBottom = lowerPow.Length > 0 ? Math.Min(lowerChBot, lowerPowerBusY) : lowerChBot;
+                        double freeTop = config.AreaTop - contentTop;
+                        double freeBottom = contentBottom - config.AreaBottom;
                         double desiredShift = SnapFloor((freeTop - freeBottom) / 2.0, grid);
-                        if (desiredShift > 0.0 && boxTop + desiredShift <= config.AreaTop - 2 * grid)
+                        if (desiredShift > 0.0 &&
+                            contentTop + desiredShift <= config.AreaTop - grid &&
+                            boxTop + desiredShift <= config.AreaTop - 2 * grid)
                             sliceYShift = desiredShift;
                     }
 
@@ -1893,14 +2134,34 @@ namespace EplanEngineering.Runtime
                 }
             }
 
-            private static void PlacePlugGroupHeaders(Page page, PlcPageSlice slice)
+            private static void PlacePlugGroupHeaders(Page page, PlcPageSlice slice, double fallbackPitchMm)
             {
-                PlaceSidePlugHeaders(page, slice.UpperChannels, slice.UpperChannelX, true, slice.BoxTop + 6.8);
-                PlaceSidePlugHeaders(page, slice.LowerChannels, slice.LowerChannelX, false, slice.BoxBottom - 7.8);
+                // Place plug group captions cleanly INSIDE the top/bottom edges of the PLCC box,
+                // strictly avoiding every vertical channel/power wire X coordinate (e.g., 3-channel midpoint).
+                double[] upperSidePins = (slice.UpperChannelX ?? new double[0])
+                    .Concat(slice.UpperPowerPinX ?? new double[0]).OrderBy(v => v).ToArray();
+                double[] lowerSidePins = (slice.LowerChannelX ?? new double[0])
+                    .Concat(slice.LowerPowerPinX ?? new double[0]).OrderBy(v => v).ToArray();
+                PlaceSidePlugHeaders(page, slice.UpperChannels, slice.UpperChannelX, upperSidePins,
+                    true, slice.BoxTop - 1.4, slice.BoxLeft, slice.BoxRight, slice.BoxBottom, slice.BoxTop, fallbackPitchMm);
+                PlaceSidePlugHeaders(page, slice.LowerChannels, slice.LowerChannelX, lowerSidePins,
+                    false, slice.BoxBottom + 1.4, slice.BoxLeft, slice.BoxRight, slice.BoxBottom, slice.BoxTop, fallbackPitchMm);
             }
 
-            private static void PlaceSidePlugHeaders(Page page, PlcChannelSpec[] channels, double[] xs,
-                bool upper, double labelY)
+            private static bool PlugHeaderClearsPins(double centerX, double halfWidthMm, double[] sidePinXs)
+            {
+                if (sidePinXs == null || sidePinXs.Length == 0) return true;
+                double required = Math.Max(4.0, halfWidthMm + 2.0);
+                for (int i = 0; i < sidePinXs.Length; i++)
+                {
+                    if (Math.Abs(sidePinXs[i] - centerX) < required - Tolerance)
+                        return false;
+                }
+                return true;
+            }
+
+            private static void PlaceSidePlugHeaders(Page page, PlcChannelSpec[] channels, double[] xs, double[] allSidePinXs,
+                bool upper, double labelY, double boxLeft, double boxRight, double boxBottom, double boxTop, double fallbackPitchMm)
             {
                 if (channels == null || channels.Length == 0 || xs == null || xs.Length != channels.Length) return;
                 int i = 0;
@@ -1913,7 +2174,7 @@ namespace EplanEngineering.Runtime
                            String.Equals(TrimOrEmpty(channels[i + 1].Plug), plug, StringComparison.OrdinalIgnoreCase))
                         i++;
 
-                    double centerX = (xs[start] + xs[i]) / 2.0;
+                    double nominalCenterX = (xs[start] + xs[i]) / 2.0;
                     string firstAddr = TrimOrEmpty(channels[start].Address);
                     string lastAddr = TrimOrEmpty(channels[i].Address);
                     string caption = plug;
@@ -1922,122 +2183,456 @@ namespace EplanEngineering.Runtime
                     else if (firstAddr.Length > 0)
                         caption = plug + " (" + firstAddr + ")";
 
-                    var lbl = AddZoneLabel(page, caption, new PointD(centerX, labelY), 1.45);
+                    double groupSpanW = (xs[i] - xs[start]) + Math.Max(16.0, fallbackPitchMm) - 4.0;
+                    double h = 1.35;
+                    double estW = EstimateCaptionWidthMm(caption, h);
+                    if (estW > groupSpanW && estW > Tolerance)
+                    {
+                        h = Math.Max(0.95, Math.Min(1.35, h * (groupSpanW / estW)));
+                        estW = EstimateCaptionWidthMm(caption, h);
+                    }
+
+                    double chosenX = nominalCenterX;
+                    double chosenY = labelY;
+                    if (!PlugHeaderClearsPins(chosenX, estW / 2.0, allSidePinXs))
+                    {
+                        // Pick the widest wire-free gap between adjacent channel pins within [start..i]
+                        // (e.g. for odd channel counts like 3 channels where nominalCenterX == xs[1]).
+                        bool foundGap = false;
+                        double bestGapW = -1.0;
+                        double bestDistToMid = Double.PositiveInfinity;
+                        double bestGapCenter = nominalCenterX;
+
+                        for (int k = start; k < i; k++)
+                        {
+                            double gL = xs[k];
+                            double gR = xs[k + 1];
+                            if (gR - gL < 8.0) continue;
+                            bool interrupted = false;
+                            for (int p = 0; p < allSidePinXs.Length; p++)
+                            {
+                                if (allSidePinXs[p] > gL + Tolerance && allSidePinXs[p] < gR - Tolerance)
+                                {
+                                    interrupted = true;
+                                    break;
+                                }
+                            }
+                            if (interrupted) continue;
+                            double gapW = gR - gL;
+                            double gapMid = (gL + gR) / 2.0;
+                            double dist = Math.Abs(gapMid - nominalCenterX);
+                            if (gapW > bestGapW + Tolerance || (Math.Abs(gapW - bestGapW) <= Tolerance && dist < bestDistToMid))
+                            {
+                                bestGapW = gapW;
+                                bestDistToMid = dist;
+                                bestGapCenter = gapMid;
+                                foundGap = true;
+                            }
+                        }
+
+                        if (!foundGap)
+                        {
+                            // Single-channel plug group: search wire-free gaps inside [boxLeft+2..boxRight-2] adjacent to xs[start].
+                            var edges = new List<double>();
+                            edges.Add(boxLeft + 2.0);
+                            if (allSidePinXs != null)
+                            {
+                                for (int p = 0; p < allSidePinXs.Length; p++)
+                                {
+                                    if (allSidePinXs[p] > boxLeft + 2.0 + Tolerance && allSidePinXs[p] < boxRight - 2.0 - Tolerance)
+                                        edges.Add(allSidePinXs[p]);
+                                }
+                            }
+                            edges.Add(boxRight - 2.0);
+                            edges.Sort();
+                            for (int e = 0; e + 1 < edges.Count; e++)
+                            {
+                                double gL = edges[e];
+                                double gR = edges[e + 1];
+                                if (Math.Abs(gL - xs[start]) > Tolerance && Math.Abs(gR - xs[start]) > Tolerance)
+                                    continue;
+                                double gapW = gR - gL;
+                                if (gapW < 10.0) continue;
+                                double gapMid = (gL + gR) / 2.0;
+                                if (gapW > bestGapW + Tolerance)
+                                {
+                                    bestGapW = gapW;
+                                    bestGapCenter = gapMid;
+                                    foundGap = true;
+                                }
+                            }
+                        }
+
+                        if (foundGap)
+                        {
+                            chosenX = bestGapCenter;
+                            double gapBudget = Math.Max(6.0, bestGapW - 8.0);
+                            double baseW = EstimateCaptionWidthMm(caption, 1.35);
+                            if (baseW > gapBudget && baseW > Tolerance)
+                                h = Math.Max(0.95, Math.Min(1.35, 1.35 * (gapBudget / baseW)));
+                            else
+                                h = 1.35;
+                        }
+                        else
+                        {
+                            // Final fallback: nudge horizontally clear of pin X and inset slightly inside PLCC.
+                            double altRight = xs[start] + Math.Max(6.0, estW / 2.0 + 3.0);
+                            double altLeft = xs[start] - Math.Max(6.0, estW / 2.0 + 3.0);
+                            chosenX = altRight + estW / 2.0 <= boxRight - 2.0 ? altRight : Math.Max(boxLeft + 2.0 + estW / 2.0, altLeft);
+                            chosenY = upper ? Math.Max(boxBottom + 6.0, boxTop - 5.5) : Math.Min(boxTop - 6.0, boxBottom + 5.5);
+                        }
+                    }
+
+                    var lbl = AddZoneLabel(page, caption, new PointD(chosenX, chosenY), h);
                     lbl.Justification = upper
-                        ? G.TextBase.JustificationType.BottomCenter
-                        : G.TextBase.JustificationType.TopCenter;
+                        ? G.TextBase.JustificationType.TopCenter
+                        : G.TextBase.JustificationType.BottomCenter;
                     i++;
                 }
+            }
+
+            private static int CountWrappedLines(string text)
+            {
+                if (String.IsNullOrEmpty(text)) return 1;
+                string normalized = text.Replace("\r\n", "\n").Replace('\r', '\n');
+                int count = 1;
+                for (int i = 0; i < normalized.Length; i++)
+                    if (normalized[i] == '\n') count++;
+                return count;
+            }
+
+            private static void ArrangeFieldLeftLabels(Function device, string wrappedDescription,
+                double left, double top, double spacing, double height)
+            {
+                int extraLines = Math.Max(0, CountWrappedLines(wrappedDescription) - 1);
+                double adjustedTop = top + (extraLines > 0 ? Math.Min(3.0, extraLines * 1.5) : 0.0);
+                ArrangeLeftLabels(device, left, adjustedTop, spacing, height);
+                if (extraLines > 0 && device != null && device.PropertyPlacements != null)
+                {
+                    double extraShiftDown = extraLines * Math.Max(3.4, height * 2.3);
+                    foreach (var pp in device.PropertyPlacements)
+                    {
+                        if (pp == null || !pp.IsVisible) continue;
+                        int pid = pp.DisplayedProperty.AsInt;
+                        if (pid == 20100 || pid == 20101 || pid == 20106)
+                            pp.Location = new PointD(pp.Location.X, pp.Location.Y - extraShiftDown);
+                    }
+                }
+            }
+
+            private static double ComputeChannelColumnPitch(double[] xs, int index, double fallbackPitchMm)
+            {
+                if (xs == null || xs.Length <= 1) return Math.Max(16.0, fallbackPitchMm);
+                double nearest = Double.PositiveInfinity;
+                if (index > 0) nearest = Math.Min(nearest, Math.Abs(xs[index] - xs[index - 1]));
+                if (index + 1 < xs.Length) nearest = Math.Min(nearest, Math.Abs(xs[index + 1] - xs[index]));
+                return Double.IsInfinity(nearest) ? Math.Max(16.0, fallbackPitchMm) : Math.Max(12.0, nearest);
+            }
+
+            private static string WrapChannelDescription(string description, double pitchMm, double textHeight)
+            {
+                if (String.IsNullOrWhiteSpace(description)) return description;
+                string trimmed = description.Trim();
+                double maxWidthMm = Math.Max(8.0, pitchMm - 10.0);
+                if (EstimateCaptionWidthMm(trimmed, textHeight) <= maxWidthMm + Tolerance)
+                    return trimmed;
+                var lines = new List<string>();
+                string remaining = trimmed;
+                const int maxLines = 3;
+                while (remaining.Length > 0 && lines.Count < maxLines)
+                {
+                    if (EstimateCaptionWidthMm(remaining, textHeight) <= maxWidthMm + Tolerance)
+                    {
+                        lines.Add(remaining);
+                        remaining = "";
+                        break;
+                    }
+                    double acc = 0.0;
+                    int fitEnd = 0;
+                    int lastBreak = -1;
+                    for (int i = 0; i < remaining.Length; i++)
+                    {
+                        char ch = remaining[i];
+                        double cw = ch > 0x7F ? textHeight * 1.52 : textHeight * 0.78;
+                        if (acc + cw > maxWidthMm + Tolerance) break;
+                        acc += cw;
+                        fitEnd = i + 1;
+                        if (ch == ' ' || ch == '/' || ch == '-' || ch == '_' || ch > 0x7F)
+                            lastBreak = i + 1;
+                    }
+                    if (fitEnd <= 0) fitEnd = 1;
+                    if (lines.Count == maxLines - 1)
+                    {
+                        lines.Add(remaining.Substring(0, fitEnd).TrimEnd());
+                        remaining = "";
+                        break;
+                    }
+                    int splitAt = (lastBreak > 0 && lastBreak >= fitEnd / 2) ? lastBreak : fitEnd;
+                    string chunk = remaining.Substring(0, splitAt).Trim();
+                    if (chunk.Length == 0) { chunk = remaining.Substring(0, fitEnd).Trim(); splitAt = fitEnd; }
+                    lines.Add(chunk);
+                    remaining = remaining.Substring(splitAt).TrimStart();
+                }
+                return String.Join("\n", lines.ToArray());
             }
 
             private static double EstimateCaptionWidthMm(string text, double textHeight)
             {
                 if (String.IsNullOrWhiteSpace(text)) return 0.0;
-                double width = 0.0;
-                for (int i = 0; i < text.Length; i++)
+                double maxW = 0.0;
+                string[] lines = text.Split(new[] { '\n' });
+                for (int l = 0; l < lines.Length; l++)
                 {
-                    char c = text[i];
-                    width += c > 0x7F ? textHeight * 1.52 : textHeight * 0.78;
+                    double width = 0.0;
+                    string line = lines[l];
+                    for (int i = 0; i < line.Length; i++)
+                    {
+                        char c = line[i];
+                        width += c > 0x7F ? textHeight * 1.52 : textHeight * 0.78;
+                    }
+                    if (width > maxW) maxW = width;
                 }
-                return width;
+                return maxW;
             }
 
-            private static void PlaceSideZoneBox(Page page, PlcStationConfig config, PlcChannelSpec[] channels,
-                double[] xs, double[] powerPinXs, double boxBottom, double boxTop, string caption, bool isLower)
+            private sealed class CyanBoxRun
             {
-                if (String.IsNullOrWhiteSpace(caption) || channels == null || channels.Length == 0) return;
-                var activeXs = new List<double>();
-                for (int i = 0; i < channels.Length; i++)
-                {
-                    // Skip channels already enclosed by an explicit FieldBoxCaption LocationBox so we never double-nest cyan frames.
-                    if (channels[i].FieldKind != PlcFieldDeviceKind.CrossPageOnly &&
-                        String.IsNullOrWhiteSpace(channels[i].FieldBoxCaption))
-                        activeXs.Add(xs[i]);
-                }
-                if (activeXs.Count == 0 || !(boxTop > boxBottom + 6.0)) return;
+                public bool IsFieldLocationBox;
+                public string Caption;
+                public int Start;
+                public int End;
+                public double Left;
+                public double Right;
+                public double Bottom;
+                public double Top;
+                public List<double> ActiveXs = new List<double>();
+            }
 
-                activeXs.Sort();
-                double minActiveX = activeXs[0];
-                double maxActiveX = activeXs[activeXs.Count - 1];
+            private static void PlaceSideFieldAndZoneBoxes(Page page, PlcStationConfig config,
+                PlcChannelSpec[] channels, double[] xs, double[] powerPinXs, double[] relayContactXs,
+                double fieldBoxBottom, double fieldBoxTop, double sideZoneBottom, double sideZoneTop,
+                string sideCaption, bool isLower)
+            {
+                if (channels == null || channels.Length == 0 || xs == null || xs.Length != channels.Length) return;
 
-                // Respect any neighboring right-side channel or power wire so the cyan box never swallows adjacent circuits.
-                double nextRightWireX = Double.PositiveInfinity;
-                for (int i = 0; i < xs.Length; i++)
+                // 1. Partition channels on this side into maximal contiguous runs (captioned FieldBox vs uncaptioned SideZone).
+                var runs = new List<CyanBoxRun>();
+                string trimmedSideCaption = TrimOrEmpty(sideCaption);
+                int idx = 0;
+                while (idx < channels.Length)
                 {
-                    if (xs[i] > maxActiveX + Tolerance && xs[i] < nextRightWireX)
-                        nextRightWireX = xs[i];
-                }
-                if (powerPinXs != null)
-                {
-                    for (int i = 0; i < powerPinXs.Length; i++)
+                    string fieldCap = TrimOrEmpty(channels[idx].FieldBoxCaption);
+                    if (fieldCap.Length > 0)
                     {
-                        if (powerPinXs[i] > maxActiveX + Tolerance && powerPinXs[i] < nextRightWireX)
-                            nextRightWireX = powerPinXs[i];
-                    }
-                }
-                double maxAllowedRight = config.AreaRight - config.GridMm;
-                if (!Double.IsInfinity(nextRightWireX))
-                    maxAllowedRight = Math.Min(maxAllowedRight, Math.Max(maxActiveX + 12.0, nextRightWireX - 5.0));
-
-                string trimmed = caption.Trim();
-                double leftPad = isLower ? 30.0 : 28.0;
-                double left = Math.Max(config.AreaLeft + 2.0, minActiveX - leftPad);
-                double baseHeight = 1.6;
-                double estCaptionWidth = EstimateCaptionWidthMm(trimmed, baseHeight);
-                // Expand lower DO zone right edge by +16 mm (to >= maxRelayX + 26 mm) so relay contact mirrors stay inside the cyan border.
-                double rightPad = isLower ? 30.0 : 14.0;
-                double baseRight = Math.Max(maxActiveX + rightPad, left + estCaptionWidth + 10.0);
-
-                double leftCaptionX = left + 2.5;
-                double leftClearSpan = (minActiveX - 2.5) - leftCaptionX;
-                bool fitsLeft = estCaptionWidth <= leftClearSpan + 0.1;
-
-                double right = Math.Min(maxAllowedRight, baseRight);
-                if (!fitsLeft)
-                {
-                    double desiredRightForCaption = maxActiveX + 2.5 + estCaptionWidth + 2.5;
-                    right = Math.Min(maxAllowedRight, Math.Max(right, desiredRightForCaption));
-                }
-                if (!(right > left + 12.0)) return;
-
-                // Keep the cyan zone caption strictly inside a vertical-wire-free span along boxTop - 2.0.
-                double captionX = leftCaptionX;
-                double captionHeight = baseHeight;
-                if (!fitsLeft)
-                {
-                    double bestX = leftCaptionX;
-                    double bestSpan = Math.Max(0.0, leftClearSpan);
-
-                    for (int i = 0; i + 1 < activeXs.Count; i++)
-                    {
-                        double spanStart = activeXs[i] + 2.5;
-                        double spanWidth = (activeXs[i + 1] - 2.5) - spanStart;
-                        if (spanWidth > bestSpan)
+                        int start = idx;
+                        while (idx + 1 < channels.Length &&
+                               String.Equals(TrimOrEmpty(channels[idx + 1].FieldBoxCaption), fieldCap, StringComparison.OrdinalIgnoreCase))
+                            idx++;
+                        var run = new CyanBoxRun
                         {
-                            bestSpan = spanWidth;
-                            bestX = spanStart;
+                            IsFieldLocationBox = true,
+                            Caption = fieldCap,
+                            Start = start,
+                            End = idx,
+                            Bottom = fieldBoxBottom,
+                            Top = fieldBoxTop
+                        };
+                        for (int k = start; k <= idx; k++) run.ActiveXs.Add(xs[k]);
+                        runs.Add(run);
+                        idx++;
+                        continue;
+                    }
+
+                    if (trimmedSideCaption.Length > 0 && channels[idx].FieldKind != PlcFieldDeviceKind.CrossPageOnly)
+                    {
+                        int start = idx;
+                        while (idx + 1 < channels.Length &&
+                               TrimOrEmpty(channels[idx + 1].FieldBoxCaption).Length == 0 &&
+                               channels[idx + 1].FieldKind != PlcFieldDeviceKind.CrossPageOnly)
+                            idx++;
+                        var run = new CyanBoxRun
+                        {
+                            IsFieldLocationBox = false,
+                            Caption = trimmedSideCaption,
+                            Start = start,
+                            End = idx,
+                            Bottom = sideZoneBottom,
+                            Top = sideZoneTop
+                        };
+                        for (int k = start; k <= idx; k++) run.ActiveXs.Add(xs[k]);
+                        runs.Add(run);
+                        idx++;
+                        continue;
+                    }
+
+                    idx++;
+                }
+
+                if (runs.Count == 0) return;
+
+                // 2. Compute desired horizontal bounds for each run while excluding neighboring wires, power pins, and RelayContactX.
+                for (int r = 0; r < runs.Count; r++)
+                {
+                    var run = runs[r];
+                    if (!(run.Top > run.Bottom + 6.0)) continue;
+                    double minActiveX = run.ActiveXs.Min();
+                    double maxActiveX = run.ActiveXs.Max();
+
+                    double prevObstacleX = Double.NegativeInfinity;
+                    double nextObstacleX = Double.PositiveInfinity;
+                    double nextRelayContactX = Double.PositiveInfinity;
+
+                    for (int k = 0; k < xs.Length; k++)
+                    {
+                        if (k >= run.Start && k <= run.End) continue;
+                        if (xs[k] < minActiveX - Tolerance && xs[k] > prevObstacleX) prevObstacleX = xs[k];
+                        if (xs[k] > maxActiveX + Tolerance && xs[k] < nextObstacleX) nextObstacleX = xs[k];
+                    }
+                    if (powerPinXs != null)
+                    {
+                        for (int k = 0; k < powerPinXs.Length; k++)
+                        {
+                            if (powerPinXs[k] < minActiveX - Tolerance && powerPinXs[k] > prevObstacleX) prevObstacleX = powerPinXs[k];
+                            if (powerPinXs[k] > maxActiveX + Tolerance && powerPinXs[k] < nextObstacleX) nextObstacleX = powerPinXs[k];
+                        }
+                    }
+                    if (relayContactXs != null)
+                    {
+                        for (int k = 0; k < relayContactXs.Length; k++)
+                        {
+                            double rcx = relayContactXs[k];
+                            if (rcx <= Tolerance) continue;
+                            if (rcx > maxActiveX + Tolerance && rcx < nextRelayContactX) nextRelayContactX = rcx;
                         }
                     }
 
-                    double rightStart = maxActiveX + 2.5;
-                    double rightSpan = (right - 2.0) - rightStart;
-                    if (rightSpan > bestSpan)
+                    double minAllowedLeft = config.AreaLeft + 2.0;
+                    if (!Double.IsNegativeInfinity(prevObstacleX))
+                        minAllowedLeft = Math.Max(minAllowedLeft, Math.Min(minActiveX - 10.0, prevObstacleX + 5.0));
+
+                    double maxAllowedRight = config.AreaRight - config.GridMm;
+                    if (!Double.IsInfinity(nextObstacleX))
+                        maxAllowedRight = Math.Min(maxAllowedRight, Math.Max(maxActiveX + 12.0, nextObstacleX - 5.0));
+                    if (!Double.IsInfinity(nextRelayContactX))
+                        maxAllowedRight = Math.Min(maxAllowedRight, Math.Max(maxActiveX + 10.0, nextRelayContactX - 10.0));
+
+                    double estCaptionWidth = EstimateCaptionWidthMm(run.Caption, 1.6);
+                    double leftPad = run.IsFieldLocationBox ? 28.0 : (isLower ? 30.0 : 28.0);
+                    double rightPad = run.IsFieldLocationBox ? 14.0 : (isLower ? 30.0 : 14.0);
+
+                    double left = Math.Max(minAllowedLeft, minActiveX - leftPad);
+                    double baseRight = Math.Max(maxActiveX + rightPad, left + estCaptionWidth + 10.0);
+                    double right = Math.Min(maxAllowedRight, baseRight);
+
+                    if (!run.IsFieldLocationBox)
                     {
-                        bestSpan = rightSpan;
-                        bestX = rightStart;
+                        double leftClearSpan = (minActiveX - 2.5) - (left + 2.5);
+                        if (estCaptionWidth > leftClearSpan + 0.1)
+                        {
+                            double desiredRightForCaption = maxActiveX + 2.5 + estCaptionWidth + 2.5;
+                            right = Math.Min(maxAllowedRight, Math.Max(right, desiredRightForCaption));
+                        }
                     }
 
-                    captionX = bestX;
-                    if (bestSpan > 4.0 && estCaptionWidth > bestSpan)
+                    run.Left = left;
+                    run.Right = right;
+                }
+
+                // 3. Clamp every adjacent box pair cleanly around their midpoint (prevRightX + nextLeftX)/2 +/- 2.0 mm.
+                for (int r = 1; r < runs.Count; r++)
+                {
+                    var prev = runs[r - 1];
+                    var curr = runs[r];
+                    if (prev.Right > curr.Left - 4.0 + Tolerance)
                     {
-                        double scaled = Math.Floor(baseHeight * (bestSpan / estCaptionWidth) * 20.0) / 20.0;
-                        captionHeight = Math.Max(1.1, Math.Min(baseHeight, scaled));
+                        double midX = (xs[prev.End] + xs[curr.Start]) / 2.0;
+                        double prevCap = midX - 2.0;
+                        double currFloor = midX + 2.0;
+                        if (prev.Right > prevCap) prev.Right = prevCap;
+                        if (curr.Left < currFloor) curr.Left = currFloor;
+                        // Extra safeguard if channels were tighter than expected: enforce strict 4.0 mm separation.
+                        if (prev.Right > curr.Left - 4.0 + Tolerance)
+                        {
+                            double split = (prev.Right + curr.Left) / 2.0;
+                            prev.Right = split - 2.0;
+                            curr.Left = split + 2.0;
+                        }
                     }
                 }
 
-                EplanApiToolkit.DashedRectC(page, new PointD(left, boxBottom), new PointD(right, boxTop), 134, 0.16, 3.0, 1.8);
-                var lbl = AddZoneLabel(page, trimmed, new PointD(captionX, boxTop - 2.0), captionHeight);
-                lbl.Justification = G.TextBase.JustificationType.TopLeft;
+                // 4. Render every clamped cyan box with wire-free caption placement.
+                for (int r = 0; r < runs.Count; r++)
+                {
+                    var run = runs[r];
+                    if (!(run.Top > run.Bottom + 6.0) || !(run.Right > run.Left + 8.0)) continue;
+
+                    if (run.IsFieldLocationBox)
+                    {
+                        var bl = new PointD(run.Left, run.Bottom);
+                        var tr = new PointD(run.Right, run.Top);
+                        if (!String.IsNullOrWhiteSpace(config.Plant) && !String.IsNullOrWhiteSpace(config.FieldLocation))
+                        {
+                            bool boxHooked = false;
+                            PlcAddFieldLocationBoxHook(page, config.Plant.Trim(), config.FieldLocation.Trim(), bl, tr, run.Caption, ref boxHooked);
+                            if (!boxHooked)
+                                AddLocationBox(page, config.Plant.Trim(), config.FieldLocation.Trim(), bl, tr, run.Caption);
+                        }
+                        else
+                        {
+                            EplanApiToolkit.DashedRectC(page, bl, tr, 4, 0.18, 2.5, 1.5);
+                            AddZoneLabel(page, run.Caption, new PointD(run.Left + 2.0, run.Top - 2.0), 1.6);
+                        }
+                    }
+                    else
+                    {
+                        run.ActiveXs.Sort();
+                        double minActiveX = run.ActiveXs[0];
+                        double maxActiveX = run.ActiveXs[run.ActiveXs.Count - 1];
+                        double baseHeight = 1.6;
+                        double estCaptionWidth = EstimateCaptionWidthMm(run.Caption, baseHeight);
+                        double leftCaptionX = run.Left + 2.5;
+                        double leftClearSpan = (minActiveX - 2.5) - leftCaptionX;
+                        bool fitsLeft = estCaptionWidth <= leftClearSpan + 0.1;
+
+                        double captionX = leftCaptionX;
+                        double captionHeight = baseHeight;
+                        if (!fitsLeft)
+                        {
+                            double bestX = leftCaptionX;
+                            double bestSpan = Math.Max(0.0, leftClearSpan);
+
+                            for (int i = 0; i + 1 < run.ActiveXs.Count; i++)
+                            {
+                                double spanStart = run.ActiveXs[i] + 2.5;
+                                double spanWidth = (run.ActiveXs[i + 1] - 2.5) - spanStart;
+                                if (spanWidth > bestSpan)
+                                {
+                                    bestSpan = spanWidth;
+                                    bestX = spanStart;
+                                }
+                            }
+
+                            double rightStart = maxActiveX + 2.5;
+                            double rightSpan = (run.Right - 2.0) - rightStart;
+                            if (rightSpan > bestSpan)
+                            {
+                                bestSpan = rightSpan;
+                                bestX = rightStart;
+                            }
+
+                            captionX = bestX;
+                            if (bestSpan > 4.0 && estCaptionWidth > bestSpan)
+                            {
+                                double scaled = Math.Floor(baseHeight * (bestSpan / estCaptionWidth) * 20.0) / 20.0;
+                                captionHeight = Math.Max(1.1, Math.Min(baseHeight, scaled));
+                            }
+                        }
+
+                        EplanApiToolkit.DashedRectC(page, new PointD(run.Left, run.Bottom), new PointD(run.Right, run.Top), 134, 0.16, 3.0, 1.8);
+                        var lbl = AddZoneLabel(page, run.Caption, new PointD(captionX, run.Top - 2.0), captionHeight);
+                        lbl.Justification = G.TextBase.JustificationType.TopLeft;
+                    }
+                }
             }
 
             private static void PlacePlcBox(Page page, CircuitBlockResult result, PlcStationConfig config, PlcPageSlice slice)
@@ -2075,6 +2670,7 @@ namespace EplanEngineering.Runtime
 
             private static void PlaceCableGroups(Page page, CircuitBlockResult result, PlcStationConfig config,
                 PlcChannelSpec[] channels, double[] xs, double cableY, HashSet<string> placedCableTags,
+                Dictionary<string, string> cableTagByGroup, Dictionary<string, int> coreIndexByCableGroup,
                 ref int autoCableSeq)
             {
                 var groups = new List<Tuple<string, List<double>>>();
@@ -2098,16 +2694,20 @@ namespace EplanEngineering.Runtime
                     var laneXs = entry.Item2.OrderBy(v => v).ToArray();
                     string rawGroup = entry.Item1;
                     string cableTag;
-                    if (rawGroup.IndexOf('-') >= 0 || rawGroup.IndexOf('+') >= 0 || rawGroup.IndexOf('=') >= 0)
-                        cableTag = rawGroup;
-                    else
+                    if (!cableTagByGroup.TryGetValue(rawGroup, out cableTag))
                     {
-                        autoCableSeq++;
-                        string prefix = !String.IsNullOrWhiteSpace(config.CableTagPrefix)
-                            ? config.CableTagPrefix.Trim()
-                            : (config.PlcTag.Trim().Substring(0, Math.Max(0, config.PlcTag.Trim().LastIndexOf('-') + 1)) +
-                               config.StartPageNumber.ToString(CultureInfo.InvariantCulture) + "W");
-                        cableTag = prefix + autoCableSeq.ToString(CultureInfo.InvariantCulture);
+                        if (rawGroup.IndexOf('-') >= 0 || rawGroup.IndexOf('+') >= 0 || rawGroup.IndexOf('=') >= 0)
+                            cableTag = rawGroup;
+                        else
+                        {
+                            autoCableSeq++;
+                            string prefix = !String.IsNullOrWhiteSpace(config.CableTagPrefix)
+                                ? config.CableTagPrefix.Trim()
+                                : (config.PlcTag.Trim().Substring(0, Math.Max(0, config.PlcTag.Trim().LastIndexOf('-') + 1)) +
+                                   config.StartPageNumber.ToString(CultureInfo.InvariantCulture) + "W");
+                            cableTag = prefix + autoCableSeq.ToString(CultureInfo.InvariantCulture);
+                        }
+                        cableTagByGroup[rawGroup] = cableTag;
                     }
                     bool isMain = placedCableTags.Add(cableTag);
                     string cableType = !String.IsNullOrWhiteSpace(config.CableType)
@@ -2132,12 +2732,14 @@ namespace EplanEngineering.Runtime
                             new PointD(-3.0, -0.4), 1.5, G.TextBase.JustificationType.TopRight);
                     }
                     result.Cables.Add(cable);
+                    int startCore = 0;
+                    coreIndexByCableGroup.TryGetValue(cableTag, out startCore);
                     if (config.CoreMap != null)
                     {
                         for (int k = 0; k < laneXs.Length; k++)
                         {
                             var at = new PointD(laneXs[k], cableY);
-                            string coreId = (k + 1).ToString(CultureInfo.InvariantCulture);
+                            string coreId = (startCore + k + 1).ToString(CultureInfo.InvariantCulture);
                             bool hooked = false;
                             PlcRegisterCableCrossingHook(page, cable, at, coreId, config.CoreMap, ref hooked);
                             if (!hooked)
@@ -2149,57 +2751,23 @@ namespace EplanEngineering.Runtime
                             }
                         }
                     }
-                }
-            }
-
-            private static void PlaceFieldBoxes(Page page, PlcStationConfig config, PlcChannelSpec[] channels,
-                double[] xs, double boxBottom, double boxTop)
-            {
-                int i = 0;
-                while (i < channels.Length)
-                {
-                    string caption = TrimOrEmpty(channels[i].FieldBoxCaption);
-                    if (caption.Length == 0) { i++; continue; }
-                    int start = i;
-                    while (i + 1 < channels.Length &&
-                           String.Equals(TrimOrEmpty(channels[i + 1].FieldBoxCaption), caption, StringComparison.OrdinalIgnoreCase))
-                        i++;
-                    double left = Math.Max(config.AreaLeft + 2.0, xs[start] - 28.0);
-                    double estCaptionWidth = EstimateCaptionWidthMm(caption, 1.6);
-                    double maxRight = config.AreaRight - config.GridMm;
-                    if (i + 1 < channels.Length && !String.IsNullOrWhiteSpace(channels[i + 1].FieldBoxCaption))
-                        maxRight = Math.Min(maxRight, Math.Max(xs[i] + 10.0, (xs[i] + xs[i + 1]) / 2.0 - 2.0));
-                    double right = Math.Min(maxRight, Math.Max(xs[i] + 14.0, left + estCaptionWidth + 10.0));
-                    var bl = new PointD(left, boxBottom);
-                    var tr = new PointD(right, boxTop);
-                    if (!String.IsNullOrWhiteSpace(config.Plant) && !String.IsNullOrWhiteSpace(config.FieldLocation))
-                    {
-                        bool boxHooked = false;
-                        PlcAddFieldLocationBoxHook(page, config.Plant.Trim(), config.FieldLocation.Trim(), bl, tr, caption, ref boxHooked);
-                        if (!boxHooked)
-                            AddLocationBox(page, config.Plant.Trim(), config.FieldLocation.Trim(), bl, tr, caption);
-                    }
-                    else
-                    {
-                        EplanApiToolkit.DashedRectC(page, bl, tr, 4, 0.18, 2.5, 1.5);
-                        AddZoneLabel(page, caption, new PointD(left + 2, boxTop - 2), 1.6);
-                    }
-                    i++;
+                    coreIndexByCableGroup[cableTag] = startCore + laneXs.Length;
                 }
             }
 
             private static void PlaceSensorChannel(Page page, CircuitBlockResult result, PlcChannelSpec ch,
-                double x, double fieldY, double busY, List<RailEntry> commonRailEntries)
+                double x, double fieldY, double busY, double pitchMm, List<RailEntry> commonRailEntries)
             {
                 SensorOutput output = ch.FieldKind == PlcFieldDeviceKind.Sensor3WireNpn
                     ? SensorOutput.Npn
                     : SensorOutput.Pnp;
                 string[] pins = ResolvePins(ch.FieldPins, new[] { "1", "4", "3" }, "3-wire sensor pins");
+                string wrappedDesc = WrapChannelDescription(ch.Description, pitchMm, 1.5);
                 var sensor = AddSensor3Wire(page, ch.FieldDeviceTag.Trim(), new PointD(x, fieldY),
-                    output, false, false, ch.Description, ch.FieldPartNumber, pins, 6, ch.FieldPartVariant);
+                    output, false, false, wrappedDesc, ch.FieldPartNumber, pins, 6, ch.FieldPartVariant);
                 // Align output signal pin (index 1, pin "4") directly on the PLC channel column X.
                 AlignPin(sensor, 1, new PointD(x, fieldY));
-                ArrangeLeftLabels(sensor, -8, 4, 3.0, 1.5);
+                ArrangeFieldLeftLabels(sensor, wrappedDesc, -8, 4, 3.0, 1.5);
                 result.Functions.Add(sensor);
 
                 string posNet = !String.IsNullOrWhiteSpace(ch.SensorPositiveNet) ? ch.SensorPositiveNet.Trim() : TrimOrEmpty(ch.CommonNet);
@@ -2225,13 +2793,14 @@ namespace EplanEngineering.Runtime
             }
 
             private static void PlaceInlineAnalogChannel(Page page, CircuitBlockResult result, PlcStationConfig config,
-                PlcChannelSpec ch, double x, bool upper, double pinY, double termY, double fieldY,
+                PlcChannelSpec ch, double x, bool upper, double pinY, double termY, double fieldY, double pitchMm,
                 List<Terminal> stripTerminals)
             {
                 double subStep = 2 * config.GridMm;
                 short defKind = (short)(ch.Role == PlcChannelRole.AnalogOutput ? 5 : 4);
+                string analogDt = String.IsNullOrWhiteSpace(ch.DataType) ? "INT" : ch.DataType.Trim();
                 var primary = PlacePlcConnectionPoint(page, config.PlcTag.Trim(), new PointD(x, pinY),
-                    upper, ch.Plug, ch.Pin, 1, defKind, ch.Address, "INT", ch.Description);
+                    upper, ch.Plug, ch.Pin, 1, defKind, ch.Address, analogDt, ch.Description, pitchMm);
                 result.Functions.Add(primary);
                 result.Ports["channel:" + (TrimOrEmpty(ch.Address).Length > 0 ? ch.Address.Trim() : ch.Pin.Trim())] = WorldPin(primary, 0);
 
@@ -2240,7 +2809,7 @@ namespace EplanEngineering.Runtime
                 {
                     double x2 = x + subStep;
                     var p2 = PlacePlcConnectionPoint(page, config.PlcTag.Trim(), new PointD(x2, pinY),
-                        upper, ch.Plug, ch.SecondPin, 1, defKind, null, "INT", ch.Description);
+                        upper, ch.Plug, ch.SecondPin, 1, defKind, null, analogDt, ch.Description, subStep);
                     result.Functions.Add(p2);
                     laneXs.Add(x2);
                 }
@@ -2248,7 +2817,7 @@ namespace EplanEngineering.Runtime
                 {
                     double x3 = x + 2 * subStep;
                     var p3 = PlacePlcConnectionPoint(page, config.PlcTag.Trim(), new PointD(x3, pinY),
-                        upper, ch.Plug, ch.ThirdPin, 1, defKind, null, "INT", ch.Description);
+                        upper, ch.Plug, ch.ThirdPin, 1, defKind, null, analogDt, ch.Description, subStep);
                     result.Functions.Add(p3);
                     laneXs.Add(x3);
                 }
@@ -2321,6 +2890,8 @@ namespace EplanEngineering.Runtime
                 var slices = PlanPagination(config);
                 var results = new List<CircuitBlockResult>(slices.Count);
                 var placedCableTags = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                var cableTagByGroup = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                var coreIndexByCableGroup = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
                 int autoCableSeq = 0;
                 bool stripHeaderPlaced = false;
 
@@ -2333,7 +2904,7 @@ namespace EplanEngineering.Runtime
                     var result = new CircuitBlockResult();
 
                     PlacePlcBox(page, result, config, slice);
-                    PlacePlugGroupHeaders(page, slice);
+                    PlacePlugGroupHeaders(page, slice, config.MinColumnPitchMm);
 
                     // Identify unified lower common net if lower field channels share a single primary CommonNet.
                     string primaryLowerCommon = slice.LowerChannels
@@ -2341,11 +2912,18 @@ namespace EplanEngineering.Runtime
                         .Select(c => c.CommonNet.Trim())
                         .FirstOrDefault();
 
+                    var sliceContactGroups = PlanRelayContacts(slice.LowerChannels);
+                    double sliceFeedX = (Math.Max(slice.UpperChannels.Length, slice.LowerChannels.Length) <= 6 &&
+                        sliceContactGroups.Length == 0 && config.PlacePowerPinsOnRight &&
+                        slice.BoxLeft - feedX > 44.0)
+                        ? Math.Max(feedX, SnapFloor(slice.BoxLeft - 24.0, config.GridMm))
+                        : feedX;
+
                     // Place upper & lower power pins on this page.
                     DrawPowerSide(page, result, config, slice.UpperPowerPins, slice.UpperPowerPinX,
-                        true, slice.BoxTop, slice.UpperPowerBusY, feedX, config.GridMm, null, slice.UpperBusY);
+                        true, slice.BoxTop, slice.UpperPowerBusY, sliceFeedX, config.GridMm, null, slice.UpperBusY);
                     DrawPowerSide(page, result, config, slice.LowerPowerPins, slice.LowerPowerPinX,
-                        false, slice.BoxBottom, slice.LowerPowerBusY, feedX, config.GridMm, primaryLowerCommon, slice.LowerBusY);
+                        false, slice.BoxBottom, slice.LowerPowerBusY, sliceFeedX, config.GridMm, primaryLowerCommon, slice.LowerBusY);
 
                     var upperTerminals = new List<Terminal>();
                     var lowerTerminals = new List<Terminal>();
@@ -2369,17 +2947,20 @@ namespace EplanEngineering.Runtime
                     {
                         var ch = slice.UpperChannels[i];
                         double x = slice.UpperChannelX[i];
+                        double colPitch = ComputeChannelColumnPitch(slice.UpperChannelX, i, config.MinColumnPitchMm);
                         if (ch.FieldKind == PlcFieldDeviceKind.AnalogTransmitter)
                         {
                             PlaceInlineAnalogChannel(page, result, config, ch, x, true, slice.BoxTop,
-                                slice.UpperTerminalY, slice.UpperFieldY, upperTerminals);
+                                slice.UpperTerminalY, slice.UpperFieldY, colPitch, upperTerminals);
                             continue;
                         }
 
                         short defKind = (short)(ch.Role == PlcChannelRole.AnalogInput ? 4 : 2);
-                        string dataType = ch.Role == PlcChannelRole.AnalogInput ? "INT" : "BOOL";
+                        string dataType = !String.IsNullOrWhiteSpace(ch.DataType)
+                            ? ch.DataType.Trim()
+                            : (ch.Role == PlcChannelRole.AnalogInput ? "INT" : "BOOL");
                         var plccp = PlacePlcConnectionPoint(page, config.PlcTag.Trim(), new PointD(x, slice.BoxTop),
-                            true, ch.Plug, ch.Pin, 1, defKind, ch.Address, dataType, ch.Description);
+                            true, ch.Plug, ch.Pin, 1, defKind, ch.Address, dataType, ch.Description, colPitch);
                         result.Functions.Add(plccp);
                         result.Ports["channel:" + (TrimOrEmpty(ch.Address).Length > 0 ? ch.Address.Trim() : ch.Pin.Trim())] = WorldPin(plccp, 0);
 
@@ -2415,11 +2996,12 @@ namespace EplanEngineering.Runtime
                                 {
                                     bool nc = ch.FieldKind == PlcFieldDeviceKind.PushButtonNC;
                                     string[] pins = ResolvePins(ch.FieldPins, nc ? new[] { "21", "22" } : new[] { "13", "14" }, "push button pins");
+                                    string wrappedBtnDesc = WrapChannelDescription(ch.Description, colPitch, 1.5);
                                     var btn = AddPushButton(page, ch.FieldDeviceTag.Trim(), new PointD(x, slice.UpperFieldY),
-                                        nc, ch.Description, ch.FieldPartNumber, pins, 0, ch.FieldPartVariant);
+                                        nc, wrappedBtnDesc, ch.FieldPartNumber, pins, 0, ch.FieldPartVariant);
                                     PointD up, down;
                                     AlignVerticalTwoPin(btn, x, slice.UpperFieldY, pins[0], pins[1], out up, out down);
-                                    ArrangeLeftLabels(btn, -8, 3, 3.2, 1.5);
+                                    ArrangeFieldLeftLabels(btn, wrappedBtnDesc, -8, 3, 3.2, 1.5);
                                     result.Functions.Add(btn);
                                     result.Ports["field:" + ch.FieldDeviceTag.Trim()] = up;
                                     if (!String.IsNullOrWhiteSpace(ch.CommonNet))
@@ -2428,7 +3010,7 @@ namespace EplanEngineering.Runtime
                                 break;
                             case PlcFieldDeviceKind.Sensor3WirePnp:
                             case PlcFieldDeviceKind.Sensor3WireNpn:
-                                PlaceSensorChannel(page, result, ch, x, slice.UpperFieldY, slice.UpperBusY, upperCommonRails);
+                                PlaceSensorChannel(page, result, ch, x, slice.UpperFieldY, slice.UpperBusY, colPitch, upperCommonRails);
                                 break;
                         }
                     }
@@ -2438,17 +3020,20 @@ namespace EplanEngineering.Runtime
                     {
                         var ch = slice.LowerChannels[i];
                         double x = slice.LowerChannelX[i];
+                        double colPitch = ComputeChannelColumnPitch(slice.LowerChannelX, i, config.MinColumnPitchMm);
                         if (ch.FieldKind == PlcFieldDeviceKind.AnalogTransmitter)
                         {
                             PlaceInlineAnalogChannel(page, result, config, ch, x, false, slice.BoxBottom,
-                                slice.LowerTerminalY, slice.LowerFieldY, lowerTerminals);
+                                slice.LowerTerminalY, slice.LowerFieldY, colPitch, lowerTerminals);
                             continue;
                         }
 
                         short defKind = (short)(ch.Role == PlcChannelRole.AnalogOutput ? 5 : 3);
-                        string dataType = ch.Role == PlcChannelRole.AnalogOutput ? "INT" : "BOOL";
+                        string dataType = !String.IsNullOrWhiteSpace(ch.DataType)
+                            ? ch.DataType.Trim()
+                            : (ch.Role == PlcChannelRole.AnalogOutput ? "INT" : "BOOL");
                         var plccp = PlacePlcConnectionPoint(page, config.PlcTag.Trim(), new PointD(x, slice.BoxBottom),
-                            false, ch.Plug, ch.Pin, 1, defKind, ch.Address, dataType, ch.Description);
+                            false, ch.Plug, ch.Pin, 1, defKind, ch.Address, dataType, ch.Description, colPitch);
                         result.Functions.Add(plccp);
                         result.Ports["channel:" + (TrimOrEmpty(ch.Address).Length > 0 ? ch.Address.Trim() : ch.Pin.Trim())] = WorldPin(plccp, 0);
 
@@ -2468,6 +3053,7 @@ namespace EplanEngineering.Runtime
                             result.Ports["terminal:" + ch.TerminalNumber.Trim()] = down;
                         }
 
+                        string wrappedFieldDesc = WrapChannelDescription(ch.Description, colPitch, 1.5);
                         switch (ch.FieldKind)
                         {
                             case PlcFieldDeviceKind.CrossPageOnly:
@@ -2483,10 +3069,10 @@ namespace EplanEngineering.Runtime
                                 {
                                     string[] pins = ResolvePins(ch.FieldPins, new[] { "A1", "A2" }, "relay coil pins");
                                     var coil = AddCoil(page, ch.FieldDeviceTag.Trim(), new PointD(x, slice.LowerFieldY),
-                                        ch.Description, ch.FieldPartNumber, 0, ch.FieldPartVariant);
+                                        wrappedFieldDesc, ch.FieldPartNumber, 0, ch.FieldPartVariant);
                                     PointD up, down;
                                     AlignVerticalTwoPin(coil, x, slice.LowerFieldY, pins[0], pins[1], out up, out down);
-                                    ArrangeLeftLabels(coil, -7, 3, 3.2, 1.5);
+                                    ArrangeFieldLeftLabels(coil, wrappedFieldDesc, -7, 3, 3.2, 1.5);
                                     relayCoils.Add(coil);
                                     result.Functions.Add(coil);
                                     result.Ports["field:" + ch.FieldDeviceTag.Trim()] = down;
@@ -2498,10 +3084,10 @@ namespace EplanEngineering.Runtime
                                 {
                                     string[] pins = ResolvePins(ch.FieldPins, new[] { "1", "2" }, "solenoid valve pins");
                                     var valve = AddSolenoidValve(page, ch.FieldDeviceTag.Trim(), new PointD(x, slice.LowerFieldY),
-                                        ch.Description, ch.FieldPartNumber, 0, ch.FieldPartVariant);
+                                        wrappedFieldDesc, ch.FieldPartNumber, 0, ch.FieldPartVariant);
                                     PointD up, down;
                                     AlignVerticalTwoPin(valve, x, slice.LowerFieldY, pins[0], pins[1], out up, out down);
-                                    ArrangeLeftLabels(valve, -7, 3, 3.2, 1.5);
+                                    ArrangeFieldLeftLabels(valve, wrappedFieldDesc, -7, 3, 3.2, 1.5);
                                     result.Functions.Add(valve);
                                     result.Ports["field:" + ch.FieldDeviceTag.Trim()] = down;
                                     if (!String.IsNullOrWhiteSpace(ch.CommonNet))
@@ -2512,10 +3098,10 @@ namespace EplanEngineering.Runtime
                                 {
                                     string[] pins = ResolvePins(ch.FieldPins, new[] { "X1", "X2" }, "pilot lamp pins");
                                     var lamp = AddPilotLamp(page, ch.FieldDeviceTag.Trim(), new PointD(x, slice.LowerFieldY),
-                                        ch.Description, ch.FieldPartNumber, pins, 0, true, ch.FieldPartVariant);
+                                        wrappedFieldDesc, ch.FieldPartNumber, pins, 0, true, ch.FieldPartVariant);
                                     PointD up, down;
                                     AlignVerticalTwoPin(lamp, x, slice.LowerFieldY, pins[0], pins[1], out up, out down);
-                                    ArrangeLeftLabels(lamp, -7, 3, 3.2, 1.5);
+                                    ArrangeFieldLeftLabels(lamp, wrappedFieldDesc, -7, 3, 3.2, 1.5);
                                     result.Functions.Add(lamp);
                                     result.Ports["field:" + ch.FieldDeviceTag.Trim()] = down;
                                     if (!String.IsNullOrWhiteSpace(ch.CommonNet))
@@ -2544,10 +3130,11 @@ namespace EplanEngineering.Runtime
                             var ch = slice.LowerChannels[grp.ChannelIndices[k]];
                             string[] contactPins = ResolvePins(ch.RelayContactPins, new[] { "11", "14" }, "relay contact pins");
                             double cy = firstContactY - k * stepY;
-                            var contact = AddContactNO(page, ch.FieldDeviceTag.Trim(), new PointD(cx, cy), ch.Description, contactPins);
+                            string wrappedContactDesc = WrapChannelDescription(ch.Description, 24.0, 1.45);
+                            var contact = AddContactNO(page, ch.FieldDeviceTag.Trim(), new PointD(cx, cy), wrappedContactDesc, contactPins);
                             PointD up, down;
                             AlignVerticalTwoPin(contact, cx, cy, contactPins[0], contactPins[1], out up, out down);
-                            ArrangeLeftLabels(contact, -5.5, 5.5, 2.8, 1.45);
+                            ArrangeFieldLeftLabels(contact, wrappedContactDesc, -5.5, 5.5, 2.8, 1.45);
                             result.Functions.Add(contact);
                             result.Ports["contact:" + ch.FieldDeviceTag.Trim()] = down;
                             lastPinY = down.Y;
@@ -2564,45 +3151,99 @@ namespace EplanEngineering.Runtime
                     if (relayCoils.Count > 0)
                         EplanApiToolkit.ArrangeContactImages(relayCoils, new PointD(8, -10), new PointD(8, -16));
 
-                    // Draw upper & lower common buses (TLRU / TLRO / CO), ordered so longest horizontal span sits outermost.
-                    int upperTier = 0;
-                    foreach (var grp in upperCommonRails.GroupBy(e => e.NetName, StringComparer.OrdinalIgnoreCase)
-                        .OrderBy(g => g.Max(e => e.X)))
+                    // Draw upper & lower common buses (TLRU / TLRO / CO), guaranteeing strictly distinct Y rails (zero short-circuit!).
+                    var upperGroups = upperCommonRails.GroupBy(e => e.NetName, StringComparer.OrdinalIgnoreCase)
+                        .OrderBy(g => g.Max(e => e.X)).ToArray();
+                    double lowestUpperBusY = slice.UpperBusY;
+                    if (upperGroups.Length > 0)
                     {
-                        double railY = Math.Min(config.AreaTop - config.GridMm, slice.UpperBusY + upperTier * 2 * config.GridMm);
-                        DrawHorizontalBus(page, result, feedX, railY, grp.Key, grp.Select(e => e.X).ToArray(), true);
-                        upperTier++;
-                    }
-                    int lowerTier = 0;
-                    foreach (var grp in lowerCommonRails.GroupBy(e => e.NetName, StringComparer.OrdinalIgnoreCase)
-                        .OrderBy(g => g.Max(e => e.X)))
-                    {
-                        double railY = Math.Max(config.AreaBottom + config.GridMm, slice.LowerBusY - lowerTier * 2 * config.GridMm);
-                        DrawHorizontalBus(page, result, feedX, railY, grp.Key, grp.Select(e => e.X).ToArray(), false);
-                        lowerTier++;
+                        double maxUpperBusY = SnapFloor(config.AreaTop - config.GridMm, config.GridMm);
+                        double minUpperBusY = SnapCeiling(slice.UpperFieldY + 3 * config.GridMm, config.GridMm);
+                        double upperStep = 2 * config.GridMm;
+                        if (upperGroups.Length > 1 && slice.UpperBusY + (upperGroups.Length - 1) * upperStep > maxUpperBusY + Tolerance)
+                        {
+                            if (maxUpperBusY - (upperGroups.Length - 1) * upperStep >= minUpperBusY - Tolerance)
+                                lowestUpperBusY = maxUpperBusY - (upperGroups.Length - 1) * upperStep;
+                            else
+                            {
+                                upperStep = config.GridMm;
+                                lowestUpperBusY = maxUpperBusY - (upperGroups.Length - 1) * upperStep;
+                                if (lowestUpperBusY < minUpperBusY - Tolerance)
+                                    throw new ArgumentException("Too many distinct upper common nets on page /" + slice.PageCounter +
+                                        " to allocate non-colliding horizontal rails.");
+                            }
+                        }
+                        for (int idx = 0; idx < upperGroups.Length; idx++)
+                        {
+                            double railY = lowestUpperBusY + idx * upperStep;
+                            DrawHorizontalBus(page, result, sliceFeedX, railY, upperGroups[idx].Key,
+                                upperGroups[idx].Select(e => e.X).ToArray(), true);
+                        }
                     }
 
-                    // Multi-core CABDL grouped by CableGroup.
+                    // Allocate distinct lower common rails UPWARD from AreaBottom + GridMm (longest span outermost/lowest),
+                    // NEVER clamping multiple nets onto the same Y line!
+                    var lowerGroups = lowerCommonRails.GroupBy(e => e.NetName, StringComparer.OrdinalIgnoreCase)
+                        .OrderByDescending(g => g.Max(e => e.X)).ToArray();
+                    double highestLowerBusY = slice.LowerBusY;
+                    if (lowerGroups.Length > 0)
+                    {
+                        double minLowerBusY = SnapCeiling(config.AreaBottom + config.GridMm, config.GridMm);
+                        double maxLowerBusY = SnapFloor(slice.LowerFieldY - 3 * config.GridMm, config.GridMm);
+                        double lowerStep = 2 * config.GridMm;
+                        double baseBottomY;
+                        if (lowerGroups.Length == 1)
+                        {
+                            baseBottomY = Math.Max(minLowerBusY, slice.LowerBusY);
+                        }
+                        else
+                        {
+                            double downwardStart = slice.LowerBusY - (lowerGroups.Length - 1) * lowerStep;
+                            if (downwardStart >= minLowerBusY - Tolerance)
+                            {
+                                baseBottomY = downwardStart;
+                            }
+                            else if (minLowerBusY + (lowerGroups.Length - 1) * lowerStep <= maxLowerBusY + Tolerance)
+                            {
+                                baseBottomY = minLowerBusY;
+                            }
+                            else
+                            {
+                                lowerStep = config.GridMm;
+                                baseBottomY = minLowerBusY;
+                                if (baseBottomY + (lowerGroups.Length - 1) * lowerStep > maxLowerBusY + Tolerance)
+                                    throw new ArgumentException("Too many distinct lower common nets on page /" + slice.PageCounter +
+                                        " to allocate non-colliding horizontal rails.");
+                            }
+                        }
+                        for (int idx = 0; idx < lowerGroups.Length; idx++)
+                        {
+                            double railY = baseBottomY + idx * lowerStep;
+                            DrawHorizontalBus(page, result, sliceFeedX, railY, lowerGroups[idx].Key,
+                                lowerGroups[idx].Select(e => e.X).ToArray(), false);
+                            if (railY > highestLowerBusY) highestLowerBusY = railY;
+                        }
+                    }
+
+                    // Multi-core CABDL grouped by CableGroup (continuing core index cleanly across continuation pages).
                     PlaceCableGroups(page, result, config, slice.UpperChannels, slice.UpperChannelX,
-                        slice.UpperCableY, placedCableTags, ref autoCableSeq);
+                        slice.UpperCableY, placedCableTags, cableTagByGroup, coreIndexByCableGroup, ref autoCableSeq);
                     PlaceCableGroups(page, result, config, slice.LowerChannels, slice.LowerChannelX,
-                        slice.LowerCableY, placedCableTags, ref autoCableSeq);
+                        slice.LowerCableY, placedCableTags, cableTagByGroup, coreIndexByCableGroup, ref autoCableSeq);
 
-                    // Field LocationBox / zone frames grouped by FieldBoxCaption, plus optional R05 side cyan dashed zones.
-                    // Keep upper cyan frames strictly below the top +24V horizontal busbar so the red rail never cuts their header;
-                    // drop lower cyan frames below relay contact mirrors while staying above the bottom 0V rail.
+                    // Partitioned non-overlapping cyan LocationBox / side zone frames (excluding RelayContactX).
                     double upperZoneBottom = Math.Max(slice.UpperCableY + 6.0, slice.UpperFieldY - 12.0);
-                    double upperZoneTop = Math.Min(config.AreaTop - 2.0, slice.UpperBusY - 4.0);
+                    double upperZoneTop = Math.Min(config.AreaTop - 2.0, lowestUpperBusY - 4.0);
                     double lowerZoneBottom = Math.Max(config.AreaBottom + 2.0,
-                        Math.Max(slice.LowerBusY + 2.0, slice.LowerFieldY - 22.0));
+                        Math.Max(highestLowerBusY + 2.0, slice.LowerFieldY - 22.0));
                     double lowerFieldTop = Math.Min(slice.BoxBottom - 10.0, slice.LowerCableY - 4.0);
                     double lowerSideTop = Math.Min(slice.BoxBottom - 10.0, slice.LowerFieldY + 14.0);
-                    PlaceFieldBoxes(page, config, slice.UpperChannels, slice.UpperChannelX, upperZoneBottom, upperZoneTop);
-                    PlaceFieldBoxes(page, config, slice.LowerChannels, slice.LowerChannelX, lowerZoneBottom, lowerFieldTop);
-                    PlaceSideZoneBox(page, config, slice.UpperChannels, slice.UpperChannelX, slice.UpperPowerPinX,
-                        upperZoneBottom, upperZoneTop, config.UpperZoneCaption, false);
-                    PlaceSideZoneBox(page, config, slice.LowerChannels, slice.LowerChannelX, slice.LowerPowerPinX,
-                        lowerZoneBottom, lowerSideTop, config.LowerZoneCaption, true);
+                    PlaceSideFieldAndZoneBoxes(page, config, slice.UpperChannels, slice.UpperChannelX,
+                        slice.UpperPowerPinX, null, upperZoneBottom, upperZoneTop, upperZoneBottom, upperZoneTop,
+                        config.UpperZoneCaption, false);
+                    PlaceSideFieldAndZoneBoxes(page, config, slice.LowerChannels, slice.LowerChannelX,
+                        slice.LowerPowerPinX, slice.RelayContactX, lowerZoneBottom, lowerFieldTop, lowerZoneBottom, lowerSideTop,
+                        config.LowerZoneCaption, true);
 
                     // Terminal strip main definition once on the first strip row created; continuation pages print clear strip tag labels.
                     if (!String.IsNullOrWhiteSpace(config.StripTag))

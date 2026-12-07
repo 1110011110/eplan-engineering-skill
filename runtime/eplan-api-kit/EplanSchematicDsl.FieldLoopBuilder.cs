@@ -95,6 +95,15 @@ namespace EplanEngineering.Runtime
             public int CableWireCount;
             public string[] CableCoreIds;
 
+            // Optional AC supply / protective earth support for solenoid valves (default DC 24V, no PE).
+            public string SupplyKind;
+            public string NeutralNet;
+            public bool IncludePe;
+            public string EarthNet = "PE";
+            public string PeTerminalNumber;
+            public string PePin = "PE";
+            public string PeCoreId = "GNYE";
+
             // Field location grouping for cyan dashed native LocationBox.
             public string LocationGroup;
             public string LocationLabel;
@@ -146,6 +155,8 @@ namespace EplanEngineering.Runtime
             public string ResolvedRetractFeedbackTag;
             public string ResolvedCableTag;
             public string ResolvedCoilBCableTag;
+            public string ResolvedCommonNet;
+            public string ResolvedPeTerminal;
         }
 
         public sealed class PlannedFieldLoopLocationBox
@@ -200,6 +211,8 @@ namespace EplanEngineering.Runtime
             public string ResolvedRetractFeedbackTag;
             public string ResolvedCableTag;
             public string ResolvedCoilBCableTag;
+            public string ResolvedCommonNet;
+            public string ResolvedPeTerminal;
             public bool UsesSharedDualCable;
         }
 
@@ -211,10 +224,14 @@ namespace EplanEngineering.Runtime
         }
 
         private const string DefaultValveCableType = "2 x 0.5 mm²";
+        private const string DefaultAcValveCableType = "3G0.75 mm²";
         private const string DefaultDualValveCableType = "4 x 0.5 mm²";
+        private const string DefaultDualPeValveCableType = "5G0.75 mm²";
         private const string DefaultSensorPinEvidence = "IEC SSLR/SOLR 1(+24V)/4(OUT)/3(0V)";
         private const short FieldLocationBoxCyanColorId = 134;
         private const short FieldLocationBoxDashedStyleId = 1;
+        private const string SpecialSymbolLibraryName = "SPECIAL";
+        private const string DeviceBoundaryPinSymbol = "DCP";
 
         /// <summary>
         /// Pure geometric pagination planner with zero EPLAN host dependencies.
@@ -327,10 +344,13 @@ namespace EplanEngineering.Runtime
                     double primaryX = slotCols[0];
                     double? secondaryX = ResolveSecondaryColumnX(item, slotCols);
 
-                    if (item.Entry.Kind == FieldLoopKind.SingleSolenoidValve && item.Entry.Relay != null &&
-                        primaryX + 40.0 > config.TopRight.X - config.GridMm)
-                        throw new ArgumentException("Valve relay coil exceeds the right frame boundary for " + item.ResolvedDeviceTag +
-                            ". Split the page or widen the usable frame.");
+                    if (item.Entry.Kind == FieldLoopKind.SingleSolenoidValve && item.Entry.Relay != null)
+                    {
+                        double relayCoilX = secondaryX.HasValue ? secondaryX.Value : primaryX + pitch;
+                        if (relayCoilX > config.TopRight.X - config.GridMm)
+                            throw new ArgumentException("Valve relay coil exceeds the right frame boundary for " + item.ResolvedDeviceTag +
+                                ". Split the page or widen the usable frame.");
+                    }
 
                     double deviceY;
                     double? feedbackY = null;
@@ -384,7 +404,7 @@ namespace EplanEngineering.Runtime
                         }
                     }
 
-                    int labelChars = ComputeSlotLabelCharLength(item);
+                    int labelChars = ComputeSlotLabelEffectiveChars(item, pitch);
                     var rotation = ShouldRotateLabel90(pitch, labelChars, config.LabelRotateThresholdMm);
 
                     slots[i] = new PlannedFieldLoopSlot
@@ -410,7 +430,9 @@ namespace EplanEngineering.Runtime
                         ResolvedExtendFeedbackTag = item.ResolvedExtendFeedbackTag,
                         ResolvedRetractFeedbackTag = item.ResolvedRetractFeedbackTag,
                         ResolvedCableTag = cableTag,
-                        ResolvedCoilBCableTag = coilBCableTag
+                        ResolvedCoilBCableTag = coilBCableTag,
+                        ResolvedCommonNet = item.ResolvedCommonNet,
+                        ResolvedPeTerminal = item.ResolvedPeTerminal
                     };
                     colCursor += item.ColumnSpan;
                 }
@@ -510,21 +532,24 @@ namespace EplanEngineering.Runtime
                 string resolvedRetractFeedbackTag = null;
                 string resolvedCableTag = null;
                 string resolvedCoilBCableTag = null;
+                string resolvedCommonNet = ResolveValveEffectiveCommonNet(entry);
+                string resolvedPeTerminal = null;
                 bool usesSharedDualCable = false;
                 bool hasDualFeedback = false;
 
                 switch (entry.Kind)
                 {
                     case FieldLoopKind.SingleSolenoidValve:
-                        ValidateSingleValveEntry(entry, resolvedTag, resolvedStrip, plant, cabinetLoc,
-                            usedTerminals, usedCableTags, out resolvedCableTag);
+                        ValidateSingleValveEntry(entry, index, resolvedTag, resolvedStrip, plant, cabinetLoc,
+                            usedTerminals, usedCableTags, out resolvedCableTag, out resolvedCommonNet, out resolvedPeTerminal);
                         break;
 
                     case FieldLoopKind.DualCoilCylinder:
-                        ValidateDualCoilCylinderEntry(entry, resolvedTag, resolvedStrip, plant, cabinetLoc, deviceLocation,
+                        ValidateDualCoilCylinderEntry(entry, index, resolvedTag, resolvedStrip, plant, cabinetLoc, deviceLocation,
                             primaryMainTags, feedbackTags, usedTerminals, usedCableTags,
                             out resolvedCoilBTag, out resolvedFeedbackStrip, out resolvedExtendFeedbackTag,
                             out resolvedRetractFeedbackTag, out resolvedCableTag, out resolvedCoilBCableTag,
+                            out resolvedCommonNet, out resolvedPeTerminal,
                             out usesSharedDualCable, out hasDualFeedback);
                         break;
 
@@ -566,6 +591,8 @@ namespace EplanEngineering.Runtime
                     ResolvedRetractFeedbackTag = resolvedRetractFeedbackTag,
                     ResolvedCableTag = resolvedCableTag,
                     ResolvedCoilBCableTag = resolvedCoilBCableTag,
+                    ResolvedCommonNet = resolvedCommonNet,
+                    ResolvedPeTerminal = resolvedPeTerminal,
                     UsesSharedDualCable = usesSharedDualCable
                 });
             }
@@ -602,40 +629,75 @@ namespace EplanEngineering.Runtime
             return slotCols[1];
         }
 
-        private static void ValidateSingleValveEntry(FieldLoopEntry entry, string resolvedTag, string resolvedStrip,
+        private static void ValidateSingleValveEntry(FieldLoopEntry entry, int entryIndex, string resolvedTag, string resolvedStrip,
             string plant, string cabinetLoc, HashSet<string> usedTerminals, HashSet<string> usedCableTags,
-            out string resolvedCableTag)
+            out string resolvedCableTag, out string resolvedCommonNet, out string resolvedPeTerminal)
         {
             if (!Enum.IsDefined(typeof(FieldOutputSide), entry.OutputSide))
                 throw new ArgumentOutOfRangeException("OutputSide");
-            RequireDistinctStrings(new[] { entry.ControlNet, entry.CommonNet }, "valve DO and common nets for " + resolvedTag);
+            resolvedCommonNet = ResolveValveEffectiveCommonNet(entry);
+            resolvedPeTerminal = null;
+            RequireDistinctStrings(new[] { entry.ControlNet, resolvedCommonNet }, "valve DO and common nets for " + resolvedTag);
             RequireNonEmptyText(resolvedStrip, "StripTag for " + resolvedTag);
             RequireDistinctStrings(new[] { resolvedTag, resolvedStrip }, "device and strip tags for " + resolvedTag);
             if (entry.DevicePins != null)
                 RequireExactDistinctIds(entry.DevicePins, 2, "valve pins for " + resolvedTag);
-            RequireAndRegisterTerminals(resolvedStrip, entry.TerminalNumbers, 2, usedTerminals, resolvedTag);
 
-            resolvedCableTag = ValidateOptionalCableSpec(entry, resolvedTag, resolvedStrip, plant, cabinetLoc,
-                2, true, usedCableTags);
+            if (entry.IncludePe)
+            {
+                string earthNet = String.IsNullOrWhiteSpace(entry.EarthNet) ? "PE" : entry.EarthNet.Trim();
+                if (!IsFieldLoopProtective(earthNet))
+                    throw new ArgumentException("EarthNet must designate a protective earth conductor (PE) for " + resolvedTag);
+                if (IsFieldLoopProtective(entry.ControlNet) || IsFieldLoopProtective(resolvedCommonNet))
+                    throw new ArgumentException("Protective earth must bypass solenoid coil, not appear in ControlNet/CommonNet for " + resolvedTag);
+                if (entry.TerminalNumbers != null && entry.TerminalNumbers.Length == 3)
+                {
+                    RequireAndRegisterTerminals(resolvedStrip, entry.TerminalNumbers, 3, usedTerminals, resolvedTag);
+                    resolvedPeTerminal = entry.TerminalNumbers[2].Trim();
+                }
+                else
+                {
+                    RequireAndRegisterTerminals(resolvedStrip, entry.TerminalNumbers, 2, usedTerminals, resolvedTag);
+                    resolvedPeTerminal = !String.IsNullOrWhiteSpace(entry.PeTerminalNumber)
+                        ? entry.PeTerminalNumber.Trim()
+                        : "PE" + (entryIndex + 1).ToString(CultureInfo.InvariantCulture);
+                    RequireAndRegisterTerminals(resolvedStrip, new[] { resolvedPeTerminal }, 1, usedTerminals, resolvedTag + " (PE)");
+                }
+                resolvedCableTag = ValidateOptionalCableSpec(entry, resolvedTag, resolvedStrip, plant, cabinetLoc,
+                    3, false, usedCableTags);
+            }
+            else
+            {
+                RequireAndRegisterTerminals(resolvedStrip, entry.TerminalNumbers, 2, usedTerminals, resolvedTag);
+                resolvedCableTag = ValidateOptionalCableSpec(entry, resolvedTag, resolvedStrip, plant, cabinetLoc,
+                    2, true, usedCableTags);
+            }
 
             if (entry.Relay != null)
-                ValidateValveRelaySpec(entry.Relay, entry.OutputSide, entry.ControlNet, entry.CommonNet,
+            {
+                if (entry.IncludePe && (IsFieldLoopProtective(entry.Relay.ValveFeedNet) || IsFieldLoopProtective(entry.Relay.CoilCommonNet)))
+                    throw new ArgumentException("Protective earth must never route through relay contacts or coil for " + resolvedTag);
+                ValidateValveRelaySpec(entry.Relay, entry.OutputSide, entry.ControlNet, resolvedCommonNet,
                     resolvedTag, resolvedStrip, resolvedCableTag, plant, cabinetLoc);
+            }
         }
 
-        private static void ValidateDualCoilCylinderEntry(FieldLoopEntry entry, string resolvedTag, string resolvedStrip,
+        private static void ValidateDualCoilCylinderEntry(FieldLoopEntry entry, int entryIndex, string resolvedTag, string resolvedStrip,
             string plant, string cabinetLoc, string deviceLocation,
             HashSet<string> primaryMainTags, HashSet<string> feedbackTags, HashSet<string> usedTerminals,
             HashSet<string> usedCableTags, out string resolvedCoilBTag, out string resolvedFeedbackStrip,
             out string resolvedExtendFeedbackTag, out string resolvedRetractFeedbackTag, out string resolvedCableTag,
-            out string resolvedCoilBCableTag, out bool usesSharedDualCable, out bool hasDualFeedback)
+            out string resolvedCoilBCableTag, out string resolvedCommonNet, out string resolvedPeTerminal,
+            out bool usesSharedDualCable, out bool hasDualFeedback)
         {
             resolvedFeedbackStrip = null;
             resolvedExtendFeedbackTag = null;
             resolvedRetractFeedbackTag = null;
+            resolvedCommonNet = ResolveValveEffectiveCommonNet(entry);
+            resolvedPeTerminal = null;
             if (!Enum.IsDefined(typeof(FieldOutputSide), entry.OutputSide))
                 throw new ArgumentOutOfRangeException("OutputSide");
-            RequireDistinctStrings(new[] { entry.ControlNet, entry.CoilBDoNet, entry.CommonNet },
+            RequireDistinctStrings(new[] { entry.ControlNet, entry.CoilBDoNet, resolvedCommonNet },
                 "dual-coil DO A, DO B and common nets for " + resolvedTag);
             RequireNonEmptyText(resolvedStrip, "StripTag for " + resolvedTag);
             RequireDistinctStrings(new[] { resolvedTag, resolvedStrip }, "device and strip tags for " + resolvedTag);
@@ -661,10 +723,25 @@ namespace EplanEngineering.Runtime
             ResolveDualCoilTerminals(entry, resolvedTag, out termA, out termB);
             RequireAndRegisterTerminals(resolvedStrip, termA, 2, usedTerminals, resolvedTag + " (Coil A)");
             RequireAndRegisterTerminals(resolvedStrip, termB, 2, usedTerminals, resolvedTag + " (Coil B)");
+            if (entry.IncludePe)
+            {
+                string earthNet = String.IsNullOrWhiteSpace(entry.EarthNet) ? "PE" : entry.EarthNet.Trim();
+                if (!IsFieldLoopProtective(earthNet))
+                    throw new ArgumentException("EarthNet must designate a protective earth conductor (PE) for " + resolvedTag);
+                if (IsFieldLoopProtective(entry.ControlNet) || IsFieldLoopProtective(entry.CoilBDoNet) || IsFieldLoopProtective(resolvedCommonNet))
+                    throw new ArgumentException("Protective earth must bypass solenoid coils for " + resolvedTag);
+                resolvedPeTerminal = !String.IsNullOrWhiteSpace(entry.PeTerminalNumber)
+                    ? entry.PeTerminalNumber.Trim()
+                    : (entry.TerminalNumbers != null && entry.TerminalNumbers.Length == 5
+                        ? entry.TerminalNumbers[4].Trim()
+                        : "PE" + (entryIndex + 1).ToString(CultureInfo.InvariantCulture));
+                RequireAndRegisterTerminals(resolvedStrip, new[] { resolvedPeTerminal }, 1, usedTerminals, resolvedTag + " (PE)");
+            }
 
             int declaredWires = entry.Cable != null ? entry.Cable.WireCount : entry.CableWireCount;
             bool explicitBTag = !String.IsNullOrWhiteSpace(entry.CoilBCableTag);
-            usesSharedDualCable = !explicitBTag && declaredWires >= 4;
+            int sharedMinWires = entry.IncludePe ? 5 : 4;
+            usesSharedDualCable = !explicitBTag && declaredWires >= sharedMinWires;
 
             resolvedCableTag = ValidateOptionalCableSpec(entry, resolvedTag, resolvedStrip, plant, cabinetLoc,
                 2, false, usedCableTags);
@@ -674,8 +751,9 @@ namespace EplanEngineering.Runtime
                 resolvedCoilBCableTag = QualifyDesignation(entry.CoilBCableTag, plant, cabinetLoc);
                 if (String.Equals(resolvedCoilBCableTag, resolvedCableTag, StringComparison.OrdinalIgnoreCase))
                 {
-                    if (declaredWires > 0 && declaredWires < 4)
-                        throw new ArgumentException("Shared dual-coil cable " + resolvedCableTag + " needs at least 4 cores.");
+                    if (declaredWires > 0 && declaredWires < sharedMinWires)
+                        throw new ArgumentException("Shared dual-coil cable " + resolvedCableTag + " needs at least " +
+                            sharedMinWires.ToString(CultureInfo.InvariantCulture) + " cores.");
                     usesSharedDualCable = true;
                 }
                 else
@@ -707,11 +785,11 @@ namespace EplanEngineering.Runtime
             }
 
             if (entry.Relay != null)
-                ValidateValveRelaySpec(entry.Relay, entry.OutputSide, entry.ControlNet, entry.CommonNet,
+                ValidateValveRelaySpec(entry.Relay, entry.OutputSide, entry.ControlNet, resolvedCommonNet,
                     resolvedTag, resolvedStrip, resolvedCableTag, plant, cabinetLoc);
             if (entry.CoilBRelay != null)
             {
-                ValidateValveRelaySpec(entry.CoilBRelay, entry.OutputSide, entry.CoilBDoNet, entry.CommonNet,
+                ValidateValveRelaySpec(entry.CoilBRelay, entry.OutputSide, entry.CoilBDoNet, resolvedCommonNet,
                     resolvedCoilBTag, resolvedStrip, resolvedCoilBCableTag, plant, cabinetLoc);
                 if (entry.Relay != null && String.Equals(
                     QualifyDesignation(entry.Relay.Tag, plant, cabinetLoc),
@@ -944,10 +1022,13 @@ namespace EplanEngineering.Runtime
                 termB = entry.CoilBTerminalNumbers;
                 return;
             }
-            if (entry.TerminalNumbers.Length != 4)
-                throw new ArgumentException("Supply 4 TerminalNumbers (or 2 + 2 CoilBTerminalNumbers) for dual-coil cylinder " + resolvedTag);
-            termA = new[] { entry.TerminalNumbers[0], entry.TerminalNumbers[1] };
-            termB = new[] { entry.TerminalNumbers[2], entry.TerminalNumbers[3] };
+            if (entry.TerminalNumbers.Length == 4 || (entry.IncludePe && entry.TerminalNumbers.Length == 5))
+            {
+                termA = new[] { entry.TerminalNumbers[0], entry.TerminalNumbers[1] };
+                termB = new[] { entry.TerminalNumbers[2], entry.TerminalNumbers[3] };
+                return;
+            }
+            throw new ArgumentException("Supply 4 TerminalNumbers (or 2 + 2 CoilBTerminalNumbers) for dual-coil cylinder " + resolvedTag);
         }
 
         private static void RequireAndRegisterTerminals(string stripTag, string[] terminals, int count,
@@ -1036,6 +1117,18 @@ namespace EplanEngineering.Runtime
                 int endCol = slots[endSlot].ColumnIndex + slots[endSlot].ColumnSpan - 1;
                 double leftX = Math.Max(areaLeft + Math.Min(2.0, marginMm), columnXs[startCol] - halfPad);
                 double rightX = Math.Min(areaRight - Math.Min(2.0, marginMm), columnXs[endCol] + halfPad);
+                if (boxes.Count > 0)
+                {
+                    var prev = boxes[boxes.Count - 1];
+                    if (leftX < prev.RightX + 4.0)
+                    {
+                        double mid = (columnXs[prev.EndColumnIndex] + columnXs[startCol]) / 2.0;
+                        double cappedPrevRight = Math.Min(prev.RightX, mid - 2.0);
+                        if (cappedPrevRight > prev.LeftX + 2.0)
+                            prev.RightX = cappedPrevRight;
+                        leftX = Math.Max(leftX, prev.RightX + 4.0);
+                    }
+                }
                 var indices = new int[endSlot - startSlot + 1];
                 for (int k = 0; k < indices.Length; k++)
                     indices[k] = startSlot + k;
@@ -1143,13 +1236,151 @@ namespace EplanEngineering.Runtime
             return !String.IsNullOrWhiteSpace(entry.FeedbackZeroNet) ? entry.FeedbackZeroNet : entry.CommonNet;
         }
 
-        private static int ComputeSlotLabelCharLength(PreparedFieldLoopItem item)
+        private static bool IsFieldLoopAcSupply(string supplyKind)
         {
-            string displayTag = item.ResolvedDeviceTag;
+            if (String.IsNullOrWhiteSpace(supplyKind)) return false;
+            string s = supplyKind.Trim();
+            return s.IndexOf("AC", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                s.IndexOf("230", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                s.IndexOf("220", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                s.IndexOf("110", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                s.IndexOf("120", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                s.IndexOf("380", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                s.IndexOf("400", StringComparison.OrdinalIgnoreCase) >= 0;
+        }
+
+        private static bool IsFieldLoopProtective(string value)
+        {
+            if (String.IsNullOrWhiteSpace(value)) return false;
+            string s = value.Trim();
+            if (String.Equals(s, "PE", StringComparison.OrdinalIgnoreCase) ||
+                String.Equals(s, "PEN", StringComparison.OrdinalIgnoreCase) ||
+                String.Equals(s, "GNYE", StringComparison.OrdinalIgnoreCase))
+                return true;
+            if (s.IndexOf("黄绿", StringComparison.Ordinal) >= 0 ||
+                s.IndexOf("绿黄", StringComparison.Ordinal) >= 0 ||
+                s.IndexOf("保护接地", StringComparison.Ordinal) >= 0)
+                return true;
+            int idx = s.IndexOf("PE", StringComparison.OrdinalIgnoreCase);
+            if (idx >= 0)
+            {
+                bool leftOk = idx == 0 || !Char.IsLetter(s[idx - 1]);
+                int after = idx + 2;
+                bool rightOk = after >= s.Length || !Char.IsLetter(s[after]);
+                if (leftOk && rightOk) return true;
+            }
+            return false;
+        }
+
+        private static bool IsFieldLoopNeutral(string value)
+        {
+            if (String.IsNullOrWhiteSpace(value)) return false;
+            string s = value.Trim();
+            if (String.Equals(s, "N", StringComparison.OrdinalIgnoreCase)) return true;
+            if (s.Length >= 2 && (s[0] == 'N' || s[0] == 'n'))
+            {
+                for (int i = 1; i < s.Length; i++)
+                {
+                    if (!Char.IsDigit(s[i])) return false;
+                }
+                return true;
+            }
+            return false;
+        }
+
+        private static string ResolveValveEffectiveCommonNet(FieldLoopEntry entry)
+        {
+            if (entry == null) return null;
+            if (!String.IsNullOrWhiteSpace(entry.NeutralNet))
+                return entry.NeutralNet.Trim();
+            return String.IsNullOrWhiteSpace(entry.CommonNet) ? null : entry.CommonNet.Trim();
+        }
+
+        private static double EstimateFieldLoopTextWidthMm(string text, double cjkCharWidthMm, double asciiCharWidthMm)
+        {
+            if (String.IsNullOrWhiteSpace(text)) return 0.0;
+            double maxLine = 0.0;
+            string[] lines = text.Split('\n');
+            for (int l = 0; l < lines.Length; l++)
+            {
+                string line = lines[l];
+                double w = 0.0;
+                for (int i = 0; i < line.Length; i++)
+                    w += line[i] > 0x7F ? cjkCharWidthMm : asciiCharWidthMm;
+                if (w > maxLine) maxLine = w;
+            }
+            return maxLine;
+        }
+
+        private static string WrapFieldLoopText(string text, double maxWidthMm, double fontHeightMm, int maxLines)
+        {
+            if (String.IsNullOrWhiteSpace(text)) return "";
+            string normalized = text.Trim().Replace("\r\n", "\n").Replace('\r', '\n');
+            double cjkW = fontHeightMm * 1.5;     // 2.4 mm/char at 1.6 mm height
+            double asciiW = fontHeightMm * 0.875; // 1.4 mm/char at 1.6 mm height
+            if (maxWidthMm <= 0 || EstimateFieldLoopTextWidthMm(normalized, cjkW, asciiW) <= maxWidthMm)
+                return normalized;
+
+            var lines = new List<string>();
+            string[] paragraphs = normalized.Split('\n');
+            for (int p = 0; p < paragraphs.Length; p++)
+            {
+                string para = paragraphs[p].Trim();
+                if (para.Length == 0) continue;
+                int pos = 0;
+                while (pos < para.Length && lines.Count < maxLines)
+                {
+                    double w = 0.0;
+                    int end = pos;
+                    int lastBreak = -1;
+                    while (end < para.Length)
+                    {
+                        char ch = para[end];
+                        double cw = ch > 0x7F ? cjkW : asciiW;
+                        if (end > pos && w + cw > maxWidthMm)
+                            break;
+                        w += cw;
+                        if (ch == ' ' || ch == '/' || ch == '-' || ch == '、' || ch == '，' || ch == ',' || ch == ')' || ch == '）')
+                            lastBreak = end + 1;
+                        end++;
+                    }
+                    if (end < para.Length && lastBreak > pos && (end - lastBreak) <= 6)
+                        end = lastBreak;
+                    if (end <= pos) end = pos + 1;
+                    string chunk = para.Substring(pos, end - pos).Trim();
+                    if (lines.Count == maxLines - 1 && (end < para.Length || p < paragraphs.Length - 1))
+                    {
+                        double ellipsisW = cjkW;
+                        while (chunk.Length > 1 && EstimateFieldLoopTextWidthMm(chunk, cjkW, asciiW) + ellipsisW > maxWidthMm)
+                            chunk = chunk.Substring(0, chunk.Length - 1).TrimEnd();
+                        chunk = chunk + "…";
+                        lines.Add(chunk);
+                        return String.Join("\n", lines.ToArray());
+                    }
+                    if (chunk.Length > 0)
+                        lines.Add(chunk);
+                    pos = end;
+                    while (pos < para.Length && para[pos] == ' ') pos++;
+                }
+            }
+            return lines.Count > 0 ? String.Join("\n", lines.ToArray()) : normalized;
+        }
+
+        private static int ComputeSlotLabelEffectiveChars(PreparedFieldLoopItem item, double pitchMm)
+        {
+            string displayTag = item.ResolvedDeviceTag ?? "";
             int plus = displayTag.IndexOf('+');
             if (plus >= 0) displayTag = displayTag.Substring(plus);
             string desc = item.Entry.Description ?? "";
-            return Math.Max(displayTag.Length, desc.Length);
+            // CJK characters at 1.6 mm text height measure 2.4 mm/char; ASCII measures 1.4 mm/char.
+            double tagWidth = EstimateFieldLoopTextWidthMm(displayTag, 2.4, 1.4);
+            double descWidth = EstimateFieldLoopTextWidthMm(desc, 2.4, 1.4);
+            double widthMm = Math.Max(tagWidth, descWidth);
+            // Convert mm width into equivalent 2.0 mm/char units for ShouldRotateLabel90(pitch, chars, threshold)
+            // so CJK labels rotate whenever widthMm + 4.0 > pitchMm.
+            if (widthMm + 4.0 > pitchMm)
+                return (int)Math.Ceiling(widthMm / 2.0);
+            return (int)Math.Floor(widthMm / 2.0);
         }
 
         private static double SnapToGrid(double value, double gridMm)
@@ -1222,7 +1453,7 @@ namespace EplanEngineering.Runtime
                     pageCables.AddRange(block.Cables);
                     pageTerminals.AddRange(block.Terminals);
 
-                    PlaceColumnCaption(page, config, slot);
+                    PlaceColumnCaption(page, config, slot, block);
                 }
 
                 BuildPageFieldLocationBoxes(page, config, plannedPage, plant, slotFieldFunctions,
@@ -1269,36 +1500,156 @@ namespace EplanEngineering.Runtime
             string plant, string cabinetLoc, EplanApiToolkit.CableCoreMap coreMap, List<Function> fieldFunctions)
         {
             var entry = slot.Entry;
-            var cable = BuildResolvedFieldCableConfig(entry, slot.ResolvedCableTag, 2,
-                DefaultValveCableType, new[] { "1", "2" }, coreMap);
+            string effectiveCommon = !String.IsNullOrWhiteSpace(slot.ResolvedCommonNet)
+                ? slot.ResolvedCommonNet : ResolveValveEffectiveCommonNet(entry);
+            bool isAc = IsFieldLoopAcSupply(entry.SupplyKind) || !String.IsNullOrWhiteSpace(entry.NeutralNet);
+            string wrappedDesc = WrapFieldLoopText(entry.Description, Math.Max(18.0, slot.ColumnPitchMm - 6.0), 1.5, 3);
 
-            var valveConfig = new ValveDoLoopConfig
+            if (!entry.IncludePe && !isAc)
             {
-                Origin = new PointD(slot.ColumnX, slot.DeviceY),
-                DeviceTag = slot.ResolvedDeviceTag,
-                Description = entry.Description,
-                PartNumber = entry.PartNumber,
-                DevicePins = ResolvePins(entry.DevicePins, new[] { "1", "2" }),
-                StripTag = slot.ResolvedStripTag,
-                TerminalNumbers = entry.TerminalNumbers,
-                OutputSide = entry.OutputSide,
-                DoNet = entry.ControlNet,
-                CommonNet = entry.CommonNet,
-                Relay = QualifyRelayConfig(entry.Relay, plant, cabinetLoc),
-                Cable = cable
-            };
+                var cable = BuildResolvedFieldCableConfig(entry, slot.ResolvedCableTag, 2,
+                    DefaultValveCableType, new[] { "1", "2" }, coreMap);
 
-            var block = AddValveDoLoop(page, valveConfig);
-            if (block.Functions.Count > 0)
-            {
-                var valve = block.Functions[0];
-                if (String.IsNullOrWhiteSpace(entry.PartNumber))
-                    MarkPending(valve, entry.Description, new PointD(6, -4));
-                ArrangeLeftLabels(valve, -4, 4);
-                if (!String.IsNullOrWhiteSpace(slot.LocationGroup))
-                    fieldFunctions.Add(valve);
+                var valveConfig = new ValveDoLoopConfig
+                {
+                    Origin = new PointD(slot.ColumnX, slot.DeviceY),
+                    DeviceTag = slot.ResolvedDeviceTag,
+                    Description = wrappedDesc,
+                    PartNumber = entry.PartNumber,
+                    DevicePins = ResolvePins(entry.DevicePins, new[] { "1", "2" }),
+                    StripTag = slot.ResolvedStripTag,
+                    TerminalNumbers = entry.TerminalNumbers,
+                    OutputSide = entry.OutputSide,
+                    DoNet = entry.ControlNet,
+                    CommonNet = effectiveCommon,
+                    Relay = QualifyRelayConfig(entry.Relay, plant, cabinetLoc),
+                    Cable = cable
+                };
+
+                var block = AddValveDoLoop(page, valveConfig);
+                if (entry.Relay != null && slot.SecondaryColumnX.HasValue &&
+                    Math.Abs(slot.SecondaryColumnX.Value - (slot.ColumnX + 40.0)) > 0.001)
+                {
+                    ShiftValveRelayColumn(block, slot.ColumnX + 40.0, slot.SecondaryColumnX.Value);
+                }
+                if (block.Functions.Count > 0)
+                {
+                    var valve = block.Functions[0];
+                    if (String.IsNullOrWhiteSpace(entry.PartNumber))
+                        MarkPending(valve, entry.Description, new PointD(6, -4));
+                    ArrangeLeftLabels(valve, -4, 4);
+                    if (!String.IsNullOrWhiteSpace(slot.LocationGroup))
+                        fieldFunctions.Add(valve);
+                }
+                return block;
             }
-            return block;
+
+            // AC solenoid valve (e.g. AC 230V with NeutralNet) and/or protective earth (IncludePe) path.
+            var acResult = new CircuitBlockResult();
+            var valveVariant = FieldInlineVariant(page, "Y1", PinBase.Directions.Up);
+            string articleVariant = ResolveArticleVariant(entry.ArticleVariant);
+            string[] pins = ResolvePins(entry.DevicePins, new[] { "1", "2" });
+
+            var acValve = AddSolenoidValve(page, slot.ResolvedDeviceTag, new PointD(slot.ColumnX, slot.DeviceY),
+                wrappedDesc, entry.PartNumber, valveVariant.VariantNr, articleVariant);
+            acValve.Properties.FUNC_CONNECTIONDESIGNATION[1] = pins[0];
+            acValve.Properties.FUNC_CONNECTIONDESIGNATION[2] = pins[1];
+            if (String.IsNullOrWhiteSpace(entry.PartNumber))
+                MarkPending(acValve, entry.Description, new PointD(6, -4));
+            ArrangeLeftLabels(acValve, -4, 4);
+            acResult.Functions.Add(acValve);
+            if (!String.IsNullOrWhiteSpace(slot.LocationGroup))
+                fieldFunctions.Add(acValve);
+
+            string[] liveTerms = new[] { entry.TerminalNumbers[0].Trim(), entry.TerminalNumbers[1].Trim() };
+            int defaultWires = entry.IncludePe ? 3 : 2;
+            string defaultCabType = entry.IncludePe ? DefaultAcValveCableType : DefaultValveCableType;
+            string cableType = ResolveCableType(entry, defaultCabType);
+            int wireCount = Math.Max(defaultWires, ResolveCableWireCount(entry, defaultWires));
+            double? length = entry.Cable != null ? entry.Cable.LengthMeters : entry.CableLengthMeters;
+            string cablePart = entry.Cable != null ? entry.Cable.PartNumber : entry.CablePartNumber;
+            string[] suppliedCores = entry.Cable != null ? entry.Cable.CoreIds : entry.CableCoreIds;
+            string[] liveCores = (suppliedCores != null && suppliedCores.Length >= 2)
+                ? new[] { suppliedCores[0], suppliedCores[1] }
+                : new[] { "1", "2" };
+            bool neutralReturn = !String.IsNullOrWhiteSpace(entry.NeutralNet) || IsFieldLoopNeutral(effectiveCommon);
+
+            WireSolenoidCoilChannel(page, acResult, acValve, slot.ResolvedStripTag, liveTerms,
+                slot.ResolvedCableTag, true, cableType, length, wireCount, wrappedDesc, cablePart, articleVariant,
+                liveCores, coreMap, entry.OutputSide, entry.ControlNet, effectiveCommon,
+                QualifyRelayConfig(entry.Relay, plant, cabinetLoc), slot.SecondaryColumnX, slot.DeviceY, "",
+                neutralReturn, isAc);
+
+            if (entry.IncludePe)
+            {
+                string peCore = (suppliedCores != null && suppliedCores.Length >= 3 && !String.IsNullOrWhiteSpace(suppliedCores[2]))
+                    ? suppliedCores[2].Trim()
+                    : (String.IsNullOrWhiteSpace(entry.PeCoreId) ? "GNYE" : entry.PeCoreId.Trim());
+                PlaceValvePeBypassLane(page, acResult, slot.ResolvedDeviceTag, slot.ColumnX + 8.0, slot.DeviceY,
+                    slot.ResolvedStripTag, slot.ResolvedPeTerminal, entry.EarthNet, entry.PePin,
+                    slot.ResolvedCableTag, cableType, length, wireCount, wrappedDesc, articleVariant,
+                    peCore, coreMap, !String.IsNullOrWhiteSpace(slot.LocationGroup) ? fieldFunctions : null);
+            }
+
+            return acResult;
+        }
+
+        private static void ShiftValveRelayColumn(CircuitBlockResult block, double oldX, double newX)
+        {
+            if (block == null) return;
+            double dx = newX - oldX;
+            if (Math.Abs(dx) <= 0.001) return;
+            for (int i = 0; i < block.Functions.Count; i++)
+            {
+                var fn = block.Functions[i];
+                if (Math.Abs(fn.Location.X - oldX) <= 0.01)
+                    fn.Location = new PointD(fn.Location.X + dx, fn.Location.Y);
+            }
+            for (int i = 0; i < block.Interruptions.Count; i++)
+            {
+                var ip = block.Interruptions[i];
+                if (Math.Abs(ip.Location.X - oldX) <= 0.01)
+                    ip.Location = new PointD(ip.Location.X + dx, ip.Location.Y);
+            }
+            var portKeys = block.Ports.Keys.ToArray();
+            for (int i = 0; i < portKeys.Length; i++)
+            {
+                var pt = block.Ports[portKeys[i]];
+                if (Math.Abs(pt.X - oldX) <= 0.01)
+                    block.Ports[portKeys[i]] = new PointD(pt.X + dx, pt.Y);
+            }
+        }
+
+        private static void PlaceValvePeBypassLane(Page page, CircuitBlockResult result, string deviceTag,
+            double peX, double valveY, string stripTag, string peTerminal, string rawEarthNet, string rawPePin,
+            string cableTag, string cableType, double? cableLength, int wireCount, string description,
+            string articleVariant, string peCoreId, EplanApiToolkit.CableCoreMap coreMap, List<Function> fieldFunctions)
+        {
+            string earthNet = String.IsNullOrWhiteSpace(rawEarthNet) ? "PE" : rawEarthNet.Trim();
+            string pePinName = String.IsNullOrWhiteSpace(rawPePin) ? "PE" : rawPePin.Trim();
+            string peTerm = String.IsNullOrWhiteSpace(peTerminal) ? "PE1" : peTerminal.Trim();
+
+            var peBoundary = PlaceDevice(page, deviceTag, SpecialSymbolLibraryName, DeviceBoundaryPinSymbol, 0,
+                new PointD(peX, valveY), null, null, new[] { pePinName }, false, articleVariant);
+            result.Functions.Add(peBoundary);
+            if (fieldFunctions != null)
+                fieldFunctions.Add(peBoundary);
+
+            var termVariant = FieldInlineVariant(page, "X2_NB", PinBase.Directions.Up);
+            PointD peTermPos = new PointD(peX, valveY + 24.0);
+            var peTermObj = AddTerminal(page, stripTag, peTerm, peTermPos, TerminalKind.ProtectiveEarth,
+                variant: termVariant.VariantNr);
+            PointD cabinetSide = FieldPlacePin(peTermObj, 1, peTermPos);
+            result.Terminals.Add(peTermObj);
+
+            if (!String.IsNullOrWhiteSpace(cableTag))
+            {
+                PointD cableAt = new PointD(peX, valveY + 12.0);
+                PlaceFieldCableSegment(page, result, cableTag, cableAt, false, cableType, cableLength,
+                    wireCount, description, null, articleVariant, peCoreId, coreMap);
+            }
+
+            FieldEnd(page, result, "PE", earthNet, cabinetSide, PinBase.Directions.Up);
         }
 
         private static CircuitBlockResult BuildDualCoilCylinderSlot(Page page, PlannedFieldLoopSlot slot,
@@ -1318,17 +1669,28 @@ namespace EplanEngineering.Runtime
             double valveY = slot.DeviceY;
 
             bool sameTag = String.Equals(slot.ResolvedCoilBTag, slot.ResolvedDeviceTag, StringComparison.OrdinalIgnoreCase);
-            string descA = String.IsNullOrWhiteSpace(entry.CoilBDescription) ? entry.Description + " (动)" : entry.Description;
-            string descB = String.IsNullOrWhiteSpace(entry.CoilBDescription) ? entry.Description + " (原)" : entry.CoilBDescription;
+            double wrapW = Math.Max(18.0, slot.ColumnPitchMm - 6.0);
+            string descA = WrapFieldLoopText(
+                String.IsNullOrWhiteSpace(entry.CoilBDescription) ? entry.Description + " (动)" : entry.Description,
+                wrapW, 1.5, 3);
+            string descB = WrapFieldLoopText(
+                String.IsNullOrWhiteSpace(entry.CoilBDescription) ? entry.Description + " (原)" : entry.CoilBDescription,
+                wrapW, 1.5, 3);
             string[] pinsA = ResolvePins(entry.DevicePins, new[] { "1", "2" });
             string[] pinsB = ResolvePins(entry.CoilBPins, sameTag ? new[] { "3", "4" } : new[] { "1", "2" });
+            string effectiveCommon = !String.IsNullOrWhiteSpace(slot.ResolvedCommonNet)
+                ? slot.ResolvedCommonNet : ResolveValveEffectiveCommonNet(entry);
+            bool isAc = IsFieldLoopAcSupply(entry.SupplyKind) || !String.IsNullOrWhiteSpace(entry.NeutralNet);
+            bool neutralReturn = !String.IsNullOrWhiteSpace(entry.NeutralNet) || IsFieldLoopNeutral(effectiveCommon);
 
             string[] termA, termB;
             ResolveDualCoilTerminals(entry, slot.ResolvedDeviceTag, out termA, out termB);
 
             bool sharedCable = String.Equals(slot.ResolvedCoilBCableTag, slot.ResolvedCableTag, StringComparison.OrdinalIgnoreCase);
-            string cableTypeA = ResolveCableType(entry, sharedCable ? DefaultDualValveCableType : DefaultValveCableType);
-            int wireCountA = ResolveCableWireCount(entry, sharedCable ? 4 : 2);
+            string defaultSharedType = entry.IncludePe ? DefaultDualPeValveCableType : DefaultDualValveCableType;
+            int defaultSharedWires = entry.IncludePe ? 5 : 4;
+            string cableTypeA = ResolveCableType(entry, sharedCable ? defaultSharedType : (entry.IncludePe ? DefaultAcValveCableType : DefaultValveCableType));
+            int wireCountA = ResolveCableWireCount(entry, sharedCable ? defaultSharedWires : (entry.IncludePe ? 3 : 2));
             double? lengthA = entry.Cable != null ? entry.Cable.LengthMeters : entry.CableLengthMeters;
             string cablePartA = entry.Cable != null ? entry.Cable.PartNumber : entry.CablePartNumber;
             string[] coresA = ResolvePins(entry.Cable != null ? entry.Cable.CoreIds : entry.CableCoreIds, new[] { "1", "2" });
@@ -1348,8 +1710,9 @@ namespace EplanEngineering.Runtime
 
             WireSolenoidCoilChannel(page, result, valveA, slot.ResolvedStripTag, termA,
                 slot.ResolvedCableTag, true, cableTypeA, lengthA, wireCountA, descA, cablePartA, articleVariant,
-                coresA, coreMap, entry.OutputSide, entry.ControlNet, entry.CommonNet,
-                QualifyRelayConfig(entry.Relay, plant, cabinetLoc), relayAX, valveY, "A.");
+                coresA, coreMap, entry.OutputSide, entry.ControlNet, effectiveCommon,
+                QualifyRelayConfig(entry.Relay, plant, cabinetLoc), relayAX, valveY, "A.",
+                neutralReturn, isAc);
 
             // Right coil (Retract / 原侧): Auxiliary function (main: false, partNumber: null) to avoid BOM double-counting.
             var valveB = PlaceDevice(page, slot.ResolvedCoilBTag, "IEC_symbol", "Y1", valveVariant.VariantNr,
@@ -1364,8 +1727,18 @@ namespace EplanEngineering.Runtime
             WireSolenoidCoilChannel(page, result, valveB, slot.ResolvedStripTag, termB,
                 slot.ResolvedCoilBCableTag, !sharedCable, cableTypeB, lengthA, wireCountB, descB,
                 sharedCable ? null : cablePartA, articleVariant, coresB, coreMap,
-                entry.OutputSide, entry.CoilBDoNet, entry.CommonNet,
-                QualifyRelayConfig(entry.CoilBRelay, plant, cabinetLoc), relayBX, valveY, "B.");
+                entry.OutputSide, entry.CoilBDoNet, effectiveCommon,
+                QualifyRelayConfig(entry.CoilBRelay, plant, cabinetLoc), relayBX, valveY, "B.",
+                neutralReturn, isAc);
+
+            if (entry.IncludePe)
+            {
+                string peCore = String.IsNullOrWhiteSpace(entry.PeCoreId) ? "GNYE" : entry.PeCoreId.Trim();
+                PlaceValvePeBypassLane(page, result, slot.ResolvedDeviceTag, rightX + 8.0, valveY,
+                    slot.ResolvedStripTag, slot.ResolvedPeTerminal, entry.EarthNet, entry.PePin,
+                    slot.ResolvedCableTag, cableTypeA, lengthA, wireCountA, descA, articleVariant,
+                    peCore, coreMap, !String.IsNullOrWhiteSpace(slot.LocationGroup) ? fieldFunctions : null);
+            }
 
             // Optional dual magnetic feedback switches aligned beneath left (Extend) and right (Retract) coils.
             if (slot.FeedbackY.HasValue)
@@ -1444,21 +1817,26 @@ namespace EplanEngineering.Runtime
             double? cableLength, int cableWireCount, string cableDescription, string cablePartNumber,
             string articleVariant, string[] coreIds, EplanApiToolkit.CableCoreMap coreMap,
             FieldOutputSide outputSide, string doNet, string commonNet, ValveRelayConfig relay,
-            double? relayColumnX, double valveY, string portPrefix)
+            double? relayColumnX, double valveY, string portPrefix,
+            bool neutralReturn = false, bool isAcSupply = false)
         {
+            bool high = outputSide == FieldOutputSide.HighSide;
+            bool upperNeutral = neutralReturn && !high && relay == null;
+            bool lowerNeutral = neutralReturn && (high || relay != null);
             PointD positive = PlaceInlineTerminalAndCable(page, result, valve, 0, stripTag, terminals[0],
                 cableTag, upperCableIsMain, cableType, cableLength, cableWireCount, cableDescription,
-                cablePartNumber, articleVariant, coreIds[0], coreMap);
+                cablePartNumber, articleVariant, coreIds[0], coreMap, upperNeutral);
             PointD negative = PlaceInlineTerminalAndCable(page, result, valve, 1, stripTag, terminals[1],
                 cableTag, false, cableType, cableLength, cableWireCount, cableDescription,
-                null, articleVariant, coreIds[1], coreMap);
+                null, articleVariant, coreIds[1], coreMap, lowerNeutral);
 
-            bool high = outputSide == FieldOutputSide.HighSide;
             if (relay == null)
             {
-                FieldEnd(page, result, portPrefix + (high ? "DO" : "+24V"), high ? doNet : commonNet,
+                string posKey = isAcSupply ? (high ? "L" : "N") : (high ? "DO" : "+24V");
+                string negKey = isAcSupply ? (high ? "N" : "L") : (high ? "0V" : "DO");
+                FieldEnd(page, result, portPrefix + posKey, high ? doNet : commonNet,
                     positive, PinBase.Directions.Up);
-                FieldEnd(page, result, portPrefix + (high ? "0V" : "DO"), high ? commonNet : doNet,
+                FieldEnd(page, result, portPrefix + negKey, high ? commonNet : doNet,
                     negative, PinBase.Directions.Down);
                 return;
             }
@@ -1471,8 +1849,8 @@ namespace EplanEngineering.Runtime
                 : AddContactNO(page, relay.Tag, contactAt, cableDescription, relay.ContactPins, contactVariant.VariantNr);
             var feed = FieldPlacePin(contact, 1, contactAt);
             result.Functions.Add(contact);
-            FieldEnd(page, result, portPrefix + "Valve+24V", relay.ValveFeedNet, feed, PinBase.Directions.Up);
-            FieldEnd(page, result, portPrefix + "Valve0V", commonNet, negative, PinBase.Directions.Down);
+            FieldEnd(page, result, portPrefix + (isAcSupply ? "ValveL" : "Valve+24V"), relay.ValveFeedNet, feed, PinBase.Directions.Up);
+            FieldEnd(page, result, portPrefix + (isAcSupply ? "ValveN" : "Valve0V"), commonNet, negative, PinBase.Directions.Down);
 
             double coilX = relayColumnX.HasValue ? relayColumnX.Value : valve.Location.X + 40;
             var coil = AddCoil(page, relay.Tag, new PointD(coilX, valveY), cableDescription,
@@ -1679,14 +2057,67 @@ namespace EplanEngineering.Runtime
             return result;
         }
 
+        private static System.Reflection.PropertyInfo FindFieldLoopScalarPropertySafe(Type type, string name)
+        {
+            if (type == null || String.IsNullOrEmpty(name)) return null;
+            const System.Reflection.BindingFlags flags =
+                System.Reflection.BindingFlags.Public |
+                System.Reflection.BindingFlags.Instance |
+                System.Reflection.BindingFlags.DeclaredOnly;
+            for (Type t = type; t != null; t = t.BaseType)
+            {
+                var props = t.GetProperties(flags);
+                for (int i = 0; i < props.Length; i++)
+                {
+                    if (String.Equals(props[i].Name, name, StringComparison.Ordinal) &&
+                        props[i].GetIndexParameters().Length == 0)
+                        return props[i];
+                }
+            }
+            var allProps = type.GetProperties(
+                System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance);
+            for (int i = 0; i < allProps.Length; i++)
+            {
+                if (String.Equals(allProps[i].Name, name, StringComparison.Ordinal) &&
+                    allProps[i].GetIndexParameters().Length == 0)
+                    return allProps[i];
+            }
+            return null;
+        }
+
+        private static void SetFieldLoopNeutralPotentialSafe(Terminal terminal)
+        {
+            if (terminal == null || terminal.Pins == null) return;
+            int limit = Math.Min(2, terminal.Pins.Length);
+            for (int i = 0; i < limit; i++)
+            {
+                var pin = terminal.Pins[i];
+                if (pin == null) continue;
+                try
+                {
+                    var prop = FindFieldLoopScalarPropertySafe(pin.GetType(), "PinPotential");
+                    if (prop != null && prop.CanWrite && prop.PropertyType.IsEnum)
+                    {
+                        object nVal = Enum.Parse(prop.PropertyType, "N");
+                        prop.SetValue(pin, nVal, null);
+                    }
+                }
+                catch (ArgumentException) { }
+                catch (System.Reflection.AmbiguousMatchException) { }
+                catch (System.Reflection.TargetInvocationException) { }
+            }
+        }
+
         private static PointD PlaceInlineTerminalOnly(Page page, CircuitBlockResult result, Function device,
-            int pinIndex, string stripTag, string terminalNumber)
+            int pinIndex, string stripTag, string terminalNumber, bool neutralPotential = false)
         {
             PointD from = BlockPin(device, pinIndex);
             var direction = device.Pins[pinIndex].Direction;
             var variant = FieldInlineVariant(page, "X2_NB", direction);
             PointD near = FieldStep(from, direction, 20 + 8 * pinIndex);
             var term = AddTerminal(page, stripTag, terminalNumber, near, variant: variant.VariantNr);
+            if (neutralPotential)
+                SetFieldLoopNeutralPotentialSafe(term);
             PointD cabinetSide = FieldPlacePin(term, 1, near);
             result.Terminals.Add(term);
             return cabinetSide;
@@ -1695,11 +2126,12 @@ namespace EplanEngineering.Runtime
         private static PointD PlaceInlineTerminalAndCable(Page page, CircuitBlockResult result, Function device,
             int pinIndex, string stripTag, string terminalNumber, string cableTag, bool isMainCable,
             string cableType, double? lengthMeters, int wireCount, string description, string partNumber,
-            string articleVariant, string coreId, EplanApiToolkit.CableCoreMap coreMap)
+            string articleVariant, string coreId, EplanApiToolkit.CableCoreMap coreMap,
+            bool neutralPotential = false)
         {
             PointD from = BlockPin(device, pinIndex);
             var direction = device.Pins[pinIndex].Direction;
-            PointD cabinetSide = PlaceInlineTerminalOnly(page, result, device, pinIndex, stripTag, terminalNumber);
+            PointD cabinetSide = PlaceInlineTerminalOnly(page, result, device, pinIndex, stripTag, terminalNumber, neutralPotential);
             PointD cableAt = FieldStep(from, direction, 8 + 4 * pinIndex);
             PlaceFieldCableSegment(page, result, cableTag, cableAt, isMainCable, cableType, lengthMeters,
                 wireCount, description, partNumber, articleVariant, coreId, coreMap);
@@ -1736,7 +2168,8 @@ namespace EplanEngineering.Runtime
             return cable;
         }
 
-        private static void PlaceColumnCaption(Page page, FieldLoopBatchConfig config, PlannedFieldLoopSlot slot)
+        private static void PlaceColumnCaption(Page page, FieldLoopBatchConfig config, PlannedFieldLoopSlot slot,
+            CircuitBlockResult block)
         {
             double anchorX = slot.ColumnX + slot.LabelOffsetXMm;
             double anchorY = config.BottomLeft.Y + config.GridMm + (slot.RotateLabel90 ? 0 : slot.LabelOffsetYMm);
@@ -1745,7 +2178,86 @@ namespace EplanEngineering.Runtime
             if (anchorY < config.BottomLeft.Y + 1.0) anchorY = config.BottomLeft.Y + 1.0;
             if (anchorY > config.TopRight.Y - 2.0) anchorY = config.TopRight.Y - 2.0;
 
-            var caption = AddZoneLabel(page, slot.Entry.Description, new PointD(anchorX, anchorY), 1.6);
+            string rawText = slot.Entry.Description ?? "";
+            double fontHeight = 1.6;
+            string fittedText = rawText;
+
+            if (slot.RotateLabel90)
+            {
+                // Compute strict ceiling below FeedbackY / devices / lower field components so 90-deg vertical
+                // bottom text NEVER rises into FeedbackY or device symbols.
+                double lowestY = slot.FeedbackY.HasValue ? Math.Min(slot.DeviceY, slot.FeedbackY.Value) : slot.DeviceY;
+                if (block != null)
+                {
+                    for (int i = 0; i < block.Functions.Count; i++)
+                    {
+                        if (block.Functions[i].Location.Y < lowestY)
+                            lowestY = block.Functions[i].Location.Y;
+                    }
+                }
+                double ceilingY = lowestY - 8.0;
+                if (block != null)
+                {
+                    for (int i = 0; i < block.Terminals.Count; i++)
+                    {
+                        double ty = block.Terminals[i].Location.Y;
+                        if (ty > config.BottomLeft.Y + 12.0 && ty - 6.0 < ceilingY)
+                            ceilingY = ty - 6.0;
+                    }
+                    for (int i = 0; i < block.Interruptions.Count; i++)
+                    {
+                        double iy = block.Interruptions[i].Location.Y;
+                        if (iy > config.BottomLeft.Y + 12.0 && iy - 6.0 < ceilingY)
+                            ceilingY = iy - 6.0;
+                    }
+                }
+                if (ceilingY - anchorY < 18.0)
+                    anchorY = Math.Max(config.BottomLeft.Y + 1.5, Math.Min(anchorY, config.BottomLeft.Y + 2.0));
+
+                double maxVerticalMm = Math.Max(4.0, ceilingY - anchorY);
+                double[] candidateHeights = new[] { 1.6, 1.4, 1.2, 1.05 };
+                bool fitted = false;
+                for (int hIdx = 0; hIdx < candidateHeights.Length; hIdx++)
+                {
+                    double h = candidateHeights[hIdx];
+                    int maxLines = Math.Max(1, Math.Min(4, (int)Math.Floor((slot.ColumnPitchMm - 4.0) / (h * 1.8))));
+                    string wrapped = WrapFieldLoopText(rawText, maxVerticalMm, h, maxLines);
+                    double lenMm = EstimateFieldLoopTextWidthMm(wrapped, h * 1.5, h * 0.875);
+                    if (lenMm <= maxVerticalMm + 0.01 && !wrapped.EndsWith("…", StringComparison.Ordinal))
+                    {
+                        fontHeight = h;
+                        fittedText = wrapped;
+                        fitted = true;
+                        break;
+                    }
+                    fontHeight = h;
+                    fittedText = wrapped;
+                }
+                if (!fitted)
+                {
+                    // Final safety guarantee: enforce anchorY + renderedVerticalLen <= ceilingY.
+                    double cjkW = fontHeight * 1.5;
+                    double asciiW = fontHeight * 0.875;
+                    int maxLines = Math.Max(1, Math.Min(4, (int)Math.Floor((slot.ColumnPitchMm - 4.0) / (fontHeight * 1.8))));
+                    fittedText = WrapFieldLoopText(rawText, maxVerticalMm, fontHeight, maxLines);
+                    if (EstimateFieldLoopTextWidthMm(fittedText, cjkW, asciiW) > maxVerticalMm)
+                    {
+                        double w = EstimateFieldLoopTextWidthMm(fittedText, cjkW, asciiW);
+                        if (w > 0.001)
+                            fontHeight = Math.Max(0.9, fontHeight * (maxVerticalMm / w));
+                    }
+                }
+            }
+            else
+            {
+                double maxHorizMm = Math.Max(12.0, slot.ColumnPitchMm - 4.0);
+                fittedText = WrapFieldLoopText(rawText, maxHorizMm, fontHeight, 2);
+                double renderedW = EstimateFieldLoopTextWidthMm(fittedText, fontHeight * 1.5, fontHeight * 0.875);
+                if (renderedW > maxHorizMm && renderedW > 0.001)
+                    fontHeight = Math.Max(1.15, fontHeight * (maxHorizMm / renderedW));
+            }
+
+            var caption = AddZoneLabel(page, fittedText, new PointD(anchorX, anchorY), fontHeight);
             if (slot.RotateLabel90)
                 caption.Rotation = Math.PI / 2;
         }
@@ -1754,6 +2266,7 @@ namespace EplanEngineering.Runtime
             PlannedFieldLoopPage plannedPage, string plant, List<Function>[] slotFieldFunctions,
             List<Cable> pageCables, List<Terminal> pageTerminals, List<LocationBox> targetBoxes)
         {
+            var pagePlacedBoxes = new List<Tuple<double, double, double, double>>();
             foreach (var plannedBox in plannedPage.LocationBoxes)
             {
                 var members = new List<Function>();
@@ -1780,6 +2293,15 @@ namespace EplanEngineering.Runtime
                     ClampLocationBoxAwayFromObstacles(ref boxBottom, ref boxTop, boxLeft, boxRight,
                         minY, maxY, pageCables, pageTerminals);
 
+                    // Enforce >= 4.0 mm horizontal clearance from any previous vertically overlapping cyan box on this page.
+                    for (int pIdx = 0; pIdx < pagePlacedBoxes.Count; pIdx++)
+                    {
+                        var prev = pagePlacedBoxes[pIdx];
+                        bool yOverlap = prev.Item2 < boxTop && prev.Item4 > boxBottom;
+                        if (yOverlap && prev.Item3 <= boxRight && boxLeft < prev.Item3 + 4.0)
+                            boxLeft = prev.Item3 + 4.0;
+                    }
+
                     if (!(boxRight > boxLeft && boxTop > boxBottom))
                         continue;
 
@@ -1788,6 +2310,7 @@ namespace EplanEngineering.Runtime
                         new PointD(boxLeft, boxBottom), new PointD(boxRight, boxTop), label);
                     StyleFieldLocationBoxCyanDashed(box);
                     targetBoxes.Add(box);
+                    pagePlacedBoxes.Add(Tuple.Create(boxLeft, boxBottom, boxRight, boxTop));
                 }
             }
         }
@@ -1939,12 +2462,16 @@ namespace EplanEngineering.Runtime
                     nets = entry.ControlNet.Trim();
                 if (!String.IsNullOrWhiteSpace(entry.CoilBDoNet))
                     nets += " / " + entry.CoilBDoNet.Trim();
-                if (!String.IsNullOrWhiteSpace(entry.CommonNet))
-                    nets += (nets.Length > 0 ? "，公共端 " : "公共端 ") + entry.CommonNet.Trim();
+                string effectiveCommon = ResolveValveEffectiveCommonNet(entry);
+                if (!String.IsNullOrWhiteSpace(effectiveCommon))
+                    nets += (nets.Length > 0 ? "，公共端 " : "公共端 ") + effectiveCommon;
                 else if (!String.IsNullOrWhiteSpace(entry.SupplyNet))
                     nets += (nets.Length > 0 ? "，电源 " : "电源 ") + entry.SupplyNet.Trim();
+                if (entry.IncludePe)
+                    nets += " + " + (String.IsNullOrWhiteSpace(entry.EarthNet) ? "PE" : entry.EarthNet.Trim());
+                string supplySuffix = String.IsNullOrWhiteSpace(entry.SupplyKind) ? "" : " [" + entry.SupplyKind.Trim() + "]";
 
-                bullets.Add(shortTag + " " + entry.Description.Trim() + (nets.Length > 0 ? " (" + nets + ")" : ""));
+                bullets.Add(shortTag + " " + entry.Description.Trim() + supplySuffix + (nets.Length > 0 ? " (" + nets + ")" : ""));
 
                 if (!String.IsNullOrWhiteSpace(slot.ResolvedCableTag))
                 {
@@ -2004,8 +2531,24 @@ namespace EplanEngineering.Runtime
             double noteRight = config.TopRight.X - 6.0;
             if (noteRight - noteLeft < 100.0) return;
 
+            double noteInnerW = Math.Max(40.0, (noteRight - noteLeft) - 10.0);
+            var wrappedBullets = new List<string>();
+            for (int i = 0; i < bullets.Length; i++)
+            {
+                string rawLine = bullets[i];
+                if (!rawLine.StartsWith("·", StringComparison.Ordinal) && !rawLine.StartsWith("-", StringComparison.Ordinal))
+                    rawLine = "· " + rawLine;
+                string wrapped = WrapFieldLoopText(rawLine, noteInnerW, 1.55, 3);
+                foreach (string sub in wrapped.Split('\n'))
+                {
+                    if (!String.IsNullOrWhiteSpace(sub))
+                        wrappedBullets.Add(sub.Trim());
+                }
+            }
+            if (wrappedBullets.Count == 0) return;
+
             double lineStep = 8.5;
-            double boxHeight = Math.Max(46.0, 15.0 + bullets.Length * lineStep);
+            double boxHeight = Math.Max(46.0, 15.0 + wrappedBullets.Count * lineStep);
             double centerY = (config.BottomLeft.Y + config.TopRight.Y) / 2.0 + 12.0;
             double noteBottom = Math.Max(config.BottomLeft.Y + 8.0, centerY - boxHeight / 2.0);
             double noteTop = noteBottom + boxHeight;
@@ -2021,18 +2564,20 @@ namespace EplanEngineering.Runtime
             border.SetArea(new PointD(noteLeft, noteBottom), new PointD(noteRight, noteTop));
             border.Pen = new G.Pen(0, 0, 1.0, 0.25, border.Pen.LineEndType);
 
-            var titleLabel = AddZoneLabel(page, title, new PointD(noteLeft + 5.0, noteTop - 4.0), 1.9);
+            double titleW = EstimateFieldLoopTextWidthMm(title, 1.9 * 1.5, 1.9 * 0.875);
+            double titleH = (titleW > noteInnerW && titleW > 0.001) ? Math.Max(1.3, 1.9 * (noteInnerW / titleW)) : 1.9;
+            var titleLabel = AddZoneLabel(page, title, new PointD(noteLeft + 5.0, noteTop - 4.0), titleH);
             titleLabel.Justification = G.TextBase.JustificationType.TopLeft;
             SetFieldLoopTextColor(titleLabel, 5);
 
-            for (int i = 0; i < bullets.Length; i++)
+            for (int i = 0; i < wrappedBullets.Count; i++)
             {
                 double y = noteTop - 13.0 - i * lineStep;
                 if (y < noteBottom + 4.0) break;
-                string line = bullets[i];
-                if (!line.StartsWith("·", StringComparison.Ordinal) && !line.StartsWith("-", StringComparison.Ordinal))
-                    line = "· " + line;
-                var rowLabel = AddZoneLabel(page, line, new PointD(noteLeft + 5.0, y), 1.55);
+                string line = wrappedBullets[i];
+                double rowW = EstimateFieldLoopTextWidthMm(line, 1.55 * 1.5, 1.55 * 0.875);
+                double rowH = (rowW > noteInnerW && rowW > 0.001) ? Math.Max(1.15, 1.55 * (noteInnerW / rowW)) : 1.55;
+                var rowLabel = AddZoneLabel(page, line, new PointD(noteLeft + 5.0, y), rowH);
                 rowLabel.Justification = G.TextBase.JustificationType.TopLeft;
                 SetFieldLoopTextColor(rowLabel, 5);
             }

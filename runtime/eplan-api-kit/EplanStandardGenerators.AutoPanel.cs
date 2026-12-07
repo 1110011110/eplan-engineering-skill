@@ -357,11 +357,12 @@ namespace EplanEngineering.Runtime
             if (form.Length == 0) return new PointD(0, 0);
             bool standard = String.Equals(Path.GetFileNameWithoutExtension(form), "STANDARD_PANEL_4COL",
                 StringComparison.OrdinalIgnoreCase);
-            // STANDARD_PANEL_4COL spans x=12..166 mm. Its header, repeating row
-            // and closing band use 5, 4 and 4 mm on paper respectively.
+            // STANDARD_PANEL_4COL spans x=12..166 mm. Its expanded header (y=267..280,
+            // 13 mm including title), repeating data rows (4 mm each) and closing band
+            // (y=259..263, 4 mm) use 17 + 4 * rows mm on paper.
             double width = Has(spec, "legendWidthMm") || (!standard && automatic) ? Positive(spec, "legendWidthMm") : 0;
             double height = Has(spec, "legendHeightMm") ? Positive(spec, "legendHeightMm") : 0;
-            return new PointD(Math.Max(width, standard ? 154 : 0), Math.Max(height, standard ? 9 + 4 * rows : 0));
+            return new PointD(Math.Max(width, standard ? 154 : 0), Math.Max(height, standard ? 17.0 + 4.0 * rows : 0));
         }
 
         internal static double FitPanelOrigin(double requestedPaperPosition, double scale, double minimum, double maximum)

@@ -1,5 +1,6 @@
 {
   "schemaVersion": 1,
+  "notes": "Optional RT=1/RT=6 macro & parts wiring: set project.resolvedPartsPath and project.macroDirectory (or pass CLI --resolved-parts / --macro-dir) for hydration; optional per-section RT=1 fields include dcPowerTree.supplies[].comb.supplyMacroPath, drives.entries[].vfd/servo.driveMacroPath, network.fallbackMacroPath, and network.fallbackAnchorsJsonPath.",
   "project": {
     "plant": "LINE01",
     "location": "c01",
@@ -9,6 +10,8 @@
     "topRight": [402, 268],
     "gridMm": 4,
     "allowProceduralFallback": false,
+    "resolvedPartsPath": null,
+    "macroDirectory": null,
     "articles": [
       {
         "partNumber": "PXC.3031212",
@@ -388,6 +391,7 @@
           "acBreakerPart": "SE.A9F74206",
           "supplyTag": "=LINE01+c01-20PS1",
           "supplyPart": "MWP.NDR-120-24",
+          "supplyMacroPath": null,
           "dcBreakerTag": "=LINE01+c01-20QF2",
           "dcBreakerPart": "SE.A9F74106",
           "stripTag": "=LINE01+c01-20XT1",
@@ -510,6 +514,8 @@
     "switchDescription": "工业以太网交换机",
     "switchModelCaption": "SCALANCE XB008",
     "switchPartNumber": "SIE.6GK5008-0BA10-1AB2",
+    "fallbackMacroPath": null,
+    "fallbackAnchorsJsonPath": null,
     "useR05CardStyle": true,
     "powerFeeds": [
       { "pinName": "1", "roleLabel": "PE", "netName": "PE" },

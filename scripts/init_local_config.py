@@ -74,6 +74,17 @@ def asset_path(explicit, directory, suffixes, option, advisories):
     return None
 
 
+def inventory_parts_databases(data_root: str | Path | None) -> list[dict]:
+    """List .alk databases under the detected EPLAN master data root."""
+    if not data_root:
+        return []
+    root = Path(data_root)
+    if not root.is_dir():
+        return []
+    master = preflight.inspect_master_data(root, {}, None, Path.cwd())
+    return master.get("partsDatabases", [])
+
+
 def plan_config(args) -> tuple[dict, list[str]]:
     requested = preflight.selected_version(args.eplan_version or "auto")
     if requested != "auto" and requested.split(".")[0] not in preflight.TESTED_VERSIONS:
@@ -91,6 +102,21 @@ def plan_config(args) -> tuple[dict, list[str]]:
     database = asset_path(args.parts_database, None, (".alk",), "--parts-database", advisories)
     if database is not None and not Path(database).with_suffix(".adb").is_dir():
         raise ValueError("--parts-database requires the companion .adb directory")
+    discovered_dbs = inventory_parts_databases(config.get("eplanDataRoot"))
+    if database is None and discovered_dbs:
+        complete_dbs = [entry for entry in discovered_dbs if entry["filePresent"] and entry["companionPresent"]]
+        if len(discovered_dbs) > 1:
+            advisories.append(
+                f"Multiple .alk parts databases were discovered ({len(discovered_dbs)}); "
+                "select one explicitly with --parts-database."
+            )
+        elif len(complete_dbs) == 1:
+            database = complete_dbs[0]["path"]
+        elif len(discovered_dbs) == 1:
+            advisories.append(
+                "One .alk parts database was discovered without a complete .adb companion; "
+                "verify it or pass --parts-database explicitly."
+            )
     config.update({
         "drawingRules": "rules/default-drawing-rules.json",
         "templateDir": str(directory) if directory is not None else None,
@@ -128,8 +154,10 @@ def main(argv=None) -> int:
         parser.error(f"Configuration already exists: {output}. Choose a new --output or edit the local file.")
     except (OSError, ValueError, RuntimeError) as error:
         parser.error(str(error))
+    discovered_dbs = inventory_parts_databases(config.get("eplanDataRoot"))
     print(json.dumps({"output": str(output), "dryRun": args.dry_run, "written": not args.dry_run,
-                      "config": config, "advisories": advisories}, ensure_ascii=False, indent=2))
+                      "config": config, "discoveredPartsDatabases": discovered_dbs,
+                      "advisories": advisories}, ensure_ascii=False, indent=2))
     return 0
 
 

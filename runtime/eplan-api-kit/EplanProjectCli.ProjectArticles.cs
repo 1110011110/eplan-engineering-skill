@@ -26,13 +26,14 @@ namespace EplanEngineering.Runtime
             public double height { get; set; }
             public double depth { get; set; }
             public string groupSymbolMacro { get; set; }
+            public string primaryMacro { get; set; }
 
             public bool HasValues
             {
                 get
                 {
                     return !String.IsNullOrWhiteSpace(typeNumber) || !String.IsNullOrWhiteSpace(orderNumber) ||
-                        !String.IsNullOrWhiteSpace(groupSymbolMacro) ||
+                        !String.IsNullOrWhiteSpace(groupSymbolMacro) || !String.IsNullOrWhiteSpace(primaryMacro) ||
                         width > 0 || height > 0 || depth > 0;
                 }
             }
@@ -421,13 +422,17 @@ namespace EplanEngineering.Runtime
                     if (approvedSource != null) state.planned[item.Key] = approvedSource;
                     else state.planned.Remove(item.Key);
                 }
-                else if (usePlannedMacros && item.candidates.groupSymbolMacro != null)
+                else if (usePlannedMacros && (item.candidates.groupSymbolMacro != null || item.candidates.primaryMacro != null))
                 {
-                    if (!ArticleIdentityComparer.Equals(original.groupSymbolMacro, item.candidates.groupSymbolMacro))
+                    if (item.candidates.groupSymbolMacro != null &&
+                        !ArticleIdentityComparer.Equals(original.groupSymbolMacro, item.candidates.groupSymbolMacro))
                         delta.groupSymbolMacro = item.candidates.groupSymbolMacro;
-                    if (Math.Abs(original.width - item.candidates.width) > .001) delta.width = item.candidates.width;
-                    if (Math.Abs(original.height - item.candidates.height) > .001) delta.height = item.candidates.height;
-                    if (Math.Abs(original.depth - item.candidates.depth) > .001) delta.depth = item.candidates.depth;
+                    if (item.candidates.primaryMacro != null &&
+                        !ArticleIdentityComparer.Equals(original.primaryMacro, item.candidates.primaryMacro))
+                        delta.primaryMacro = item.candidates.primaryMacro;
+                    if (item.candidates.width > 0 && Math.Abs(original.width - item.candidates.width) > .001) delta.width = item.candidates.width;
+                    if (item.candidates.height > 0 && Math.Abs(original.height - item.candidates.height) > .001) delta.height = item.candidates.height;
+                    if (item.candidates.depth > 0 && Math.Abs(original.depth - item.candidates.depth) > .001) delta.depth = item.candidates.depth;
                 }
                 WriteArticleMetadata(article, delta);
                 if (item.created || delta.HasValues)
@@ -1478,23 +1483,44 @@ namespace EplanEngineering.Runtime
             string order = sources.Select(row => ArticleText(row, "orderNumber", "orderNr")).FirstOrDefault(text => text != null);
             string type = sources.Select(row => ArticleText(row, "typeNumber", "typeNr")).FirstOrDefault(text => text != null);
             var dimensions = sources.Select(row => MarkerValue(row, "dimensionsMm") as IDictionary<string, object>).ToArray();
-            var macros = sources.SelectMany(row => new[]
-                { ArticleText(row, "panelMacroPath"), ArticleText(row, "macroPath") });
+            var dirMacros = Enumerable.Empty<string>();
             if (macroDirectory != null)
             {
                 string suffix = variant == "1" ? "" : "-" + variant;
-                macros = macros.Concat(new[] { number, order }.Where(name => name != null)
-                    .Select(name => name + suffix + ".ema").Where(name => name == Path.GetFileName(name) &&
+                var stems = new[] { number, order }.Where(name => name != null).ToList();
+                if (number != null)
+                {
+                    int dot = number.IndexOf('.');
+                    if (dot > 0 && dot < number.Length - 1) stems.Add(number.Substring(dot + 1));
+                }
+                dirMacros = stems.Distinct(ArticleIdentityComparer)
+                    .Select(name => name + suffix + ".ema")
+                    .Where(name => name == Path.GetFileName(name) &&
                         name.IndexOfAny(Path.GetInvalidFileNameChars()) < 0)
-                    .Select(name => Path.Combine(macroDirectory, name)));
+                    .Select(name => Path.Combine(macroDirectory, name));
             }
+            var groupMacros = sources.SelectMany(row => new[]
+                {
+                    ArticleText(row, "panelMacroPath"),
+                    ArticleText(row, "groupSymbolMacroPath"),
+                    ArticleText(row, "macroPath"),
+                    ArticleText(row, "schematicMacroPath")
+                }).Concat(dirMacros);
+            var schematicMacros = sources.SelectMany(row => new[]
+                {
+                    ArticleText(row, "schematicMacroPath"),
+                    ArticleText(row, "macroPath"),
+                    ArticleText(row, "panelMacroPath"),
+                    ArticleText(row, "groupSymbolMacroPath")
+                }).Concat(dirMacros);
             return new ArticleMetadata
             {
                 typeNumber = type ?? order, orderNumber = order,
                 width = dimensions.Select(row => ArticleDimension(row, "width")).FirstOrDefault(value => value > 0),
                 height = dimensions.Select(row => ArticleDimension(row, "height")).FirstOrDefault(value => value > 0),
                 depth = dimensions.Select(row => ArticleDimension(row, "depth")).FirstOrDefault(value => value > 0),
-                groupSymbolMacro = macros.Where(path => path != null).Distinct(ArticleIdentityComparer).FirstOrDefault(IsRt6ArticleMacro)
+                groupSymbolMacro = groupMacros.Where(path => path != null).Distinct(ArticleIdentityComparer).FirstOrDefault(IsRt6ArticleMacro),
+                primaryMacro = schematicMacros.Where(path => path != null).Distinct(ArticleIdentityComparer).FirstOrDefault(IsRt1ArticleMacro)
             };
         }
 
@@ -1511,6 +1537,58 @@ namespace EplanEngineering.Runtime
         private static bool IsRt6ArticleMacro(string path)
         {
             return HasMacroVariant(path, "6", null);
+        }
+
+        private static bool IsRt1ArticleMacro(string path)
+        {
+            if (String.IsNullOrWhiteSpace(path) ||
+                !String.Equals(Path.GetExtension(path), ".ema", StringComparison.OrdinalIgnoreCase) || !File.Exists(path))
+                return false;
+            try
+            {
+                var doc = new XmlDocument();
+                doc.XmlResolver = null;
+                using (var reader = XmlReader.Create(path, new XmlReaderSettings { DtdProcessing = DtdProcessing.Prohibit, XmlResolver = null }))
+                    doc.Load(reader);
+                var root = doc.DocumentElement;
+                if (root == null || root.LocalName != "EplanPxfRoot" ||
+                    (root.HasAttribute("Type") && root.GetAttribute("Type") != "WindowMacro"))
+                    return false;
+                foreach (XmlNode child in root.ChildNodes)
+                {
+                    var elem = child as XmlElement;
+                    if (elem == null || elem.LocalName != "MacroVariant" || elem.GetAttribute("MacroFuncType") != "1")
+                        continue;
+                    if (HasSchematicVariantContent(elem))
+                        return true;
+                }
+                return false;
+            }
+            catch (XmlException) { return false; }
+            catch (IOException) { return false; }
+            catch (UnauthorizedAccessException) { return false; }
+        }
+
+        private static bool HasSchematicVariantContent(XmlElement parent)
+        {
+            foreach (XmlNode child in parent.ChildNodes)
+            {
+                var elem = child as XmlElement;
+                if (elem == null) continue;
+                string name = elem.LocalName;
+                if (name.Length >= 2 && name[0] == 'O' && !String.Equals(name, "O4", StringComparison.Ordinal))
+                {
+                    bool allDigits = true;
+                    for (int i = 1; i < name.Length; i++)
+                    {
+                        if (!Char.IsDigit(name[i])) { allDigits = false; break; }
+                    }
+                    if (allDigits) return true;
+                }
+                if (elem.HasChildNodes && HasSchematicVariantContent(elem))
+                    return true;
+            }
+            return false;
         }
 
         internal static bool HasMacroVariant(string path, string funcType, int? requiredVariant)
@@ -1561,7 +1639,8 @@ namespace EplanEngineering.Runtime
                 width = ArticleNumber(properties.ARTICLE_WIDTH),
                 height = ArticleNumber(properties.ARTICLE_HEIGHT),
                 depth = ArticleNumber(properties.ARTICLE_DEPTH),
-                groupSymbolMacro = ArticleString(properties.ARTICLE_GROUPSYMBOLMACRO)
+                groupSymbolMacro = ArticleString(properties.ARTICLE_GROUPSYMBOLMACRO),
+                primaryMacro = ArticleString(properties.ARTICLE_MACRO)
             };
         }
 
@@ -1584,7 +1663,8 @@ namespace EplanEngineering.Runtime
                 width = existing.width > 0 ? 0 : candidates.width,
                 height = existing.height > 0 ? 0 : candidates.height,
                 depth = existing.depth > 0 ? 0 : candidates.depth,
-                groupSymbolMacro = String.IsNullOrWhiteSpace(existing.groupSymbolMacro) ? candidates.groupSymbolMacro : null
+                groupSymbolMacro = String.IsNullOrWhiteSpace(existing.groupSymbolMacro) ? candidates.groupSymbolMacro : null,
+                primaryMacro = String.IsNullOrWhiteSpace(existing.primaryMacro) ? candidates.primaryMacro : null
             };
         }
 
@@ -1596,7 +1676,9 @@ namespace EplanEngineering.Runtime
                 (expected.height <= 0 || Math.Abs(actual.height - expected.height) < 0.0001) &&
                 (expected.depth <= 0 || Math.Abs(actual.depth - expected.depth) < 0.0001) &&
                 (String.IsNullOrWhiteSpace(expected.groupSymbolMacro) ||
-                    ArticleIdentityComparer.Equals(actual.groupSymbolMacro, expected.groupSymbolMacro));
+                    ArticleIdentityComparer.Equals(actual.groupSymbolMacro, expected.groupSymbolMacro)) &&
+                (String.IsNullOrWhiteSpace(expected.primaryMacro) ||
+                    ArticleIdentityComparer.Equals(actual.primaryMacro, expected.primaryMacro));
         }
 
         private static void WriteArticleMetadata(Article article, ArticleMetadata values)
@@ -1608,6 +1690,7 @@ namespace EplanEngineering.Runtime
             if (values.height > 0) properties.ARTICLE_HEIGHT = values.height;
             if (values.depth > 0) properties.ARTICLE_DEPTH = values.depth;
             if (values.groupSymbolMacro != null) properties.ARTICLE_GROUPSYMBOLMACRO = values.groupSymbolMacro;
+            if (values.primaryMacro != null) properties.ARTICLE_MACRO = values.primaryMacro;
         }
     }
 }

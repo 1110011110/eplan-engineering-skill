@@ -2,6 +2,7 @@
 
 import json
 from pathlib import Path
+import re
 import subprocess
 import tempfile
 import unittest
@@ -239,6 +240,19 @@ class NetworkAuditCase {
     }
 }
 """
+        r05_pin_rule = members("R05GateRules", "IsNetworkProtocolPin")
+        r05_pin_regex = re.search(
+            r"private static readonly Regex NetworkProtocolPinPattern = .*?;",
+            (KIT / "R05GateRules.cs").read_text(encoding="utf-8"),
+            re.DOTALL,
+        ).group(0)
+        host = host.replace(
+            "class R05GateRules { public static bool HasZeroTerminalConnections(bool spare,int i,int e) { return !spare && i+e==0; } }",
+            "class R05GateRules {\n"
+            + "    public static bool HasZeroTerminalConnections(bool spare,int i,int e) { return !spare && i+e==0; }\n"
+            + "    " + r05_pin_regex + "\n"
+            + r05_pin_rule + "\n}",
+        )
         run_recording_case(self, "NetworkOverview", host + production + checks)
 
 

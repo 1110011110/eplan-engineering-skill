@@ -18,6 +18,7 @@ namespace EplanEngineering.Runtime
         public enum AcInletSystem
         {
             SinglePhaseThreeWire = 3,
+            ThreePhaseFourWire = 4,
             ThreePhaseFiveWire = 5
         }
 
@@ -30,7 +31,8 @@ namespace EplanEngineering.Runtime
         public enum DrivePowerSupplyKind
         {
             SinglePhase = 2,
-            ThreePhase = 3
+            ThreePhase = 3,
+            DcBus = 4
         }
 
         public enum PinEdgeSide
@@ -678,11 +680,16 @@ namespace EplanEngineering.Runtime
                 if (distinct) RequireDistinct(values); else RequireNames(values);
             }
 
+            private static int PowerSupplyPoleCount(DrivePowerSupplyKind kind)
+            {
+                return kind == DrivePowerSupplyKind.ThreePhase ? 3 : 2;
+            }
+
             private static bool IsProtective(string value)
             {
                 if (String.IsNullOrWhiteSpace(value)) return false;
                 return Regex.IsMatch(value,
-                    @"(?:^|[^A-Z])(?:PEN|PE|GN[ /-]?YE|YE[ /-]?GN)(?:$|[^A-Z])|黄绿|绿黄|⏚|保护接地",
+                    @"(?:^|[^A-Z])(?:(?:PEN|PE|GN[ /-]?YE|YE[ /-]?GN)(?:[0-9]*$|(?:_|-)[0-9]+$|(?=[/\s,;:)\]]|$)))|黄绿|绿黄|⏚|保护接地",
                     RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
             }
 
@@ -847,18 +854,52 @@ namespace EplanEngineering.Runtime
                 }
             }
 
+            private static System.Reflection.PropertyInfo FindScalarPropertySafe(Type type, string name)
+            {
+                if (type == null || String.IsNullOrEmpty(name)) return null;
+                const System.Reflection.BindingFlags flags =
+                    System.Reflection.BindingFlags.Public |
+                    System.Reflection.BindingFlags.Instance |
+                    System.Reflection.BindingFlags.DeclaredOnly;
+                for (Type t = type; t != null; t = t.BaseType)
+                {
+                    var props = t.GetProperties(flags);
+                    for (int i = 0; i < props.Length; i++)
+                    {
+                        if (String.Equals(props[i].Name, name, StringComparison.Ordinal) &&
+                            props[i].GetIndexParameters().Length == 0)
+                            return props[i];
+                    }
+                }
+                var allProps = type.GetProperties(
+                    System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance);
+                for (int i = 0; i < allProps.Length; i++)
+                {
+                    if (String.Equals(allProps[i].Name, name, StringComparison.Ordinal) &&
+                        allProps[i].GetIndexParameters().Length == 0)
+                        return allProps[i];
+                }
+                return null;
+            }
+
             private static void SetShortVisibleNameSafe(Function function, string fullTag)
             {
                 if (function == null || String.IsNullOrWhiteSpace(fullTag)) return;
                 int plus = fullTag.IndexOf('+');
                 string visible = plus >= 0 ? fullTag.Substring(plus) : fullTag;
-                var prop = function.GetType().GetProperty("VisibleName");
-                if (prop != null && prop.CanWrite)
+                try
                 {
-                    prop.SetValue(function, visible, null);
-                    if (!String.Equals(function.Name, fullTag, StringComparison.Ordinal))
-                        function.Name = fullTag;
+                    var prop = FindScalarPropertySafe(function.GetType(), "VisibleName");
+                    if (prop != null && prop.CanWrite)
+                    {
+                        prop.SetValue(function, visible, null);
+                        if (!String.Equals(function.Name, fullTag, StringComparison.Ordinal))
+                            function.Name = fullTag;
+                    }
                 }
+                catch (BaseException) { }
+                catch (System.Reflection.AmbiguousMatchException) { }
+                catch (System.Reflection.TargetInvocationException) { }
             }
 
             private static Function PlaceBoxPin(Page page, CircuitBlockResult result, string deviceTag, string pinName,
@@ -884,22 +925,52 @@ namespace EplanEngineering.Runtime
             }
 
             private static void WireNetworkPortFromPoint(Page page, CircuitBlockResult result, DriveNetworkPort port,
-                PointD pinPos, double leadLength, string portKey)
+                PointD pinPos, double leadLength, string portKey, PinBase.Directions? pinDir = null)
             {
-                bool top = port.Side == PinEdgeSide.Top;
+                PinBase.Directions dir = pinDir.HasValue
+                    ? pinDir.Value
+                    : (port.Side == PinEdgeSide.Top ? PinBase.Directions.Up : PinBase.Directions.Down);
                 result.Ports[portKey] = pinPos;
-                var refPos = new PointD(pinPos.X, top ? pinPos.Y + leadLength : pinPos.Y - leadLength);
-                var ip = top
-                    ? AddInterruptionUp(page, port.PeerNet, refPos, port.IsStarSource)
-                    : AddInterruptionDown(page, port.PeerNet, refPos, port.IsStarSource);
+                PointD refPos;
+                InterruptionPoint ip;
+                if (dir == PinBase.Directions.Left)
+                {
+                    refPos = new PointD(pinPos.X - leadLength, pinPos.Y);
+                    ip = AddInterruptionLeft(page, port.PeerNet, refPos, port.IsStarSource);
+                }
+                else if (dir == PinBase.Directions.Right)
+                {
+                    refPos = new PointD(pinPos.X + leadLength, pinPos.Y);
+                    ip = AddInterruptionRight(page, port.PeerNet, refPos, port.IsStarSource);
+                }
+                else if (dir == PinBase.Directions.Up)
+                {
+                    refPos = new PointD(pinPos.X, pinPos.Y + leadLength);
+                    ip = AddInterruptionUp(page, port.PeerNet, refPos, port.IsStarSource);
+                }
+                else
+                {
+                    refPos = new PointD(pinPos.X, pinPos.Y - leadLength);
+                    ip = AddInterruptionDown(page, port.PeerNet, refPos, port.IsStarSource);
+                }
                 result.Interruptions.Add(ip);
                 result.Ports[portKey + ".ref"] = ip.Location;
                 if (!String.IsNullOrWhiteSpace(port.CableTag))
                 {
-                    double midY = (pinPos.Y + refPos.Y) / 2.0;
                     string cableType = String.IsNullOrWhiteSpace(port.CableType) ? "ETH" : port.CableType;
-                    var cable = AddCableDefinition(page, port.CableTag, new PointD(pinPos.X - 2, midY),
-                        new PointD(pinPos.X + 2, midY), true, cableType, null, 1, port.Description);
+                    Cable cable;
+                    if (dir == PinBase.Directions.Left || dir == PinBase.Directions.Right)
+                    {
+                        double midX = (pinPos.X + refPos.X) / 2.0;
+                        cable = AddCableDefinition(page, port.CableTag, new PointD(midX, pinPos.Y - 2),
+                            new PointD(midX, pinPos.Y + 2), true, cableType, null, 1, port.Description);
+                    }
+                    else
+                    {
+                        double midY = (pinPos.Y + refPos.Y) / 2.0;
+                        cable = AddCableDefinition(page, port.CableTag, new PointD(pinPos.X - 2, midY),
+                            new PointD(pinPos.X + 2, midY), true, cableType, null, 1, port.Description);
+                    }
                     result.Cables.Add(cable);
                 }
             }
@@ -1110,14 +1181,17 @@ namespace EplanEngineering.Runtime
                 }
                 if (!String.IsNullOrWhiteSpace(caption))
                 {
+                    double maxCapW = Math.Max(14.0, topRight.X - bottomLeft.X - 6.0);
+                    double prefH = captionAtBottomRight ? 1.65 : 1.85;
+                    double capH = FitTextHeightMm(caption.Trim(), maxCapW, prefH, 1.1);
                     if (captionAtBottomRight)
                     {
-                        var lbl = AddZoneLabel(page, caption, new PointD(topRight.X - 3.0, bottomLeft.Y + 1.4), 1.65);
+                        var lbl = AddZoneLabel(page, caption, new PointD(topRight.X - 3.0, bottomLeft.Y + 1.4), capH);
                         lbl.Justification = G.TextBase.JustificationType.BottomRight;
                     }
                     else
                     {
-                        var lbl = AddZoneLabel(page, caption, new PointD((bottomLeft.X + topRight.X) / 2.0, topRight.Y - 1.8), 1.85);
+                        var lbl = AddZoneLabel(page, caption, new PointD((bottomLeft.X + topRight.X) / 2.0, topRight.Y - 1.8), capH);
                         lbl.Justification = G.TextBase.JustificationType.TopCenter;
                     }
                 }
@@ -1125,16 +1199,16 @@ namespace EplanEngineering.Runtime
 
             private static void DrawBorderedNoteCard(Page page, PointD bottomLeft, PointD topRight, string title, string[] rawLines)
             {
-                var lines = new List<string>();
-                if (!String.IsNullOrWhiteSpace(title)) lines.Add(title.Trim());
+                var inputLines = new List<string>();
+                if (!String.IsNullOrWhiteSpace(title)) inputLines.Add(title.Trim());
                 if (rawLines != null)
                 {
                     foreach (string l in rawLines)
                     {
-                        if (!String.IsNullOrWhiteSpace(l)) lines.Add(l.Trim());
+                        if (!String.IsNullOrWhiteSpace(l)) inputLines.Add(l.Trim());
                     }
                 }
-                if (lines.Count == 0) return;
+                if (inputLines.Count == 0) return;
 
                 var frame = new G.Rectangle();
                 frame.Create(page);
@@ -1143,15 +1217,35 @@ namespace EplanEngineering.Runtime
 
                 double width = topRight.X - bottomLeft.X;
                 double height = topRight.Y - bottomLeft.Y;
-                double maxLen = lines.Max(l => l.Length);
-                double fontH = Math.Min(1.65, Math.Min((width - 8.0) / Math.Max(14.0, maxLen * 0.92),
-                    (height - 6.0) / Math.Max(2.0, lines.Count * 1.85)));
-                if (fontH < 1.1) fontH = 1.1;
+                double innerW = Math.Max(16.0, width - 7.0);
+                var lines = new List<string>();
+                for (int i = 0; i < inputLines.Count; i++)
+                {
+                    bool isTitle = i == 0 && !String.IsNullOrWhiteSpace(title);
+                    double testH = isTitle ? 1.65 : 1.35;
+                    string wrapped = EstimateTextWidthMm(inputLines[i], testH) > innerW
+                        ? WrapTextToWidth(inputLines[i], innerW, testH, isTitle ? 2 : 3)
+                        : inputLines[i];
+                    foreach (string seg in wrapped.Split('\n'))
+                    {
+                        string trimmed = seg.Trim();
+                        if (trimmed.Length > 0) lines.Add(trimmed);
+                    }
+                }
+                if (lines.Count == 0) return;
+
+                double fontH = 1.65;
+                foreach (string l in lines)
+                    fontH = Math.Min(fontH, FitTextHeightMm(l, innerW, 1.65, 1.0));
+                fontH = Math.Min(fontH, (height - 6.0) / Math.Max(2.0, lines.Count * 1.85));
+                if (fontH < 1.0) fontH = 1.0;
                 double stepY = Math.Min(6.5, (height - 6.0) / Math.Max(1, lines.Count));
                 double curY = topRight.Y - 3.2;
                 for (int i = 0; i < lines.Count; i++)
                 {
-                    double h = (i == 0 && !String.IsNullOrWhiteSpace(title)) ? Math.Min(1.85, fontH + 0.15) : fontH;
+                    double h = (i == 0 && !String.IsNullOrWhiteSpace(title))
+                        ? FitTextHeightMm(lines[i], innerW, Math.Min(1.85, fontH + 0.15), 1.05)
+                        : fontH;
                     var t = AddZoneLabel(page, lines[i], new PointD(bottomLeft.X + 3.5, curY - i * stepY), h);
                     t.Justification = G.TextBase.JustificationType.TopLeft;
                 }
@@ -1191,14 +1285,29 @@ namespace EplanEngineering.Runtime
 
                 string effectiveText = String.IsNullOrWhiteSpace(warningText)
                     ? "断开主开关后仍会有电压存在" : warningText;
-                var lines = effectiveText.Replace("\r\n", "\n").Replace('\r', '\n').Split('\n')
+                double innerW = Math.Max(12.0, w - 6.0);
+                var rawParagraphs = effectiveText.Replace("\r\n", "\n").Replace('\r', '\n').Split('\n')
                     .Select(s => s.Trim()).Where(s => s.Length > 0).ToArray();
-                if (lines.Length == 0) lines = new[] { "断开主开关后仍会有电压存在" };
-                double maxChars = lines.Max(s => s.Length);
+                if (rawParagraphs.Length == 0) rawParagraphs = new[] { "断开主开关后仍会有电压存在" };
+                var lineList = new List<string>();
+                foreach (string para in rawParagraphs)
+                {
+                    string wrapped = EstimateTextWidthMm(para, 1.8) > innerW
+                        ? WrapTextToWidth(para, innerW, 1.8, 3)
+                        : para;
+                    foreach (string seg in wrapped.Split('\n'))
+                    {
+                        string trimmed = seg.Trim();
+                        if (trimmed.Length > 0) lineList.Add(trimmed);
+                    }
+                }
+                var lines = lineList.Count > 0 ? lineList.ToArray() : new[] { "断开主开关后仍会有电压存在" };
                 double availTextH = Math.Max(6.0, boltBotY - bottomLeft.Y - 6.0);
-                double textH = Math.Min(2.6, Math.Min((w - 8.0) / Math.Max(8.0, maxChars * 1.05),
-                    availTextH / Math.Max(1.0, lines.Length * 1.55)));
-                if (textH < 1.25) textH = 1.25;
+                double textH = 2.6;
+                foreach (string l in lines)
+                    textH = Math.Min(textH, FitTextHeightMm(l, innerW, 2.6, 1.15));
+                textH = Math.Min(textH, availTextH / Math.Max(1.0, lines.Length * 1.55));
+                if (textH < 1.15) textH = 1.15;
                 double step = textH * 1.55;
                 double firstY = bottomLeft.Y + (availTextH + (lines.Length - 1) * step) / 2.0 + 1.5;
                 for (int i = 0; i < lines.Length; i++)
@@ -1350,6 +1459,7 @@ namespace EplanEngineering.Runtime
                 public string Designation;
                 public string Description;
                 public bool IsTop;
+                public PinBase.Directions Direction;
             }
 
             private sealed class PlacedDriveMacroInfo
@@ -1363,7 +1473,18 @@ namespace EplanEngineering.Runtime
                 public double PinMaxY;
                 public readonly List<DriveMacroPin> TopPinList = new List<DriveMacroPin>();
                 public readonly List<DriveMacroPin> BottomPinList = new List<DriveMacroPin>();
+                public readonly List<DriveMacroPin> LeftPinList = new List<DriveMacroPin>();
+                public readonly List<DriveMacroPin> RightPinList = new List<DriveMacroPin>();
                 public readonly Dictionary<string, PointD> Resolved = new Dictionary<string, PointD>(StringComparer.OrdinalIgnoreCase);
+                public readonly Dictionary<string, PinBase.Directions> ResolvedDirections = new Dictionary<string, PinBase.Directions>(StringComparer.OrdinalIgnoreCase);
+            }
+
+            private static PinBase.Directions GetMacroPinDirection(PlacedDriveMacroInfo macro, string key, PinBase.Directions fallback)
+            {
+                PinBase.Directions dir;
+                if (macro != null && !String.IsNullOrWhiteSpace(key) && macro.ResolvedDirections.TryGetValue(key, out dir))
+                    return dir;
+                return fallback;
             }
 
             private static PlacedDriveMacroInfo ScanDriveMacroFunctions(Function[] addedFuncs)
@@ -1409,21 +1530,30 @@ namespace EplanEngineering.Runtime
                         info.PinMaxY = Math.Max(info.PinMaxY, abs.Y);
                     }
                 }
-                if (info.BoxLeft >= info.BoxRight || info.PinMinY >= info.PinMaxY || collected.Count == 0)
+                if (info.BoxLeft >= info.BoxRight || info.BoxBottom >= info.BoxTop || collected.Count == 0)
                     return null;
+                if (info.PinMinY >= info.PinMaxY)
+                {
+                    info.PinMinY = info.BoxBottom;
+                    info.PinMaxY = info.BoxTop;
+                }
                 double midY = (info.PinMinY + info.PinMaxY) / 2.0;
                 foreach (var item in collected)
                 {
-                    bool isTop = item.Item4 == PinBase.Directions.Up ||
-                        (item.Item4 != PinBase.Directions.Down && item.Item3.Y >= midY);
+                    var dir = item.Item4;
+                    bool isTop = dir == PinBase.Directions.Up ||
+                        (dir != PinBase.Directions.Down && dir != PinBase.Directions.Left && dir != PinBase.Directions.Right && item.Item3.Y >= midY);
                     var record = new DriveMacroPin
                     {
                         Location = item.Item3,
                         Designation = item.Item1,
                         Description = item.Item2,
-                        IsTop = isTop
+                        IsTop = isTop,
+                        Direction = dir
                     };
-                    if (isTop) info.TopPinList.Add(record);
+                    if (dir == PinBase.Directions.Left) info.LeftPinList.Add(record);
+                    else if (dir == PinBase.Directions.Right) info.RightPinList.Add(record);
+                    else if (isTop) info.TopPinList.Add(record);
                     else info.BottomPinList.Add(record);
                 }
                 Comparison<DriveMacroPin> byX = delegate(DriveMacroPin a, DriveMacroPin b)
@@ -1431,8 +1561,15 @@ namespace EplanEngineering.Runtime
                     int c = a.Location.X.CompareTo(b.Location.X);
                     return c != 0 ? c : b.Location.Y.CompareTo(a.Location.Y);
                 };
+                Comparison<DriveMacroPin> byYDesc = delegate(DriveMacroPin a, DriveMacroPin b)
+                {
+                    int c = b.Location.Y.CompareTo(a.Location.Y);
+                    return c != 0 ? c : a.Location.X.CompareTo(b.Location.X);
+                };
                 info.TopPinList.Sort(byX);
                 info.BottomPinList.Sort(byX);
+                info.LeftPinList.Sort(byYDesc);
+                info.RightPinList.Sort(byYDesc);
                 info.MainFunction = addedFuncs.FirstOrDefault(f => f is BoxedDevice)
                     ?? addedFuncs.FirstOrDefault(f => f.IsMainFunction)
                     ?? addedFuncs.FirstOrDefault(f => !(f is ConnectionDefinitionPoint));
@@ -1478,52 +1615,86 @@ namespace EplanEngineering.Runtime
                 return colon >= 0 && colon + 1 < trimmed.Length ? trimmed.Substring(colon + 1).Trim() : trimmed;
             }
 
+            private static bool IsMotorPhaseToken(string token)
+            {
+                if (String.IsNullOrWhiteSpace(token)) return false;
+                return token == "U" || token == "V" || token == "W" ||
+                    token == "U1" || token == "V1" || token == "W1" ||
+                    token == "U2" || token == "V2" || token == "W2" ||
+                    token == "T1" || token == "T2" || token == "T3" ||
+                    token.StartsWith("U/", StringComparison.Ordinal) ||
+                    token.StartsWith("V/", StringComparison.Ordinal) ||
+                    token.StartsWith("W/", StringComparison.Ordinal) ||
+                    token.StartsWith("T1/", StringComparison.Ordinal) ||
+                    token.StartsWith("T2/", StringComparison.Ordinal) ||
+                    token.StartsWith("T3/", StringComparison.Ordinal);
+            }
+
             private static bool DrivePinTextMatches(string candidate, string requested, DrivePinSection section, bool isEarth)
             {
                 if (String.IsNullOrWhiteSpace(candidate) || String.IsNullOrWhiteSpace(requested)) return false;
-                string c = candidate.Trim().ToUpperInvariant();
+                string cFull = candidate.Trim().ToUpperInvariant();
+                string c = StripConnectorPrefix(candidate).ToUpperInvariant();
                 string rFull = requested.Trim().ToUpperInvariant();
                 string r = StripConnectorPrefix(requested).ToUpperInvariant();
-                if (c == rFull || c == r) return true;
+                if (cFull == rFull || c == rFull || c == r) return true;
 
                 if (isEarth)
                     return c == "PE" || c == "PE1" || c == "PE2" || c == "FG" || c == "GND" || c == "EARTH" || c == "E";
 
                 if (section == DrivePinSection.BottomEncoder)
                 {
-                    if (r == "+5V" || r == "5V" || r == "VCC")
-                        return c == "+5V" || c == "5V" || c == "VCC" || c.Contains("+5V") || c.Contains("5V");
-                    if (r == "0V" || r == "GND" || r == "0V5")
-                        return c == "0V" || c == "GND" || c == "0V5" || c == "GND5";
-                    if (r == "PS+" || r == "SD+" || r == "DATA+")
-                        return c == "PS+" || c == "SD+" || c == "DATA+" || c.Contains("PS+");
-                    if (r == "PS-" || r == "SD-" || r == "DATA-")
-                        return c == "PS-" || c == "SD-" || c == "DATA-" || c.Contains("PS-");
-                    if (r == "SH" || r == "SHIELD")
+                    if (r == "+5V" || r == "5V" || r == "VCC" || r == "PG5V" || r == "P5")
+                        return c == "+5V" || c == "5V" || c == "VCC" || c == "PG5V" || c == "P5" || c.Contains("+5V") || c.Contains("5V");
+                    if (r == "0V" || r == "GND" || r == "0V5" || r == "PG0V" || r == "LG")
+                        return c == "0V" || c == "GND" || c == "0V5" || c == "GND5" || c == "PG0V" || c == "LG";
+                    if (r == "PS+" || r == "SD+" || r == "DATA+" || r == "MR")
+                        return c == "PS+" || c == "SD+" || c == "DATA+" || c == "MR" || c.Contains("PS+") || c.Contains("SD+");
+                    if (r == "PS-" || r == "SD-" || r == "DATA-" || r == "MRR")
+                        return c == "PS-" || c == "SD-" || c == "DATA-" || c == "MRR" || c.Contains("PS-") || c.Contains("SD-");
+                    if (r == "SH" || r == "SHIELD" || r == "FG")
                         return c == "SH" || c == "SHIELD" || c == "FG";
                 }
                 else if (section == DrivePinSection.BottomSto || section == DrivePinSection.TopSto)
                 {
-                    if (r.Contains("STO1")) return c.Contains("STO1") || c == "SF1";
-                    if (r.Contains("STO2")) return c.Contains("STO2") || c == "SF2";
-                    if (r == "COM-" || r == "STO_COM" || r == "SCOM")
-                        return c == "COM-" || c == "STO_COM" || c == "SCOM" || c.StartsWith("COM-", StringComparison.Ordinal);
-                    if (r == "24V" || r == "+24V" || r == "24V_STO")
+                    bool reqCh1 = r.Contains("STO1") || r == "SF1" || r == "STO_A" || r == "STOA" || r == "IN1" || r == "H1" || r == "S1";
+                    bool reqCh2 = r.Contains("STO2") || r == "SF2" || r == "STO_B" || r == "STOB" || r == "IN2" || r == "H2" || r == "S2";
+                    bool reqCommon = r == "COM-" || r == "STO_COM" || r == "SCOM" || r == "SGND" || r == "HC" || r == "SCM1" || r == "SCM2" || r == "0V_STO" || r == "STO_0V";
+                    if (reqCh1)
+                        return c.Contains("STO1") || c == "SF1" || c == "STO_A" || c == "STOA" || c == "IN1" || c == "H1" || c == "S1";
+                    if (reqCh2)
+                        return c.Contains("STO2") || c == "SF2" || c == "STO_B" || c == "STOB" || c == "IN2" || c == "H2" || c == "S2";
+                    if (reqCommon)
+                        return c == "COM-" || c == "STO_COM" || c == "SCOM" || c == "SGND" || c == "HC" || c == "SCM1" || c == "SCM2" ||
+                            c == "0V_STO" || c == "STO_0V" || c.StartsWith("COM-", StringComparison.Ordinal);
+                    if (r == "24V" || r == "+24V" || r == "24V_STO" || r == "STO24V")
                         return c == "24V" || c == "+24V" || c.Contains("24V");
                 }
-                else if (section == DrivePinSection.TopPower || section == DrivePinSection.BottomPower)
+                else if (section == DrivePinSection.TopPower)
                 {
-                    if (r == "L1" || r == "R") return c == "L1" || c == "R" || c == "L1/R" || c == "R/L1";
-                    if (r == "L2" || r == "S") return c == "L2" || c == "S" || c == "L2/S" || c == "S/L2";
-                    if (r == "L3" || r == "T") return c == "L3" || c == "T" || c == "L3/T" || c == "T/L3";
-                    if (r == "L") return c == "L" || c == "L1" || c == "R";
-                    if (r == "N") return c == "N" || c == "L2" || c == "S";
-                    if (r == "U" || r == "V" || r == "W") return c == r || c.StartsWith(r + "/", StringComparison.Ordinal);
+                    if (r == "L1" || r == "R" || r == "R1") return c == "L1" || c == "R" || c == "R1" || c == "L1/R" || c == "R/L1";
+                    if (r == "L2" || r == "S" || r == "S1") return c == "L2" || c == "S" || c == "S1" || c == "L2/S" || c == "S/L2";
+                    if (r == "L3" || r == "T" || r == "T1") return c == "L3" || c == "T" || c == "T1" || c == "L3/T" || c == "T/L3";
+                    if (r == "L") return c == "L" || c == "L1" || c == "R" || c == "L1/R";
+                    if (r == "N") return c == "N" || c == "L2" || c == "S" || c == "L2/S";
+                    if (r == "DC+" || r == "+DC" || r == "UD+" || r == "P+" || r == "DCP")
+                        return c == "DC+" || c == "+DC" || c == "UD+" || c == "P+" || c == "DCP" || c == "C+";
+                    if (r == "DC-" || r == "-DC" || r == "UD-" || r == "N-" || r == "DCN")
+                        return c == "DC-" || c == "-DC" || c == "UD-" || c == "N-" || c == "DCN" || c == "C-";
+                }
+                else if (section == DrivePinSection.BottomPower)
+                {
+                    if (r == "U" || r == "U1" || r == "U2" || r == "T1")
+                        return c == "U" || c == "U1" || c == "U2" || c == "T1" || c.StartsWith("U/", StringComparison.Ordinal) || c.StartsWith("T1/", StringComparison.Ordinal);
+                    if (r == "V" || r == "V1" || r == "V2" || r == "T2")
+                        return c == "V" || c == "V1" || c == "V2" || c == "T2" || c.StartsWith("V/", StringComparison.Ordinal) || c.StartsWith("T2/", StringComparison.Ordinal);
+                    if (r == "W" || r == "W1" || r == "W2" || r == "T3")
+                        return c == "W" || c == "W1" || c == "W2" || c == "T3" || c.StartsWith("W/", StringComparison.Ordinal) || c.StartsWith("T3/", StringComparison.Ordinal);
                 }
                 else if (section == DrivePinSection.TopControlPower)
                 {
-                    if (r == "24V" || r == "+24V") return c == "24V" || c == "+24V" || c == "L1C";
-                    if (r == "0V" || r == "-V") return c == "0V" || c == "GND" || c == "L2C";
+                    if (r == "24V" || r == "+24V" || r == "L1C" || r == "L+") return c == "24V" || c == "+24V" || c == "L1C" || c == "L+";
+                    if (r == "0V" || r == "-V" || r == "L2C" || r == "M") return c == "0V" || c == "GND" || c == "L2C" || c == "M" || c == "-V";
                 }
                 return false;
             }
@@ -1532,10 +1703,12 @@ namespace EplanEngineering.Runtime
             {
                 return cluster.Any(p =>
                 {
-                    string d = (p.Description ?? "").Trim().ToUpperInvariant();
-                    string n = (p.Designation ?? "").Trim().ToUpperInvariant();
-                    return d.Contains("+5V") || d == "5V" || d.Contains("PS+") || d.Contains("PS-") ||
-                        d.Contains("SD+") || d.Contains("ENC") || n.StartsWith("E", StringComparison.Ordinal);
+                    string d = StripConnectorPrefix(p.Description).ToUpperInvariant();
+                    string n = StripConnectorPrefix(p.Designation).ToUpperInvariant();
+                    return d.Contains("+5V") || d == "5V" || d == "PG5V" || d == "PG0V" ||
+                        d.Contains("PS+") || d.Contains("PS-") || d.Contains("SD+") || d.Contains("SD-") ||
+                        d == "MR" || d == "MRR" || d == "LG" || d.Contains("ENC") ||
+                        n.StartsWith("E", StringComparison.Ordinal) || n == "PG5V" || n == "PG0V" || n == "MR" || n == "MRR";
                 });
             }
 
@@ -1543,9 +1716,14 @@ namespace EplanEngineering.Runtime
             {
                 return cluster.Any(p =>
                 {
-                    string d = (p.Description ?? "").Trim().ToUpperInvariant();
-                    string n = (p.Designation ?? "").Trim().ToUpperInvariant();
-                    return d.Contains("STO") || n.Contains("STO");
+                    string d = StripConnectorPrefix(p.Description).ToUpperInvariant();
+                    string n = StripConnectorPrefix(p.Designation).ToUpperInvariant();
+                    return d.Contains("STO") || n.Contains("STO") ||
+                        d == "SF1" || d == "SF2" || n == "SF1" || n == "SF2" ||
+                        d == "STO_A" || d == "STO_B" || n == "STO_A" || n == "STO_B" ||
+                        d == "IN1" || d == "IN2" || d == "SGND" || n == "SGND" ||
+                        d == "H1" || d == "H2" || d == "HC" ||
+                        d == "S1" || d == "S2" || d == "SCM1" || d == "SCM2" || n == "SCM1" || n == "SCM2";
                 });
             }
 
@@ -1553,9 +1731,9 @@ namespace EplanEngineering.Runtime
             {
                 int uvw = cluster.Count(p =>
                 {
-                    string n = (p.Designation ?? "").Trim().ToUpperInvariant();
-                    string d = (p.Description ?? "").Trim().ToUpperInvariant();
-                    return n == "U" || n == "V" || n == "W" || d == "U" || d == "V" || d == "W";
+                    string n = StripConnectorPrefix(p.Designation).ToUpperInvariant();
+                    string d = StripConnectorPrefix(p.Description).ToUpperInvariant();
+                    return IsMotorPhaseToken(n) || IsMotorPhaseToken(d);
                 });
                 return uvw >= 3;
             }
@@ -1563,6 +1741,7 @@ namespace EplanEngineering.Runtime
             private static bool ResolveDriveMacroPins(PlacedDriveMacroInfo info, DrivePinRequest[] requests)
             {
                 info.Resolved.Clear();
+                info.ResolvedDirections.Clear();
                 if (requests == null || requests.Length == 0) return true;
 
                 var botClusters = SplitHorizontalPinClusters(info.BottomPinList);
@@ -1579,6 +1758,7 @@ namespace EplanEngineering.Runtime
                     if (motorIdx >= 0 && stoIdx > motorIdx + 1)
                         encCluster = botClusters[motorIdx + 1];
                 }
+                var sidePool = info.LeftPinList.Concat(info.RightPinList).ToList();
 
                 var used = new HashSet<DriveMacroPin>();
                 Func<List<DriveMacroPin>, DrivePinRequest, bool, DriveMacroPin> findInPool =
@@ -1597,13 +1777,13 @@ namespace EplanEngineering.Runtime
                             if (pass == 0)
                                 hit = !String.IsNullOrWhiteSpace(pin.Description) &&
                                     (String.Equals(pin.Description, req.RequestedName, StringComparison.OrdinalIgnoreCase) ||
-                                     String.Equals(pin.Description, StripConnectorPrefix(req.RequestedName), StringComparison.OrdinalIgnoreCase));
+                                     String.Equals(StripConnectorPrefix(pin.Description), StripConnectorPrefix(req.RequestedName), StringComparison.OrdinalIgnoreCase));
                             else if (pass == 1)
                                 hit = DrivePinTextMatches(pin.Description, req.RequestedName, req.Section, req.IsEarth);
                             else if (pass == 2)
                                 hit = !String.IsNullOrWhiteSpace(pin.Designation) &&
                                     (String.Equals(pin.Designation, req.RequestedName, StringComparison.OrdinalIgnoreCase) ||
-                                     String.Equals(pin.Designation, StripConnectorPrefix(req.RequestedName), StringComparison.OrdinalIgnoreCase));
+                                     String.Equals(StripConnectorPrefix(pin.Designation), StripConnectorPrefix(req.RequestedName), StringComparison.OrdinalIgnoreCase));
                             else
                                 hit = DrivePinTextMatches(pin.Designation, req.RequestedName, req.Section, req.IsEarth);
                             if (hit) return pin;
@@ -1627,17 +1807,21 @@ namespace EplanEngineering.Runtime
                     if (req.IsTop)
                     {
                         chosen = findInPool(info.TopPinList, req, false);
+                        if (chosen == null && sidePool.Count > 0)
+                            chosen = findInPool(sidePool, req, false);
                     }
                     else if (req.Section == DrivePinSection.BottomPower)
                     {
                         chosen = findInPool(motorCluster, req, false);
                         if (chosen == null && botClusters.Count <= 1)
                             chosen = findInPool(info.BottomPinList, req, false);
+                        if (chosen == null && sidePool.Count > 0)
+                            chosen = findInPool(sidePool, req, false);
                     }
                     else if (req.Section == DrivePinSection.BottomSto)
                     {
                         // STO: match Description first (globally on bottom or inside rightmost STO cluster),
-                        // then match bare Designation strictly inside the rightmost STO cluster!
+                        // then match bare Designation strictly inside the rightmost STO cluster, then side pins!
                         chosen = findInPool(stoCluster, req, true);
                         if (chosen == null)
                             chosen = findInPool(info.BottomPinList.Where(p => motorCluster == null || !motorCluster.Contains(p)).ToList(), req, true);
@@ -1645,11 +1829,13 @@ namespace EplanEngineering.Runtime
                             chosen = findInPool(stoCluster, req, false);
                         if (chosen == null && botClusters.Count <= 1)
                             chosen = findInPool(info.BottomPinList, req, false);
+                        if (chosen == null && sidePool.Count > 0)
+                            chosen = findInPool(sidePool, req, false);
                     }
                     else if (req.Section == DrivePinSection.BottomEncoder)
                     {
                         // Encoder: match Description first inside encoder cluster or non-STO/non-motor bottom pins,
-                        // then bare Designation STRICTLY inside the Encoder cluster (NEVER STO cluster!).
+                        // then bare Designation STRICTLY inside the Encoder cluster (NEVER STO cluster!), then side pins.
                         var nonStoPool = info.BottomPinList
                             .Where(p => (stoCluster == null || botClusters.Count <= 1 || !stoCluster.Contains(p)) &&
                                         (motorCluster == null || botClusters.Count <= 1 || !motorCluster.Contains(p)))
@@ -1661,6 +1847,8 @@ namespace EplanEngineering.Runtime
                             chosen = findInPool(encCluster, req, false);
                         if (chosen == null && botClusters.Count <= 1)
                             chosen = findInPool(info.BottomPinList, req, false);
+                        if (chosen == null && sidePool.Count > 0)
+                            chosen = findInPool(sidePool, req, false);
                     }
                     else
                     {
@@ -1670,11 +1858,14 @@ namespace EplanEngineering.Runtime
                         chosen = findInPool(remainingPool, req, false);
                         if (chosen == null)
                             chosen = findInPool(info.BottomPinList, req, false);
+                        if (chosen == null && sidePool.Count > 0)
+                            chosen = findInPool(sidePool, req, false);
                     }
 
                     if (chosen == null) return false;
                     used.Add(chosen);
                     info.Resolved[req.Key] = chosen.Location;
+                    info.ResolvedDirections[req.Key] = chosen.Direction;
                 }
                 return true;
             }
@@ -1690,7 +1881,10 @@ namespace EplanEngineering.Runtime
                 if (candidates.Length == 0) return null;
 
                 var variants = new List<int> { macroVariant };
-                if (macroVariant != 0) variants.Add(0);
+                for (int v = 0; v < 16; v++)
+                {
+                    if (!variants.Contains(v)) variants.Add(v);
+                }
 
                 foreach (string macroPath in candidates)
                 {
@@ -2003,14 +2197,14 @@ namespace EplanEngineering.Runtime
                 RequireValidArea(c.BottomLeft, c.TopRight);
                 RequirePositive(c.GridMm, "GridMm");
                 if (!Enum.IsDefined(typeof(AcInletSystem), c.System))
-                    throw new ArgumentOutOfRangeException("System", "Select ThreePhaseFiveWire or SinglePhaseThreeWire.");
+                    throw new ArgumentOutOfRangeException("System", "Select ThreePhaseFiveWire, ThreePhaseFourWire, or SinglePhaseThreeWire.");
                 if (!Enum.IsDefined(typeof(AcInletLayoutStyle), c.LayoutStyle))
                     throw new ArgumentOutOfRangeException("LayoutStyle");
 
                 int count = (int)c.System;
-                int poles = c.BreakerPoles == 0 ? (count == 5 ? 3 : 2) : c.BreakerPoles;
-                if (count == 5 && poles != 3)
-                    throw new ArgumentException("ThreePhaseFiveWire inlet requires a 3-pole main breaker (FA3).");
+                int poles = c.BreakerPoles == 0 ? (count >= 4 ? 3 : 2) : c.BreakerPoles;
+                if ((count == 5 || count == 4) && poles != 3)
+                    throw new ArgumentException("Three-phase inlet requires a 3-pole main breaker (FA3).");
                 if (count == 3 && (poles < 1 || poles > 2))
                     throw new ArgumentException("SinglePhaseThreeWire inlet requires a 2-pole (FA2) or 1-pole (FA1) main breaker.");
 
@@ -2106,7 +2300,7 @@ namespace EplanEngineering.Runtime
             {
                 int count = (int)config.System;
                 int peIdx = count - 1;
-                int neutralIdx = count - 2;
+                int neutralIdx = count == 4 ? -1 : count - 2;
                 bool hasUpstream = !String.IsNullOrWhiteSpace(config.UpstreamTag);
                 bool hasCable = !String.IsNullOrWhiteSpace(config.CableTag);
 
@@ -2119,7 +2313,7 @@ namespace EplanEngineering.Runtime
                 if (height < 38 * grid || right - left < 44 * grid)
                     throw new ArgumentException("Main AC inlet needs more frame area; enlarge the frame or adjust margins.");
 
-                // Top staggered horizontal busbars with 16 mm (4*grid) N-to-PE separation so star-source PE cross-refs never hit N.
+                // Top staggered horizontal busbars with 16 mm (4*grid) separation above PE so star-source PE cross-refs never hit N/L3.
                 double busTopY = top - grid;
                 var busYs = new double[count];
                 if (count == 5)
@@ -2129,6 +2323,13 @@ namespace EplanEngineering.Runtime
                     busYs[2] = busTopY - 4 * grid;
                     busYs[3] = busTopY - 7 * grid;
                     busYs[4] = busTopY - 11 * grid;
+                }
+                else if (count == 4)
+                {
+                    busYs[0] = busTopY;
+                    busYs[1] = busTopY - 2 * grid;
+                    busYs[2] = busTopY - 4 * grid;
+                    busYs[3] = busTopY - 8 * grid;
                 }
                 else
                 {
@@ -2165,8 +2366,12 @@ namespace EplanEngineering.Runtime
                 var result = new CircuitBlockResult();
 
                 // Upper-mid main breaker (FA3 / FA2 / FA1)
+                double brkLeftClear = Math.Max(16.0, mainStartX - left - 12.0);
+                string brkDesc = EstimateTextWidthMm(config.BreakerDescription, 1.8) > brkLeftClear
+                    ? WrapTextToWidth(config.BreakerDescription, brkLeftClear, 1.8, 2)
+                    : config.BreakerDescription;
                 var breaker = AddBreaker(page, config.BreakerTag, new PointD(mainStartX, breakerY), poles,
-                    config.BreakerPart, config.BreakerDescription, config.BreakerPins,
+                    config.BreakerPart, brkDesc, config.BreakerPins,
                     pendingArticle: String.IsNullOrWhiteSpace(config.BreakerPart));
                 int[] brkUp, brkDown;
                 ConfigurePoleDevice(breaker, poles, new PointD(mainStartX, breakerY), config.BreakerPins, out brkUp, out brkDown);
@@ -2181,6 +2386,11 @@ namespace EplanEngineering.Runtime
                     double gapN = config.Spd != null ? 4 * grid : 5 * grid;
                     xs[3] = SnapUp(xs[2] + gapN, grid);
                     xs[4] = xs[3] + 2 * grid;
+                }
+                else if (count == 4)
+                {
+                    double gapPe = config.Spd != null ? 4 * grid : 5 * grid;
+                    xs[3] = SnapUp(xs[2] + gapPe, grid);
                 }
                 else
                 {
@@ -2245,7 +2455,7 @@ namespace EplanEngineering.Runtime
 
                     if (i < poles)
                     {
-                        string inWire = count == 5
+                        string inWire = count >= 4
                             ? ("L" + (i + 1).ToString(CultureInfo.InvariantCulture))
                             : (i == 0 ? "L" : "N");
                         string inColor = (count == 3 && i == 1) ? "LBU" : "BK";
@@ -2389,11 +2599,12 @@ namespace EplanEngineering.Runtime
                     }
                 }
 
-                // Bottom supply caption (auto-defaulted to standard TN-S caption when omitted).
+                // Bottom supply caption (auto-defaulted to standard TN-S / 3PE caption when omitted).
                 string supplyCaption = !String.IsNullOrWhiteSpace(config.SupplyCaption)
                     ? config.SupplyCaption.Trim()
-                    : (count == 5 ? "3/N/PE AC380V 50Hz  TN-S" : "1/N/PE AC220V 50Hz  TN-S");
-                var capLbl = AddZoneLabel(page, supplyCaption, new PointD(xs[0] - grid, captionY), 2.2);
+                    : (count == 5 ? "3/N/PE AC380V 50Hz  TN-S" : (count == 4 ? "3/PE AC380V 50Hz" : "1/N/PE AC220V 50Hz  TN-S"));
+                double capH = FitTextHeightMm(supplyCaption, Math.Max(24.0, right - (xs[0] - grid) - 2.0), 2.2, 1.3);
+                var capLbl = AddZoneLabel(page, supplyCaption, new PointD(xs[0] - grid, captionY), capH);
                 capLbl.Justification = G.TextBase.JustificationType.BottomLeft;
 
                 // Left high-voltage R05 warning box (clean border, bold "小心!", 3-segment lightning bolt, warning text).
@@ -2417,7 +2628,7 @@ namespace EplanEngineering.Runtime
             {
                 int count = (int)config.System;
                 int peIdx = count - 1;
-                int neutralIdx = count - 2;
+                int neutralIdx = count == 4 ? -1 : count - 2;
 
                 double grid = config.GridMm;
                 double left = SnapUp(config.BottomLeft.X, grid);
@@ -2442,8 +2653,12 @@ namespace EplanEngineering.Runtime
                 var result = new CircuitBlockResult();
 
                 // Main breaker (FA3 / FA2 / FA1)
+                double tdBrkLeftClear = Math.Max(16.0, mainStartX - left - 12.0);
+                string tdBrkDesc = EstimateTextWidthMm(config.BreakerDescription, 1.8) > tdBrkLeftClear
+                    ? WrapTextToWidth(config.BreakerDescription, tdBrkLeftClear, 1.8, 2)
+                    : config.BreakerDescription;
                 var breaker = AddBreaker(page, config.BreakerTag, new PointD(mainStartX, breakerY), poles,
-                    config.BreakerPart, config.BreakerDescription, config.BreakerPins,
+                    config.BreakerPart, tdBrkDesc, config.BreakerPins,
                     pendingArticle: String.IsNullOrWhiteSpace(config.BreakerPart));
                 int[] brkUp, brkDown;
                 ConfigurePoleDevice(breaker, poles, new PointD(mainStartX, breakerY), config.BreakerPins, out brkUp, out brkDown);
@@ -2636,7 +2851,9 @@ namespace EplanEngineering.Runtime
 
                 if (!String.IsNullOrWhiteSpace(config.SupplyCaption))
                 {
-                    var capLbl = AddZoneLabel(page, config.SupplyCaption.Trim(), new PointD(xs[0] - grid, bottom), 2.0);
+                    string cap = config.SupplyCaption.Trim();
+                    double capH = FitTextHeightMm(cap, Math.Max(24.0, right - (xs[0] - grid) - 2.0), 2.0, 1.25);
+                    var capLbl = AddZoneLabel(page, cap, new PointD(xs[0] - grid, bottom), capH);
                     capLbl.Justification = G.TextBase.JustificationType.BottomLeft;
                 }
 
@@ -2745,14 +2962,13 @@ namespace EplanEngineering.Runtime
                 return SnapUp(floorPitch, grid);
             }
 
-            internal static PlannedAcFeederPage[] PlanAcFeederPages(AcFeederCombConfig config)
+            private static PlannedAcFeederPage[] PlanAcFeederPagesWithRightMargin(AcFeederCombConfig config, double rightMarginMm)
             {
-                ValidateAcFeederComb(config);
                 double grid = config.GridMm;
                 double left = SnapUp(config.BottomLeft.X, grid);
                 double right = SnapDown(config.TopRight.X, grid);
                 double busAreaLeft = left + 8 * grid;
-                double busAreaRight = right - (config.ContinueBusRight ? 8 * grid : 6 * grid);
+                double busAreaRight = right - rightMarginMm;
                 if (busAreaRight <= busAreaLeft)
                     throw new ArgumentException("AC feeder comb frame is too narrow for horizontal bus rails.");
 
@@ -2817,6 +3033,19 @@ namespace EplanEngineering.Runtime
                 return pages.ToArray();
             }
 
+            internal static PlannedAcFeederPage[] PlanAcFeederPages(AcFeederCombConfig config)
+            {
+                ValidateAcFeederComb(config);
+                double grid = config.GridMm;
+                if (config.ContinueBusRight)
+                    return PlanAcFeederPagesWithRightMargin(config, 8 * grid);
+                var initial = PlanAcFeederPagesWithRightMargin(config, 6 * grid);
+                if (initial.Length <= 1)
+                    return initial;
+                // Multi-page feeder pages continue the horizontal busbar right, requiring an 8*grid right margin.
+                return PlanAcFeederPagesWithRightMargin(config, 8 * grid);
+            }
+
             internal static CircuitBlockResult BuildAcFeederComb(Page page, AcFeederCombConfig config)
             {
                 if (page == null) throw new ArgumentNullException("page");
@@ -2856,10 +3085,17 @@ namespace EplanEngineering.Runtime
                 var brkDownPins = new int[config.Branches.Length][];
 
                 // First pass: place all branch breakers and gather exact native pole X positions
+                double colPitch = columns.Length > 1 ? columns[1] - columns[0] : (busAreaRight - busAreaLeft);
                 for (int b = 0; b < config.Branches.Length; b++)
                 {
                     var branch = config.Branches[b];
-                    string desc = branch.Spare ? "备用" : branch.Description;
+                    string rawDesc = branch.Spare ? "备用" : branch.Description;
+                    double brkLeftClear = b == 0
+                        ? Math.Max(14.0, columns[0] - left - 7.0)
+                        : Math.Max(14.0, colPitch - 14.0);
+                    string desc = !String.IsNullOrWhiteSpace(rawDesc) && EstimateTextWidthMm(rawDesc, 1.7) > brkLeftClear
+                        ? WrapTextToWidth(rawDesc, brkLeftClear, 1.7, 2)
+                        : rawDesc;
                     var brk = AddBreaker(page, branch.BreakerTag, new PointD(columns[b], breakerY), branch.Poles,
                         branch.BreakerPart, desc, branch.BreakerPins,
                         pendingArticle: String.IsNullOrWhiteSpace(branch.BreakerPart));
@@ -2922,7 +3158,6 @@ namespace EplanEngineering.Runtime
                 }
 
                 // Place tees/corners on horizontal bus + bottom wire numbers & outgoing interruptions
-                double colPitch = columns.Length > 1 ? columns[1] - columns[0] : (busAreaRight - busAreaLeft);
                 for (int b = 0; b < config.Branches.Length; b++)
                 {
                     var branch = config.Branches[b];
@@ -2980,9 +3215,21 @@ namespace EplanEngineering.Runtime
                     string caption = branch.Spare ? "备用" : branch.Description;
                     if (!String.IsNullOrWhiteSpace(caption))
                     {
-                        var rotation = ShouldRotateLabel90(colPitch, caption.Length);
-                        var text = AddZoneLabel(page, caption, new PointD(poleXs[0] + 1.5, bottom + grid));
-                        if (rotation.Rotate90) text.Rotation = Math.PI / 2.0;
+                        double maxCapW = Math.Max(10.0, colPitch - 4.0);
+                        bool rotate90 = ShouldRotateLabel90(colPitch, caption.Length).Rotate90 ||
+                            EstimateTextWidthMm(caption, 1.9) > maxCapW;
+                        if (rotate90)
+                        {
+                            double maxRotLen = Math.Max(12.0, exitBaseY - (branch.Poles + 1) * grid - (bottom + grid));
+                            double rotH = FitTextHeightMm(caption, maxRotLen, 1.9, 1.2);
+                            var text = AddZoneLabel(page, caption, new PointD(poleXs[0] + 1.5, bottom + grid), rotH);
+                            text.Rotation = Math.PI / 2.0;
+                        }
+                        else
+                        {
+                            double capH = FitTextHeightMm(caption, maxCapW, 2.0, 1.25);
+                            AddZoneLabel(page, caption, new PointD(poleXs[0] + 1.5, bottom + grid), capH);
+                        }
                     }
                 }
 
@@ -3073,15 +3320,18 @@ namespace EplanEngineering.Runtime
                 if (!Enum.IsDefined(typeof(DrivePowerSupplyKind), c.PowerSupply))
                     throw new ArgumentOutOfRangeException("PowerSupply");
 
-                int powerCount = (int)c.PowerSupply;
-                var deviceTags = new List<string> { c.BreakerTag, c.DriveTag, c.CableTag, c.MotorTag };
+                int powerCount = PowerSupplyPoleCount(c.PowerSupply);
+                bool hasBreaker = c.PowerSupply != DrivePowerSupplyKind.DcBus || !String.IsNullOrWhiteSpace(c.BreakerTag);
+                var deviceTags = new List<string> { c.DriveTag, c.CableTag, c.MotorTag };
+                if (hasBreaker) deviceTags.Add(c.BreakerTag);
                 if (!String.IsNullOrWhiteSpace(c.ContactorTag)) deviceTags.Add(c.ContactorTag);
                 if (!String.IsNullOrWhiteSpace(c.StripTag)) deviceTags.Add(c.StripTag);
                 if (c.BrakeResistor != null) deviceTags.Add(c.BrakeResistor.Tag);
                 RequireDistinct(deviceTags.ToArray());
 
-                RequireNames(c.DriveDescription, c.BreakerDescription, c.CableType, c.MotorDescription,
+                RequireNames(c.DriveDescription, c.CableType, c.MotorDescription,
                     c.EarthIncomingNet, c.InputEarthPin);
+                if (hasBreaker) RequireNames(c.BreakerDescription);
                 if (!IsProtective(c.EarthIncomingNet))
                     throw new ArgumentException("EarthIncomingNet must carry a protective earth designation.");
 
@@ -3089,7 +3339,7 @@ namespace EplanEngineering.Runtime
                 RequireList(c.PowerInputPins, powerCount, "PowerInputPins");
                 if (c.PowerIncomingNets.Any(IsProtective) || c.PowerInputPins.Any(IsProtective))
                     throw new ArgumentException("PowerIncomingNets and PowerInputPins must not carry PE; use EarthIncomingNet / InputEarthPin.");
-                CheckBreakerPins(c.BreakerPins, powerCount);
+                if (hasBreaker) CheckBreakerPins(c.BreakerPins, powerCount);
 
                 if (!String.IsNullOrWhiteSpace(c.ContactorTag))
                 {
@@ -3168,7 +3418,7 @@ namespace EplanEngineering.Runtime
                 double sidePad = SnapUp(config.SidePaddingMm, grid);
                 double boxHeight = SnapUp(config.BoxHeightMm, grid);
 
-                int powerCount = (int)config.PowerSupply;
+                int powerCount = PowerSupplyPoleCount(config.PowerSupply);
                 var controls = config.ControlPins ?? new VfdControlPin[0];
                 var networks = config.NetworkPorts ?? new DriveNetworkPort[0];
                 var topControls = controls.Where(p => p.Side == PinEdgeSide.Top).ToArray();
@@ -3302,12 +3552,33 @@ namespace EplanEngineering.Runtime
                 return shifted;
             }
 
+            private static PointD RouteMacroPowerLeadToVertical(Page page, PointD pinPt, PinBase.Directions dir,
+                bool goUp, int laneIndex, int totalLanes, double grid)
+            {
+                if (dir == PinBase.Directions.Left)
+                {
+                    double offset = (totalLanes - laneIndex) * 2 * grid;
+                    var corner = new PointD(pinPt.X - offset, pinPt.Y);
+                    AddCorner(page, corner, true, goUp);
+                    return corner;
+                }
+                if (dir == PinBase.Directions.Right)
+                {
+                    double offset = (laneIndex + 1) * 2 * grid;
+                    var corner = new PointD(pinPt.X + offset, pinPt.Y);
+                    AddCorner(page, corner, false, goUp);
+                    return corner;
+                }
+                return pinPt;
+            }
+
             internal static CircuitBlockResult BuildVfdDrive(Page page, VfdDriveConfig config)
             {
                 if (page == null) throw new ArgumentNullException("page");
                 var geo = PlanVfdBoxGeometry(config);
                 double grid = config.GridMm;
-                int powerCount = (int)config.PowerSupply;
+                int powerCount = PowerSupplyPoleCount(config.PowerSupply);
+                bool hasBreaker = config.PowerSupply != DrivePowerSupplyKind.DcBus || !String.IsNullOrWhiteSpace(config.BreakerTag);
                 bool hasContactor = !String.IsNullOrWhiteSpace(config.ContactorTag);
                 var result = new CircuitBlockResult();
 
@@ -3357,14 +3628,20 @@ namespace EplanEngineering.Runtime
 
                 var vfdTopInPts = new PointD[powerCount];
                 double peInX;
+                PointD peInPt;
+                PinBase.Directions peInDir = PinBase.Directions.Up;
                 var botPowerXs = new double[4];
 
                 if (placedMacro == null)
                 {
                     // Main VFD BoxedDevice with dynamic elastic width
+                    double vfdLeftClear = Math.Max(14.0, boxLeft - config.BottomLeft.X - 7.0);
+                    string vfdDesc = EstimateTextWidthMm(config.DriveDescription, 1.8) > vfdLeftClear
+                        ? WrapTextToWidth(config.DriveDescription, vfdLeftClear, 1.8, 2)
+                        : config.DriveDescription;
                     var vfdBox = AddDeviceBox(page, config.DriveTag,
                         new PointD(boxLeft, boxBottom), new PointD(boxRight, boxTop),
-                        config.DriveDescription, config.DrivePart);
+                        vfdDesc, config.DrivePart);
                     if (String.IsNullOrWhiteSpace(config.DrivePart))
                         MarkPending(vfdBox, config.DriveDescription, new PointD(2, -3));
                     ArrangeLeftLabels(vfdBox, boxLeft - vfdBox.Location.X - 5,
@@ -3379,79 +3656,138 @@ namespace EplanEngineering.Runtime
                         vfdTopInPts[i] = PinPoint(p, 0);
                     }
                     peInX = geo.TopPowerPinXs[powerCount];
+                    peInPt = new PointD(peInX, boxTop);
                     PlaceBoxPin(page, result, config.DriveTag, config.InputEarthPin,
-                        new PointD(peInX, boxTop), true, "vfd.in:" + config.InputEarthPin);
+                        peInPt, true, "vfd.in:" + config.InputEarthPin);
                 }
                 else
                 {
                     for (int i = 0; i < powerCount; i++)
                     {
                         var pt = placedMacro.Resolved["top.in:" + i];
-                        vfdTopInPts[i] = pt;
+                        var dir = GetMacroPinDirection(placedMacro, "top.in:" + i, PinBase.Directions.Up);
                         result.Ports["vfd.in:" + config.PowerInputPins[i]] = pt;
+                        vfdTopInPts[i] = RouteMacroPowerLeadToVertical(page, pt, dir, true, i, powerCount, grid);
                     }
-                    var pePt = placedMacro.Resolved["top.pe"];
-                    peInX = pePt.X;
-                    result.Ports["vfd.in:" + config.InputEarthPin] = pePt;
+                    peInPt = placedMacro.Resolved["top.pe"];
+                    peInDir = GetMacroPinDirection(placedMacro, "top.pe", PinBase.Directions.Up);
+                    result.Ports["vfd.in:" + config.InputEarthPin] = peInPt;
+                    if (peInDir == PinBase.Directions.Left || peInDir == PinBase.Directions.Right)
+                        peInPt = RouteMacroPowerLeadToVertical(page, peInPt, peInDir, true, powerCount, powerCount + 1, grid);
+                    peInX = peInPt.X;
                 }
 
                 result.Ports["drive.box.left"] = new PointD(boxLeft, boxBottom);
                 result.Ports["drive.box.right"] = new PointD(boxRight, boxTop);
 
-                // Upstream breaker (+ optional contactor)
+                // Upstream breaker (+ optional contactor), or direct DC-bus feed when PowerSupply == DcBus without breaker
                 double breakerY = boxTop + (hasContactor ? 11 : 6) * grid;
-                var breaker = AddBreaker(page, config.BreakerTag, new PointD(vfdTopInPts[0].X, breakerY),
-                    powerCount, config.BreakerPart, config.BreakerDescription, config.BreakerPins,
-                    pendingArticle: String.IsNullOrWhiteSpace(config.BreakerPart));
-                int[] brkUp, brkDown;
-                ConfigurePoleDevice(breaker, powerCount, new PointD(vfdTopInPts[0].X, breakerY),
-                    config.BreakerPins, out brkUp, out brkDown);
-                ArrangeLeftLabels(breaker, boxLeft - breaker.Location.X - 5, 4);
-                result.Functions.Add(breaker);
-
-                // Incoming phase & PE interruption references above breaker
                 double refTopY = breakerY + 6 * grid;
-                for (int i = 0; i < powerCount; i++)
+                if (hasBreaker)
                 {
-                    var upPt = PinPoint(breaker, brkUp[i]);
-                    double ry = refTopY - i * 2 * grid;
-                    if (ry <= upPt.Y + grid) ry = upPt.Y + 2 * grid + (powerCount - 1 - i) * grid;
-                    PlaceReference(page, result, "in.phase." + (i + 1), config.PowerIncomingNets[i],
-                        new PointD(upPt.X, ry), PinBase.Directions.Up);
-                    AddWireNumber(page, config.PowerIncomingNets[i], new PointD(upPt.X, (upPt.Y + ry) / 2.0));
-                }
-                PlaceReference(page, result, "in.PE", config.EarthIncomingNet,
-                    new PointD(peInX, refTopY), PinBase.Directions.Up);
-                AddWireNumber(page, config.EarthIncomingNet, new PointD(peInX, breakerY), "GNYE");
+                    double brkLeftClear = Math.Max(14.0, boxLeft - config.BottomLeft.X - 7.0);
+                    string brkDesc = EstimateTextWidthMm(config.BreakerDescription, 1.8) > brkLeftClear
+                        ? WrapTextToWidth(config.BreakerDescription, brkLeftClear, 1.8, 2)
+                        : config.BreakerDescription;
+                    var breaker = AddBreaker(page, config.BreakerTag, new PointD(vfdTopInPts[0].X, breakerY),
+                        powerCount, config.BreakerPart, brkDesc, config.BreakerPins,
+                        pendingArticle: String.IsNullOrWhiteSpace(config.BreakerPart));
+                    int[] brkUp, brkDown;
+                    ConfigurePoleDevice(breaker, powerCount, new PointD(vfdTopInPts[0].X, breakerY),
+                        config.BreakerPins, out brkUp, out brkDown);
+                    ArrangeLeftLabels(breaker, boxLeft - breaker.Location.X - 5, 4);
+                    result.Functions.Add(breaker);
 
-                var brkOutPts = brkDown.Select(idx => PinPoint(breaker, idx)).ToArray();
-                if (hasContactor)
-                {
-                    double kmY = boxTop + 5 * grid;
-                    PointD[] kmInPts, kmOutPts;
-                    PlacePowerContactor(page, result, config.ContactorTag, config.ContactorMainPins, powerCount,
-                        new PointD(vfdTopInPts[0].X, kmY), boxLeft - 5, out kmInPts, out kmOutPts);
-                    FanLanes(page, brkOutPts, kmInPts);
-                    FanLanes(page, kmOutPts, vfdTopInPts);
+                    // Incoming phase & PE interruption references above breaker
+                    for (int i = 0; i < powerCount; i++)
+                    {
+                        var upPt = PinPoint(breaker, brkUp[i]);
+                        double ry = refTopY - i * 2 * grid;
+                        if (ry <= upPt.Y + grid) ry = upPt.Y + 2 * grid + (powerCount - 1 - i) * grid;
+                        PlaceReference(page, result, "in.phase." + (i + 1), config.PowerIncomingNets[i],
+                            new PointD(upPt.X, ry), PinBase.Directions.Up);
+                        AddWireNumber(page, config.PowerIncomingNets[i], new PointD(upPt.X, (upPt.Y + ry) / 2.0));
+                    }
+                    PlaceReference(page, result, "in.PE", config.EarthIncomingNet,
+                        new PointD(peInX, refTopY), PinBase.Directions.Up);
+                    AddWireNumber(page, config.EarthIncomingNet, new PointD(peInX, breakerY), "GNYE");
 
-                    // Contactor coil to the right of VFD box
-                    double coilX = boxRight + 6 * grid;
-                    double coilY = boxTop + 6 * grid;
-                    var coil = AddCoil(page, config.ContactorTag, new PointD(coilX, coilY),
-                        "变频器进线接触器线圈", config.ContactorPart);
-                    if (String.IsNullOrWhiteSpace(config.ContactorPart))
-                        MarkPending(coil, "变频器进线接触器线圈", new PointD(6, -4));
-                    ConfigureVerticalTwoPin(coil, config.ContactorCoilPins, new PointD(coilX, coilY));
-                    ArrangeLeftLabels(coil, -6, 4);
-                    result.Functions.Add(coil);
-                    PlaceReference(page, result, "km.coil.cmd", config.ContactorCoilCommandNet,
-                        new PointD(coilX, coilY + 6 * grid), PinBase.Directions.Up);
-                    PlaceReference(page, result, "km.coil.ret", config.ContactorCoilReturnNet,
-                        new PointD(coilX, coilY - 6 * grid), PinBase.Directions.Down);
+                    var brkOutPts = brkDown.Select(idx => PinPoint(breaker, idx)).ToArray();
+                    if (hasContactor)
+                    {
+                        double kmY = boxTop + 5 * grid;
+                        PointD[] kmInPts, kmOutPts;
+                        PlacePowerContactor(page, result, config.ContactorTag, config.ContactorMainPins, powerCount,
+                            new PointD(vfdTopInPts[0].X, kmY), boxLeft - 5, out kmInPts, out kmOutPts);
+                        FanLanes(page, brkOutPts, kmInPts);
+                        FanLanes(page, kmOutPts, vfdTopInPts);
+
+                        // Contactor coil to the right of VFD box
+                        double coilX = boxRight + 6 * grid;
+                        double coilY = boxTop + 6 * grid;
+                        var coil = AddCoil(page, config.ContactorTag, new PointD(coilX, coilY),
+                            "变频器进线接触器线圈", config.ContactorPart);
+                        if (String.IsNullOrWhiteSpace(config.ContactorPart))
+                            MarkPending(coil, "变频器进线接触器线圈", new PointD(6, -4));
+                        ConfigureVerticalTwoPin(coil, config.ContactorCoilPins, new PointD(coilX, coilY));
+                        ArrangeLeftLabels(coil, -6, 4);
+                        result.Functions.Add(coil);
+                        PlaceReference(page, result, "km.coil.cmd", config.ContactorCoilCommandNet,
+                            new PointD(coilX, coilY + 6 * grid), PinBase.Directions.Up);
+                        PlaceReference(page, result, "km.coil.ret", config.ContactorCoilReturnNet,
+                            new PointD(coilX, coilY - 6 * grid), PinBase.Directions.Down);
+                    }
+                    else
+                    {
+                        FanLanes(page, brkOutPts, vfdTopInPts);
+                    }
                 }
                 else
                 {
-                    FanLanes(page, brkOutPts, vfdTopInPts);
+                    if (hasContactor)
+                    {
+                        double kmY = boxTop + 5 * grid;
+                        PointD[] kmInPts, kmOutPts;
+                        PlacePowerContactor(page, result, config.ContactorTag, config.ContactorMainPins, powerCount,
+                            new PointD(vfdTopInPts[0].X, kmY), boxLeft - 5, out kmInPts, out kmOutPts);
+                        FanLanes(page, kmOutPts, vfdTopInPts);
+                        for (int i = 0; i < powerCount; i++)
+                        {
+                            double ry = kmInPts[i].Y + (6 - i * 2) * grid;
+                            if (ry <= kmInPts[i].Y + grid) ry = kmInPts[i].Y + 2 * grid;
+                            PlaceReference(page, result, "in.phase." + (i + 1), config.PowerIncomingNets[i],
+                                new PointD(kmInPts[i].X, ry), PinBase.Directions.Up);
+                            AddWireNumber(page, config.PowerIncomingNets[i], new PointD(kmInPts[i].X, (kmInPts[i].Y + ry) / 2.0));
+                        }
+                        double coilX = boxRight + 6 * grid;
+                        double coilY = boxTop + 6 * grid;
+                        var coil = AddCoil(page, config.ContactorTag, new PointD(coilX, coilY),
+                            "变频器进线接触器线圈", config.ContactorPart);
+                        if (String.IsNullOrWhiteSpace(config.ContactorPart))
+                            MarkPending(coil, "变频器进线接触器线圈", new PointD(6, -4));
+                        ConfigureVerticalTwoPin(coil, config.ContactorCoilPins, new PointD(coilX, coilY));
+                        ArrangeLeftLabels(coil, -6, 4);
+                        result.Functions.Add(coil);
+                        PlaceReference(page, result, "km.coil.cmd", config.ContactorCoilCommandNet,
+                            new PointD(coilX, coilY + 6 * grid), PinBase.Directions.Up);
+                        PlaceReference(page, result, "km.coil.ret", config.ContactorCoilReturnNet,
+                            new PointD(coilX, coilY - 6 * grid), PinBase.Directions.Down);
+                    }
+                    else
+                    {
+                        for (int i = 0; i < powerCount; i++)
+                        {
+                            double ry = boxTop + (8 - i * 2) * grid;
+                            if (ry <= vfdTopInPts[i].Y + 2 * grid) ry = vfdTopInPts[i].Y + 4 * grid;
+                            PlaceReference(page, result, "in.phase." + (i + 1), config.PowerIncomingNets[i],
+                                new PointD(vfdTopInPts[i].X, ry), PinBase.Directions.Up);
+                            AddWireNumber(page, config.PowerIncomingNets[i], new PointD(vfdTopInPts[i].X, (vfdTopInPts[i].Y + ry) / 2.0));
+                        }
+                    }
+                    double peRefY = boxTop + 8 * grid;
+                    PlaceReference(page, result, "in.PE", config.EarthIncomingNet,
+                        new PointD(peInX, peRefY), PinBase.Directions.Up);
+                    AddWireNumber(page, config.EarthIncomingNet, new PointD(peInX, (peInPt.Y + peRefY) / 2.0), "GNYE");
                 }
 
                 // Optional braking resistor
@@ -3500,9 +3836,11 @@ namespace EplanEngineering.Runtime
                 else
                 {
                     for (int i = 0; i < topCtrls.Length; i++)
-                        WireControlPinFromPoint(page, result, topCtrls[i], placedMacro.Resolved["top.ctrl:" + i], true, 6 * grid, config.ControlPinPitchMm);
+                        WireControlPinFromPoint(page, result, topCtrls[i], placedMacro.Resolved["top.ctrl:" + i], true, 6 * grid, config.ControlPinPitchMm,
+                            GetMacroPinDirection(placedMacro, "top.ctrl:" + i, PinBase.Directions.Up));
                     for (int i = 0; i < botCtrls.Length; i++)
-                        WireControlPinFromPoint(page, result, botCtrls[i], placedMacro.Resolved["bot.ctrl:" + i], false, 6 * grid, config.ControlPinPitchMm);
+                        WireControlPinFromPoint(page, result, botCtrls[i], placedMacro.Resolved["bot.ctrl:" + i], false, 6 * grid, config.ControlPinPitchMm,
+                            GetMacroPinDirection(placedMacro, "bot.ctrl:" + i, PinBase.Directions.Down));
                 }
 
                 // Optional bus network ports (Top & Bottom)
@@ -3513,7 +3851,8 @@ namespace EplanEngineering.Runtime
                             new PointD(geo.TopNetworkPinXs[i], boxTop), 6 * grid, "vfd.net.top:" + topNets[i].PortPin);
                     else
                         WireNetworkPortFromPoint(page, result, topNets[i], placedMacro.Resolved["top.net:" + i],
-                            6 * grid, "vfd.net.top:" + topNets[i].PortPin);
+                            6 * grid, "vfd.net.top:" + topNets[i].PortPin,
+                            GetMacroPinDirection(placedMacro, "top.net:" + i, PinBase.Directions.Up));
                 }
                 for (int i = 0; i < botNets.Length; i++)
                 {
@@ -3522,7 +3861,8 @@ namespace EplanEngineering.Runtime
                             new PointD(geo.BottomNetworkPinXs[i], boxBottom), 6 * grid, "vfd.net.bot:" + botNets[i].PortPin);
                     else
                         WireNetworkPortFromPoint(page, result, botNets[i], placedMacro.Resolved["bot.net:" + i],
-                            6 * grid, "vfd.net.bot:" + botNets[i].PortPin);
+                            6 * grid, "vfd.net.bot:" + botNets[i].PortPin,
+                            GetMacroPinDirection(placedMacro, "bot.net:" + i, PinBase.Directions.Down));
                 }
 
                 // Bottom motor power output pins (U, V, W, PE)
@@ -3537,8 +3877,10 @@ namespace EplanEngineering.Runtime
                     else
                     {
                         var pt = placedMacro.Resolved["bot.out:" + i];
+                        var dir = GetMacroPinDirection(placedMacro, "bot.out:" + i, PinBase.Directions.Down);
                         result.Ports["vfd.out:" + config.PowerOutputPins[i]] = pt;
-                        botPowerXs[i] = pt.X;
+                        var routed = RouteMacroPowerLeadToVertical(page, pt, dir, false, i, 4, grid);
+                        botPowerXs[i] = routed.X;
                     }
                 }
 
@@ -3649,21 +3991,45 @@ namespace EplanEngineering.Runtime
             }
 
             private static void WireControlPinFromPoint(Page page, CircuitBlockResult result,
-                VfdControlPin ctrl, PointD pinPos, bool isTop, double leadLength, double pitchMm)
+                VfdControlPin ctrl, PointD pinPos, bool isTop, double leadLength, double pitchMm,
+                PinBase.Directions? pinDir = null)
             {
+                PinBase.Directions dir = pinDir.HasValue
+                    ? pinDir.Value
+                    : (isTop ? PinBase.Directions.Up : PinBase.Directions.Down);
                 result.Ports["ctrl:" + ctrl.Pin] = pinPos;
-                double refY = isTop ? pinPos.Y + leadLength : pinPos.Y - leadLength;
                 string color = !String.IsNullOrWhiteSpace(ctrl.WireColor)
                     ? ctrl.WireColor : StandardWireColor(ctrl.SignalNet);
+                if (dir == PinBase.Directions.Left || dir == PinBase.Directions.Right)
+                {
+                    double refX = dir == PinBase.Directions.Left ? pinPos.X - leadLength : pinPos.X + leadLength;
+                    PlaceHorizontalWireLabel(page, ctrl.SignalNet, new PointD((pinPos.X + refX) / 2.0, pinPos.Y), color);
+                    PlaceReference(page, result, "ctrl.ref:" + ctrl.Pin, ctrl.SignalNet, new PointD(refX, pinPos.Y),
+                        dir, ctrl.IsStarSource);
+                    if (!String.IsNullOrWhiteSpace(ctrl.Description))
+                    {
+                        double descH = FitTextHeightMm(ctrl.Description, Math.Max(8.0, leadLength - 2.0), 1.6, 1.15);
+                        var text = AddZoneLabel(page, ctrl.Description,
+                            new PointD(dir == PinBase.Directions.Left ? pinPos.X - 2.0 : pinPos.X + 2.0, pinPos.Y - 1.5), descH);
+                        text.Justification = dir == PinBase.Directions.Left
+                            ? G.TextBase.JustificationType.TopRight : G.TextBase.JustificationType.TopLeft;
+                    }
+                    return;
+                }
+                bool goUp = dir == PinBase.Directions.Up;
+                double refY = goUp ? pinPos.Y + leadLength : pinPos.Y - leadLength;
                 AddWireNumber(page, ctrl.SignalNet, new PointD(pinPos.X, (pinPos.Y + refY) / 2.0), color);
                 PlaceReference(page, result, "ctrl.ref:" + ctrl.Pin, ctrl.SignalNet, new PointD(pinPos.X, refY),
-                    isTop ? PinBase.Directions.Up : PinBase.Directions.Down, ctrl.IsStarSource);
+                    dir, ctrl.IsStarSource);
                 if (!String.IsNullOrWhiteSpace(ctrl.Description))
                 {
-                    var rot = ShouldRotateLabel90(pitchMm, ctrl.Description.Length);
+                    bool rotate90 = ShouldRotateLabel90(pitchMm, ctrl.Description.Length).Rotate90 ||
+                        EstimateTextWidthMm(ctrl.Description, 1.8) > Math.Max(6.0, pitchMm - 2.0);
+                    double maxW = rotate90 ? Math.Max(8.0, leadLength - 2.0) : Math.Max(6.0, pitchMm - 2.0);
+                    double descH = FitTextHeightMm(ctrl.Description, maxW, 1.8, 1.15);
                     var text = AddZoneLabel(page, ctrl.Description,
-                        new PointD(pinPos.X + 1.5, isTop ? pinPos.Y + 2 : pinPos.Y - 2));
-                    if (rot.Rotate90) text.Rotation = Math.PI / 2.0;
+                        new PointD(pinPos.X + 1.5, goUp ? pinPos.Y + 2 : pinPos.Y - 2), descH);
+                    if (rotate90) text.Rotation = Math.PI / 2.0;
                 }
             }
 
@@ -3697,8 +4063,10 @@ namespace EplanEngineering.Runtime
                 if (!Enum.IsDefined(typeof(DrivePowerSupplyKind), c.PowerSupply))
                     throw new ArgumentOutOfRangeException("PowerSupply");
 
-                int powerCount = (int)c.PowerSupply;
-                var tags = new List<string> { c.BreakerTag, c.DriveTag, c.PowerCableTag, c.MotorTag };
+                int powerCount = PowerSupplyPoleCount(c.PowerSupply);
+                bool hasBreaker = c.PowerSupply != DrivePowerSupplyKind.DcBus || !String.IsNullOrWhiteSpace(c.BreakerTag);
+                var tags = new List<string> { c.DriveTag, c.PowerCableTag, c.MotorTag };
+                if (hasBreaker) tags.Add(c.BreakerTag);
                 if (!String.IsNullOrWhiteSpace(c.ControlBreakerTag)) tags.Add(c.ControlBreakerTag);
                 if (c.Brake != null)
                 {
@@ -3714,8 +4082,9 @@ namespace EplanEngineering.Runtime
                 }
                 RequireDistinct(tags.ToArray());
 
-                RequireNames(c.DriveDescription, c.BreakerDescription, c.PowerCableType, c.MotorDescription,
+                RequireNames(c.DriveDescription, c.PowerCableType, c.MotorDescription,
                     c.EarthIncomingNet, c.InputEarthPin);
+                if (hasBreaker) RequireNames(c.BreakerDescription);
                 if (!IsProtective(c.EarthIncomingNet))
                     throw new ArgumentException("Servo EarthIncomingNet must carry protective earth.");
 
@@ -3723,7 +4092,7 @@ namespace EplanEngineering.Runtime
                 RequireList(c.PowerInputPins, powerCount, "PowerInputPins");
                 if (c.PowerIncomingNets.Any(IsProtective) || c.PowerInputPins.Any(IsProtective))
                     throw new ArgumentException("Servo power input poles must not carry PE.");
-                CheckBreakerPins(c.BreakerPins, powerCount);
+                if (hasBreaker) CheckBreakerPins(c.BreakerPins, powerCount);
 
                 var topPins = new List<string>(c.PowerInputPins);
                 topPins.Add(c.InputEarthPin);
@@ -3860,7 +4229,7 @@ namespace EplanEngineering.Runtime
                 double sectionGap = SnapUp(config.SectionGapMm, grid);
                 double sidePad = SnapUp(config.SidePaddingMm, grid);
                 double boxHeight = SnapUp(config.BoxHeightMm, grid);
-                int powerCount = (int)config.PowerSupply;
+                int powerCount = PowerSupplyPoleCount(config.PowerSupply);
 
                 bool hasCtrlPower = config.ControlPowerPins != null && config.ControlPowerPins.Length == 2;
                 bool hasBrakeCmd = config.Brake != null && config.Brake.DriveBrakeCommandPins != null &&
@@ -4011,120 +4380,169 @@ namespace EplanEngineering.Runtime
                 };
             }
 
-            private static void DrawR05ServoPartitionRow(Page page, double innerLeft, double innerRight,
-                double bandBottom, double bandTop, bool isTopBand, string[] titles, double[] suggestedSplits)
+            private sealed class ServoPartitionSpec
             {
-                double gapX = 2.5;
-                double avail = innerRight - innerLeft - 3 * gapX;
-                if (avail < 80.0) return;
+                public string Title;
+                public double MinX;
+                public double MaxX;
+            }
 
-                double minCol = Math.Min(24.0, avail / 4.5);
-                var edges = new double[5];
-                edges[0] = innerLeft;
-                edges[4] = innerRight;
-                double prev = innerLeft;
-                for (int k = 0; k < 3; k++)
+            private static string DeriveServoNetworkCaption(DriveNetworkPort[] ports)
+            {
+                if (ports == null || ports.Length == 0) return "Network";
+                var parts = new List<string>();
+                foreach (var p in ports)
                 {
-                    double minAllow = prev + minCol;
-                    double maxAllow = innerRight - (3 - k) * (minCol + gapX);
-                    double raw = (suggestedSplits != null && k < suggestedSplits.Length)
-                        ? suggestedSplits[k]
-                        : (innerLeft + (k + 1) * (avail / 4.0) + k * gapX);
-                    double split = Math.Max(minAllow, Math.Min(maxAllow, raw));
-                    edges[k + 1] = split;
-                    prev = split + gapX;
+                    if (p == null) continue;
+                    if (!String.IsNullOrWhiteSpace(p.Description)) parts.Add(p.Description);
+                    if (!String.IsNullOrWhiteSpace(p.PeerNet)) parts.Add(p.PeerNet);
+                    if (!String.IsNullOrWhiteSpace(p.CableType)) parts.Add(p.CableType);
+                    if (!String.IsNullOrWhiteSpace(p.PortPin)) parts.Add(p.PortPin);
+                }
+                string combined = String.Join(" ", parts.ToArray()).ToUpperInvariant();
+                if (combined.Contains("ETHERCAT") || combined.Contains("ECAT")) return "EtherCAT";
+                if (combined.Contains("PROFINET") || Regex.IsMatch(combined, @"(?:^|[^A-Z0-9])PN(?:[^A-Z0-9]|$)", RegexOptions.CultureInvariant))
+                    return "Profinet";
+                if (combined.Contains("CANOPEN") || Regex.IsMatch(combined, @"(?:^|[^A-Z0-9])CAN(?:[^A-Z0-9]|$)", RegexOptions.CultureInvariant))
+                    return "CANopen";
+                if (combined.Contains("MODBUS") || combined.Contains("RS485") || combined.Contains("RS-485"))
+                    return "Modbus / RS485";
+                if (combined.Contains("MECHATROLINK") || combined.Contains("MLINK"))
+                    return "MECHATROLINK";
+                if (combined.Contains("CCLINK") || combined.Contains("CC-LINK"))
+                    return "CC-Link IE";
+                if (combined.Contains("EIP") || combined.Contains("ETHERNET") || combined.Contains("ETH"))
+                    return "Ethernet";
+                return "Network";
+            }
+
+            private static void DrawDynamicServoPartitionRow(Page page, double innerLeft, double innerRight,
+                double bandBottom, double bandTop, bool isTopBand, List<ServoPartitionSpec> groups, bool stretchFullWidth)
+            {
+                if (groups == null || groups.Count == 0) return;
+                double gapX = 2.5;
+                int n = groups.Count;
+                var lefts = new double[n];
+                var rights = new double[n];
+
+                if (n == 1)
+                {
+                    lefts[0] = (groups[0].MinX - innerLeft <= 14.0)
+                        ? innerLeft : Math.Max(innerLeft, groups[0].MinX - 5.0);
+                    double minW = Math.Min(innerRight - lefts[0],
+                        Math.Max(20.0, EstimateTextWidthMm(groups[0].Title, 1.45) + 6.0));
+                    double natR = Math.Max(groups[0].MaxX + 5.0, lefts[0] + minW);
+                    rights[0] = (stretchFullWidth || innerRight - natR <= 12.0)
+                        ? innerRight : Math.Min(innerRight, natR);
+                }
+                else
+                {
+                    lefts[0] = (groups[0].MinX - innerLeft <= 14.0)
+                        ? innerLeft : Math.Max(innerLeft, groups[0].MinX - 5.0);
+                    for (int k = 0; k < n - 1; k++)
+                    {
+                        double mid = (groups[k].MaxX + groups[k + 1].MinX) / 2.0;
+                        rights[k] = Math.Max(lefts[k] + 8.0, mid - gapX / 2.0);
+                        lefts[k + 1] = Math.Min(innerRight - 8.0, mid + gapX / 2.0);
+                    }
+                    double minLastW = Math.Max(18.0, EstimateTextWidthMm(groups[n - 1].Title, 1.45) + 5.0);
+                    double natLastR = Math.Max(groups[n - 1].MaxX + 5.0, lefts[n - 1] + minLastW);
+                    rights[n - 1] = (stretchFullWidth || innerRight - natLastR <= 16.0)
+                        ? innerRight : Math.Min(innerRight, natLastR);
                 }
 
-                for (int i = 0; i < 4; i++)
+                for (int i = 0; i < n; i++)
                 {
-                    double x0 = (i == 0) ? edges[0] : (edges[i] + gapX);
-                    double x1 = edges[i + 1];
-                    if (x1 - x0 < 14.0) continue;
+                    double x0 = Math.Max(innerLeft, lefts[i]);
+                    double x1 = Math.Min(innerRight, rights[i]);
+                    if (x1 - x0 < 10.0) continue;
                     var sub = new G.Rectangle();
                     sub.Create(page);
                     sub.SetArea(new PointD(x0, bandBottom), new PointD(x1, bandTop));
                     sub.Pen = new G.Pen(0, 0, 1.0, 0.18, sub.Pen.LineEndType);
 
-                    double titleW = x1 - x0 - 3.0;
-                    double titleH = Math.Min(1.55, Math.Max(1.05, titleW / Math.Max(8.0, titles[i].Length * 0.72)));
+                    double titleW = Math.Max(6.0, x1 - x0 - 2.5);
+                    double titleH = FitTextHeightMm(groups[i].Title, titleW, 1.55, 0.95);
                     double textY = isTopBand ? (bandBottom + 1.3) : (bandTop - 1.3);
-                    var lbl = AddZoneLabel(page, titles[i], new PointD((x0 + x1) / 2.0, textY), titleH);
+                    var lbl = AddZoneLabel(page, groups[i].Title, new PointD((x0 + x1) / 2.0, textY), titleH);
                     lbl.Justification = isTopBand
                         ? G.TextBase.JustificationType.BottomCenter
                         : G.TextBase.JustificationType.TopCenter;
                 }
             }
 
-            private static void DrawR05ServoPartitionFrames(Page page, double boxLeft, double boxBottom,
-                double boxRight, double boxTop, double[] topPowerXs, double[] botPowerXs, double[] botEncXs)
+            private static void DrawDynamicServoPartitionFrames(Page page, double boxLeft, double boxBottom,
+                double boxRight, double boxTop,
+                List<ServoPartitionSpec> topGroups, List<ServoPartitionSpec> botGroups, bool stretchFullWidth)
             {
                 double w = boxRight - boxLeft;
                 double h = boxTop - boxBottom;
-                if (w < 110.0 || h < 28.0) return;
+                if (w < 32.0 || h < 28.0) return;
 
                 double padX = 2.0;
                 double padY = 1.6;
                 double subH = Math.Min(11.0, Math.Max(8.0, h * 0.27));
                 double innerLeft = boxLeft + padX;
                 double innerRight = boxRight - padX;
-                double avail = innerRight - innerLeft;
 
-                double topPowerEnd = (topPowerXs != null && topPowerXs.Length > 0)
-                    ? Math.Max(innerLeft + avail * 0.24, topPowerXs.Max() + 5.0)
-                    : (innerLeft + avail * 0.25);
-                double topRem = Math.Max(60.0, innerRight - topPowerEnd);
-                var topSplits = new[]
-                {
-                    topPowerEnd,
-                    topPowerEnd + topRem * 0.34,
-                    topPowerEnd + topRem * 0.68
-                };
-                DrawR05ServoPartitionRow(page, innerLeft, innerRight, boxTop - padY - subH, boxTop - padY, true,
-                    new[] { "POWER", "Servo Bus bar/Brake", "Control / Pulse IN", "Profinet" }, topSplits);
+                DrawDynamicServoPartitionRow(page, innerLeft, innerRight,
+                    boxTop - padY - subH, boxTop - padY, true, topGroups, stretchFullWidth);
+                DrawDynamicServoPartitionRow(page, innerLeft, innerRight,
+                    boxBottom + padY, boxBottom + padY + subH, false, botGroups, stretchFullWidth);
+            }
 
-                double botPowerEnd = (botPowerXs != null && botPowerXs.Length > 0)
-                    ? Math.Max(innerLeft + avail * 0.25, botPowerXs.Max() + 5.0)
-                    : (innerLeft + avail * 0.26);
-                double botEncEnd = (botEncXs != null && botEncXs.Length > 0)
-                    ? Math.Max(botPowerEnd + avail * 0.22, botEncXs.Max() + 5.0)
-                    : (botPowerEnd + Math.Max(30.0, (innerRight - botPowerEnd) * 0.34));
-                double botMid = botEncEnd + Math.Max(26.0, (innerRight - botEncEnd) * 0.5);
-                var botSplits = new[] { botPowerEnd, botEncEnd, botMid };
-                DrawR05ServoPartitionRow(page, innerLeft, innerRight, boxBottom + padY, boxBottom + padY + subH, false,
-                    new[] { "MOTOR", "Encoder", "Digital Out", "STO Function Terminal" }, botSplits);
+            private static int CountWrappedLines(string text)
+            {
+                if (String.IsNullOrEmpty(text)) return 1;
+                string normalized = text.Replace("\r\n", "\n").Replace('\r', '\n');
+                int count = 1;
+                for (int i = 0; i < normalized.Length; i++)
+                    if (normalized[i] == '\n') count++;
+                return count;
+            }
+
+            private static string ShortVisibleTagOrShort(string fullTag)
+            {
+                if (String.IsNullOrWhiteSpace(fullTag)) return "";
+                string trimmed = fullTag.Trim();
+                int plus = trimmed.IndexOf('+');
+                if (plus >= 0) return trimmed.Substring(plus);
+                return ShortTagOnly(trimmed);
             }
 
             private static string[] BuildDefaultServoHarnessNotes(ServoDriveConfig config)
             {
                 var lines = new List<string>();
-                lines.Add("1. 主电源与电机动力: " + String.Join("/", config.PowerInputPins) + "/" + config.InputEarthPin +
+                int idx = 1;
+                lines.Add(idx.ToString(CultureInfo.InvariantCulture) + ". 主电源与电机动力: " +
+                    String.Join("/", config.PowerInputPins) + "/" + config.InputEarthPin +
                     " -> " + String.Join("/", config.MotorOutputPins) + " (" + config.PowerCableType + ")");
+                idx++;
                 if (config.Encoder != null)
                 {
-                    lines.Add("2. 编码器反馈线束: " + ShortTagOnly(config.Encoder.CableTag) + " " + config.Encoder.CableType +
+                    lines.Add(idx.ToString(CultureInfo.InvariantCulture) + ". 编码器反馈线束: " +
+                        ShortTagOnly(config.Encoder.CableTag) + " " + config.Encoder.CableType +
                         " (" + String.Join("/", config.Encoder.DrivePins) + ")");
-                }
-                else
-                {
-                    lines.Add("2. 编码器与反馈回路: 按本轴驱动订货核对屏蔽及针脚定义");
+                    idx++;
                 }
                 if (config.Sto != null)
                 {
-                    lines.Add("3. 双通道STO安全关断: " + config.Sto.Channel1Pin + "(" + config.Sto.Channel1Net + ") / " +
+                    lines.Add(idx.ToString(CultureInfo.InvariantCulture) + ". 双通道STO安全关断: " +
+                        config.Sto.Channel1Pin + "(" + config.Sto.Channel1Net + ") / " +
                         config.Sto.Channel2Pin + "(" + config.Sto.Channel2Net + ")");
-                }
-                else
-                {
-                    lines.Add("3. 安全与使能联锁: 核对急停回路及驱动使能信号");
+                    idx++;
                 }
                 if (config.Brake != null)
                 {
-                    lines.Add("4. 24V抱闸控制: " + ShortTagOnly(config.Brake.RelayTag) +
+                    lines.Add(idx.ToString(CultureInfo.InvariantCulture) + ". 24V抱闸控制: " +
+                        ShortTagOnly(config.Brake.RelayTag) +
                         " (" + config.Brake.BrakeSupplyNet + "/" + config.Brake.BrakeReturnNet + ")");
                 }
                 else
                 {
-                    lines.Add("4. 屏蔽与接地: 动力及编码器屏蔽层两端360°可靠接地");
+                    string shieldScope = config.Encoder != null ? "动力及编码器屏蔽层" : "动力屏蔽层";
+                    lines.Add(idx.ToString(CultureInfo.InvariantCulture) + ". 屏蔽与接地: " +
+                        shieldScope + "两端360°可靠接地");
                 }
                 return lines.ToArray();
             }
@@ -4134,7 +4552,8 @@ namespace EplanEngineering.Runtime
                 if (page == null) throw new ArgumentNullException("page");
                 var geo = PlanServoBoxGeometry(config);
                 double grid = config.GridMm;
-                int powerCount = (int)config.PowerSupply;
+                int powerCount = PowerSupplyPoleCount(config.PowerSupply);
+                bool hasBreaker = config.PowerSupply != DrivePowerSupplyKind.DcBus || !String.IsNullOrWhiteSpace(config.BreakerTag);
                 var result = new CircuitBlockResult();
 
                 var aux = config.AuxControlPins ?? new VfdControlPin[0];
@@ -4225,6 +4644,25 @@ namespace EplanEngineering.Runtime
                         macroMinBottom, macroMaxTop, grid);
                 }
 
+                int activeTopGroups = 1
+                    + (geo.TopControlPowerPinXs.Length > 0 ? 1 : 0)
+                    + (geo.TopStoPinXs.Length > 0 ? 1 : 0)
+                    + (geo.TopControlPinXs.Length > 0 ? 1 : 0)
+                    + (geo.TopNetworkPinXs.Length > 0 ? 1 : 0);
+                int activeBotGroups = (geo.BottomBrakeCommandPinXs.Length > 0 ? 1 : 0)
+                    + 1
+                    + (geo.BottomEncoderPinXs.Length > 0 ? 1 : 0)
+                    + (geo.BottomStoPinXs.Length > 0 ? 1 : 0)
+                    + (geo.BottomControlPinXs.Length > 0 ? 1 : 0)
+                    + (geo.BottomNetworkPinXs.Length > 0 ? 1 : 0);
+                bool fullFeaturePartition = activeTopGroups >= 4 && activeBotGroups >= 4;
+
+                string[] resolvedNoteLines = (config.HarnessCheckNotes != null && config.HarnessCheckNotes.Any(l => !String.IsNullOrWhiteSpace(l)))
+                    ? config.HarnessCheckNotes
+                    : BuildDefaultServoHarnessNotes(config);
+                bool isCollapsedMinimal = false;
+                double collapsedNoteW = 0.0;
+
                 double drawLeft, drawRight, drawBottom, drawTop;
                 double shiftX = 0.0;
                 if (placedMacro != null)
@@ -4236,18 +4674,65 @@ namespace EplanEngineering.Runtime
                 }
                 else
                 {
-                    // Expand rendered parametric servo chassis into R05 full-width partitioned frame
-                    // while leaving clean right-side space for the brake relay coil when Brake is configured.
+                    // Expand rendered parametric servo chassis to R05 full width ONLY when all 4+4 feature groups
+                    // are configured; keep minimal/partial drives elastic around their active pins!
                     double paramMaxRight = (config.Brake != null && usableRight - usableLeft >= 240.0)
                         ? Math.Max(geo.BoxRight, SnapDown(config.TopRight.X - 10 * grid, grid))
                         : usableRight;
-                    double desiredW = Math.Min(paramMaxRight - usableLeft, Math.Max(geo.BoxWidth, 232.0));
+                    double minRenderedW = fullFeaturePartition ? 232.0 : geo.BoxWidth;
+                    double desiredW = Math.Min(paramMaxRight - usableLeft, Math.Max(geo.BoxWidth, minRenderedW));
                     double targetLeft = (paramMaxRight - geo.BoxLeft >= desiredW)
                         ? geo.BoxLeft
                         : Math.Max(usableLeft, SnapDown(paramMaxRight - desiredW, grid));
                     shiftX = targetLeft - geo.BoxLeft;
                     drawLeft = geo.BoxLeft + shiftX;
                     drawRight = Math.Min(paramMaxRight, Math.Max(geo.BoxRight + shiftX, SnapUp(drawLeft + desiredW, grid)));
+
+                    // When optional subsystems (Brake / Encoder / STO) are absent so the parametric servo collapses narrowly,
+                    // size the note card cleanly and recenter the combined [leftLabels..noteCardRight] layout near sheet center.
+                    if (!fullFeaturePartition && config.Brake == null &&
+                        (config.Encoder == null || config.Sto == null) &&
+                        (drawRight - drawLeft) <= 136.0)
+                    {
+                        isCollapsedMinimal = true;
+                        double maxNoteLineW = EstimateTextWidthMm("伺服线束与接线核对说明", 1.65);
+                        for (int i = 0; i < resolvedNoteLines.Length; i++)
+                        {
+                            if (!String.IsNullOrWhiteSpace(resolvedNoteLines[i]))
+                                maxNoteLineW = Math.Max(maxNoteLineW, EstimateTextWidthMm(resolvedNoteLines[i].Trim(), 1.45));
+                        }
+                        collapsedNoteW = Math.Min(108.0, Math.Max(78.0, maxNoteLineW + 14.0));
+
+                        double maxLeftTextW = Math.Max(
+                            EstimateTextWidthMm(config.BreakerDescription ?? "", 1.65),
+                            EstimateTextWidthMm((config.MotorDescription ?? "") + " 动力缆", 1.55));
+                        double estLeftPad = Math.Min(78.0, Math.Max(34.0, maxLeftTextW + 10.0));
+                        double peRelX = geo.BottomPowerPinXs[3] - geo.BoxLeft;
+                        double encRelMaxX = geo.BottomEncoderPinXs.Length > 0
+                            ? (geo.BottomEncoderPinXs.Max() - geo.BoxLeft) : peRelX;
+                        double estFieldRight = config.Encoder != null
+                            ? (drawLeft + encRelMaxX + 4 * grid)
+                            : (drawLeft + peRelX + 5 * grid);
+                        double estNoteRight = Math.Min(config.TopRight.X - 4.0, estFieldRight + 6.0 + collapsedNoteW);
+                        double estCombinedLeft = Math.Max(config.BottomLeft.X + 4.0, drawLeft - estLeftPad);
+                        double estCombinedRight = Math.Max(drawRight, estNoteRight);
+                        double targetCenterX = (config.BottomLeft.X + config.TopRight.X) / 2.0 -
+                            (config.BottomLeft.X >= 36.0 && config.TopRight.X >= 390.0 ? 11.0 : 0.0);
+                        double recenterShift = SnapNearest(targetCenterX - (estCombinedLeft + estCombinedRight) / 2.0, grid);
+                        double minAllowedLeft = Math.Max(usableLeft, SnapUp(config.BottomLeft.X + 6.0 + estLeftPad, grid));
+                        if (drawLeft + recenterShift < minAllowedLeft)
+                            recenterShift = SnapUp(minAllowedLeft - drawLeft, grid);
+                        double maxAllowedShift = SnapDown((config.TopRight.X - 4.0) - estCombinedRight, grid);
+                        if (recenterShift > maxAllowedShift)
+                            recenterShift = maxAllowedShift;
+                        if (drawLeft + recenterShift >= usableLeft - Tolerance &&
+                            drawRight + recenterShift <= usableRight + Tolerance)
+                        {
+                            shiftX += recenterShift;
+                            drawLeft += recenterShift;
+                            drawRight += recenterShift;
+                        }
+                    }
 
                     double frameH = top - bottom;
                     double targetHeight = frameH >= 196.0 ? Math.Max(geo.BoxHeight, 44.0)
@@ -4275,35 +4760,99 @@ namespace EplanEngineering.Runtime
 
                 var drivePowerPts = new PointD[powerCount];
                 double peInX;
+                PointD peInPt;
 
                 if (placedMacro == null)
                 {
-                    // R05 full-width partitioned servo drive BoxedDevice
+                    var topGroups = new List<ServoPartitionSpec>();
+                    if (topPowerXs.Length > 0)
+                        topGroups.Add(new ServoPartitionSpec { Title = "POWER", MinX = topPowerXs.Min(), MaxX = topPowerXs.Max() });
+                    if (topCtrlPowXs.Length > 0)
+                        topGroups.Add(new ServoPartitionSpec { Title = "Control Power", MinX = topCtrlPowXs.Min(), MaxX = topCtrlPowXs.Max() });
+                    if (topStoXs.Length > 0)
+                        topGroups.Add(new ServoPartitionSpec { Title = "STO Function Terminal", MinX = topStoXs.Min(), MaxX = topStoXs.Max() });
+                    if (topAuxXs.Length > 0)
+                        topGroups.Add(new ServoPartitionSpec { Title = "Control / Pulse IN", MinX = topAuxXs.Min(), MaxX = topAuxXs.Max() });
+                    if (topNetXs.Length > 0)
+                        topGroups.Add(new ServoPartitionSpec { Title = DeriveServoNetworkCaption(topNets), MinX = topNetXs.Min(), MaxX = topNetXs.Max() });
+
+                    var botGroups = new List<ServoPartitionSpec>();
+                    if (botBrakeCmdXs.Length > 0)
+                        botGroups.Add(new ServoPartitionSpec { Title = "Brake Cmd", MinX = botBrakeCmdXs.Min(), MaxX = botBrakeCmdXs.Max() });
+                    if (botPowerXs.Length > 0)
+                        botGroups.Add(new ServoPartitionSpec { Title = "MOTOR", MinX = botPowerXs.Min(), MaxX = botPowerXs.Max() });
+                    if (botEncXs.Length > 0)
+                        botGroups.Add(new ServoPartitionSpec { Title = "Encoder", MinX = botEncXs.Min(), MaxX = botEncXs.Max() });
+                    if (botStoXs.Length > 0)
+                        botGroups.Add(new ServoPartitionSpec { Title = "STO Function Terminal", MinX = botStoXs.Min(), MaxX = botStoXs.Max() });
+                    if (botAuxXs.Length > 0)
+                        botGroups.Add(new ServoPartitionSpec { Title = "Digital Out", MinX = botAuxXs.Min(), MaxX = botAuxXs.Max() });
+                    if (botNetXs.Length > 0)
+                        botGroups.Add(new ServoPartitionSpec { Title = DeriveServoNetworkCaption(botNets), MinX = botNetXs.Min(), MaxX = botNetXs.Max() });
+
+                    // Dynamic elastic partitioned servo drive BoxedDevice
+                    double boxW = drawRight - drawLeft;
+                    double boxInnerW = Math.Max(20.0, boxW - 8.0);
+                    double idAvailW = !String.IsNullOrWhiteSpace(config.KitNote)
+                        ? Math.Max(18.0, boxInnerW * 0.48) : boxInnerW;
+                    string srvDesc = WrapTextToWidth(config.DriveDescription, Math.Max(20.0, idAvailW), 2.2, 3);
                     var driveBox = AddDeviceBox(page, config.DriveTag,
                         new PointD(drawLeft, drawBottom), new PointD(drawRight, drawTop),
-                        config.DriveDescription, config.DrivePart);
+                        srvDesc, config.DrivePart);
+                    SetShortVisibleNameSafe(driveBox, config.DriveTag);
                     if (String.IsNullOrWhiteSpace(config.DrivePart))
                         MarkPending(driveBox, config.DriveDescription, new PointD(2, -3));
 
-                    DrawR05ServoPartitionFrames(page, drawLeft, drawBottom, drawRight, drawTop,
-                        topPowerXs, botPowerXs, botEncXs);
+                    DrawDynamicServoPartitionFrames(page, drawLeft, drawBottom, drawRight, drawTop,
+                        topGroups, botGroups, fullFeaturePartition);
 
                     // Clean identity properties + optional KitNote in the unobstructed middle band
                     driveBox.SwitchLocalPropertyPlacements(true);
                     foreach (var old in driveBox.PropertyPlacements.ToArray())
                         old.Remove();
                     double midY = (drawTop + drawBottom) / 2.0;
-                    double lx = drawLeft + 5.0 - driveBox.Location.X;
-                    double ly = midY + 4.0 - driveBox.Location.Y;
+                    int descLines = CountWrappedLines(srvDesc);
                     var tagId = new AnyPropertyId();
                     tagId.AsInt = 20010;
-                    EplanApiToolkit.AppendProperty(driveBox, tagId, new PointD(lx, ly), 2.0, G.TextBase.JustificationType.TopLeft);
-                    EplanApiToolkit.AppendProperty(driveBox, Properties.Function.FUNC_TEXT, new PointD(lx, ly - 3.4), 1.6, G.TextBase.JustificationType.TopLeft);
-                    if (!String.IsNullOrWhiteSpace(config.DrivePart))
-                        ShowArticlePartNr(driveBox, new PointD(lx, ly - 6.6), 1.55, G.TextBase.JustificationType.TopLeft);
+                    if (descLines <= 1)
+                    {
+                        double lx = drawLeft + 5.0 - driveBox.Location.X;
+                        double ly = midY + 4.0 - driveBox.Location.Y;
+                        double tagH = FitTextHeightMm(ShortVisibleTagOrShort(config.DriveTag), idAvailW, 2.0, 1.25);
+                        double descH = FitTextHeightMm(srvDesc, idAvailW, 1.6, 1.15);
+                        EplanApiToolkit.AppendProperty(driveBox, tagId, new PointD(lx, ly), tagH, G.TextBase.JustificationType.TopLeft);
+                        EplanApiToolkit.AppendProperty(driveBox, Properties.Function.FUNC_TEXT, new PointD(lx, ly - 3.4), descH, G.TextBase.JustificationType.TopLeft);
+                        if (!String.IsNullOrWhiteSpace(config.DrivePart))
+                            ShowArticlePartNr(driveBox, new PointD(lx, ly - 6.6),
+                                FitTextHeightMm(config.DrivePart, idAvailW, 1.55, 1.1), G.TextBase.JustificationType.TopLeft);
+                    }
+                    else
+                    {
+                        double lx = drawLeft + 4.0 - driveBox.Location.X;
+                        double boxH = drawTop - drawBottom;
+                        double subH = Math.Min(11.0, Math.Max(8.0, boxH * 0.27));
+                        double midBandHalf = Math.Max(4.0, boxH / 2.0 - subH - 2.4);
+                        double tagH = FitTextHeightMm(ShortVisibleTagOrShort(config.DriveTag), idAvailW, 1.85, 1.15);
+                        double descH = FitTextHeightMm(srvDesc, idAvailW, descLines >= 3 ? 1.30 : 1.45, 1.05);
+                        double tagStep = 3.6;
+                        double descLineStep = Math.Max(2.7, descH * 2.05);
+                        double totalBlockH = tagStep + descLines * descLineStep + (!String.IsNullOrWhiteSpace(config.DrivePart) ? 2.4 : 0.0);
+                        double topWorldY = Math.Min(midY + midBandHalf, midY + totalBlockH / 2.0);
+                        double ly = topWorldY - driveBox.Location.Y;
+                        EplanApiToolkit.AppendProperty(driveBox, tagId, new PointD(lx, ly), tagH, G.TextBase.JustificationType.TopLeft);
+                        EplanApiToolkit.AppendProperty(driveBox, Properties.Function.FUNC_TEXT, new PointD(lx, ly - tagStep), descH, G.TextBase.JustificationType.TopLeft);
+                        if (!String.IsNullOrWhiteSpace(config.DrivePart))
+                        {
+                            double partY = ly - tagStep - descLines * descLineStep - 0.8;
+                            ShowArticlePartNr(driveBox, new PointD(lx, partY),
+                                FitTextHeightMm(config.DrivePart, idAvailW, 1.45, 1.05), G.TextBase.JustificationType.TopLeft);
+                        }
+                    }
                     if (!String.IsNullOrWhiteSpace(config.KitNote))
                     {
-                        var kitLbl = AddZoneLabel(page, config.KitNote, new PointD(drawRight - 5.0, midY + 2.0), 1.55);
+                        double kitAvailW = Math.Max(18.0, boxInnerW * 0.50);
+                        double kitH = FitTextHeightMm(config.KitNote, kitAvailW, 1.55, 1.05);
+                        var kitLbl = AddZoneLabel(page, config.KitNote, new PointD(drawRight - 5.0, midY + 2.0), kitH);
                         kitLbl.Justification = G.TextBase.JustificationType.TopRight;
                     }
                     result.Functions.Add(driveBox);
@@ -4315,23 +4864,30 @@ namespace EplanEngineering.Runtime
                         drivePowerPts[i] = PinPoint(p, 0);
                     }
                     peInX = topPowerXs[powerCount];
+                    peInPt = new PointD(peInX, drawTop);
                     PlaceBoxPin(page, result, config.DriveTag, config.InputEarthPin,
-                        new PointD(peInX, drawTop), true, "servo.in:" + config.InputEarthPin);
+                        peInPt, true, "servo.in:" + config.InputEarthPin);
                 }
                 else
                 {
                     for (int i = 0; i < powerCount; i++)
                     {
                         var pt = placedMacro.Resolved["top.in:" + i];
-                        drivePowerPts[i] = pt;
+                        var dir = GetMacroPinDirection(placedMacro, "top.in:" + i, PinBase.Directions.Up);
                         result.Ports["servo.in:" + config.PowerInputPins[i]] = pt;
+                        drivePowerPts[i] = RouteMacroPowerLeadToVertical(page, pt, dir, true, i, powerCount, grid);
                     }
-                    var pePt = placedMacro.Resolved["top.pe"];
-                    peInX = pePt.X;
-                    result.Ports["servo.in:" + config.InputEarthPin] = pePt;
+                    peInPt = placedMacro.Resolved["top.pe"];
+                    var peDir = GetMacroPinDirection(placedMacro, "top.pe", PinBase.Directions.Up);
+                    result.Ports["servo.in:" + config.InputEarthPin] = peInPt;
+                    if (peDir == PinBase.Directions.Left || peDir == PinBase.Directions.Right)
+                        peInPt = RouteMacroPowerLeadToVertical(page, peInPt, peDir, true, powerCount, powerCount + 1, grid);
+                    peInX = peInPt.X;
                     if (!String.IsNullOrWhiteSpace(config.KitNote))
                     {
-                        var kitLbl = AddZoneLabel(page, config.KitNote, new PointD(drawRight - 4.0, (drawTop + drawBottom) / 2.0 + 1.5), 1.55);
+                        double kitAvailW = Math.Max(18.0, (drawRight - drawLeft) * 0.55);
+                        double kitH = FitTextHeightMm(config.KitNote, kitAvailW, 1.55, 1.05);
+                        var kitLbl = AddZoneLabel(page, config.KitNote, new PointD(drawRight - 4.0, (drawTop + drawBottom) / 2.0 + 1.5), kitH);
                         kitLbl.Justification = G.TextBase.JustificationType.TopRight;
                     }
                 }
@@ -4339,31 +4895,53 @@ namespace EplanEngineering.Runtime
                 result.Ports["drive.box.left"] = new PointD(drawLeft, drawBottom);
                 result.Ports["drive.box.right"] = new PointD(drawRight, drawTop);
 
-                // Main power breaker + incoming references
+                // Main power breaker + incoming references (or direct DC-bus feed when PowerSupply == DcBus without breaker)
                 double breakerY = drawTop + 6 * grid;
-                var breaker = AddBreaker(page, config.BreakerTag, new PointD(drivePowerPts[0].X, breakerY),
-                    powerCount, config.BreakerPart, config.BreakerDescription, config.BreakerPins,
-                    pendingArticle: String.IsNullOrWhiteSpace(config.BreakerPart));
-                int[] brkUp, brkDown;
-                ConfigurePoleDevice(breaker, powerCount, new PointD(drivePowerPts[0].X, breakerY),
-                    config.BreakerPins, out brkUp, out brkDown);
-                ArrangeLeftLabels(breaker, drawLeft - breaker.Location.X - 5, 4);
-                result.Functions.Add(breaker);
-                FanLanes(page, brkDown.Select(i => PinPoint(breaker, i)).ToArray(), drivePowerPts);
-
                 double refTopY = breakerY + 6 * grid;
-                for (int i = 0; i < powerCount; i++)
+                if (hasBreaker)
                 {
-                    var upPt = PinPoint(breaker, brkUp[i]);
-                    double ry = refTopY - i * 2 * grid;
-                    if (ry <= upPt.Y + grid) ry = upPt.Y + 2 * grid + (powerCount - 1 - i) * grid;
-                    PlaceReference(page, result, "servo.in." + (i + 1), config.PowerIncomingNets[i],
-                        new PointD(upPt.X, ry), PinBase.Directions.Up);
-                    AddWireNumber(page, config.PowerIncomingNets[i], new PointD(upPt.X, (upPt.Y + ry) / 2.0));
+                    double brkLeftClear = Math.Max(22.0, drawLeft - Math.Min(config.BottomLeft.X, 24.0) - 7.0);
+                    string brkDesc = EstimateTextWidthMm(config.BreakerDescription, 1.8) > brkLeftClear
+                        ? WrapTextToWidth(config.BreakerDescription, brkLeftClear, 1.8, 2)
+                        : config.BreakerDescription;
+                    var breaker = AddBreaker(page, config.BreakerTag, new PointD(drivePowerPts[0].X, breakerY),
+                        powerCount, config.BreakerPart, brkDesc, config.BreakerPins,
+                        pendingArticle: String.IsNullOrWhiteSpace(config.BreakerPart));
+                    int[] brkUp, brkDown;
+                    ConfigurePoleDevice(breaker, powerCount, new PointD(drivePowerPts[0].X, breakerY),
+                        config.BreakerPins, out brkUp, out brkDown);
+                    ArrangeLeftLabels(breaker, drawLeft - breaker.Location.X - 5, 4);
+                    result.Functions.Add(breaker);
+                    FanLanes(page, brkDown.Select(i => PinPoint(breaker, i)).ToArray(), drivePowerPts);
+
+                    for (int i = 0; i < powerCount; i++)
+                    {
+                        var upPt = PinPoint(breaker, brkUp[i]);
+                        double ry = refTopY - i * 2 * grid;
+                        if (ry <= upPt.Y + grid) ry = upPt.Y + 2 * grid + (powerCount - 1 - i) * grid;
+                        PlaceReference(page, result, "servo.in." + (i + 1), config.PowerIncomingNets[i],
+                            new PointD(upPt.X, ry), PinBase.Directions.Up);
+                        AddWireNumber(page, config.PowerIncomingNets[i], new PointD(upPt.X, (upPt.Y + ry) / 2.0));
+                    }
+                    PlaceReference(page, result, "servo.in.PE", config.EarthIncomingNet,
+                        new PointD(peInX, refTopY), PinBase.Directions.Up);
+                    AddWireNumber(page, config.EarthIncomingNet, new PointD(peInX, breakerY), "GNYE");
                 }
-                PlaceReference(page, result, "servo.in.PE", config.EarthIncomingNet,
-                    new PointD(peInX, refTopY), PinBase.Directions.Up);
-                AddWireNumber(page, config.EarthIncomingNet, new PointD(peInX, breakerY), "GNYE");
+                else
+                {
+                    for (int i = 0; i < powerCount; i++)
+                    {
+                        double ry = drawTop + (8 - i * 2) * grid;
+                        if (ry <= drivePowerPts[i].Y + 2 * grid) ry = drivePowerPts[i].Y + 4 * grid;
+                        PlaceReference(page, result, "servo.in." + (i + 1), config.PowerIncomingNets[i],
+                            new PointD(drivePowerPts[i].X, ry), PinBase.Directions.Up);
+                        AddWireNumber(page, config.PowerIncomingNets[i], new PointD(drivePowerPts[i].X, (drivePowerPts[i].Y + ry) / 2.0));
+                    }
+                    double peRefY = drawTop + 8 * grid;
+                    PlaceReference(page, result, "servo.in.PE", config.EarthIncomingNet,
+                        new PointD(peInX, peRefY), PinBase.Directions.Up);
+                    AddWireNumber(page, config.EarthIncomingNet, new PointD(peInX, (peInPt.Y + peRefY) / 2.0), "GNYE");
+                }
 
                 // Optional control power (24V / 0V)
                 if (topCtrlPowXs.Length == 2)
@@ -4405,10 +4983,24 @@ namespace EplanEngineering.Runtime
                     {
                         for (int i = 0; i < 2; i++)
                         {
-                            double ry = ctrlPts[i].Y + 6 * grid;
-                            AddWireNumber(page, config.ControlPowerNets[i], new PointD(ctrlPts[i].X, (ctrlPts[i].Y + ry) / 2.0));
-                            PlaceReference(page, result, "servo.ctrlpow.ref." + i, config.ControlPowerNets[i],
-                                new PointD(ctrlPts[i].X, ry), PinBase.Directions.Up);
+                            var cDir = placedMacro != null
+                                ? GetMacroPinDirection(placedMacro, "top.ctrlpow:" + i, PinBase.Directions.Up)
+                                : PinBase.Directions.Up;
+                            if (cDir == PinBase.Directions.Left || cDir == PinBase.Directions.Right)
+                            {
+                                double rx = cDir == PinBase.Directions.Left ? ctrlPts[i].X - 6 * grid : ctrlPts[i].X + 6 * grid;
+                                PlaceHorizontalWireLabel(page, config.ControlPowerNets[i], new PointD((ctrlPts[i].X + rx) / 2.0, ctrlPts[i].Y),
+                                    StandardWireColor(config.ControlPowerNets[i]));
+                                PlaceReference(page, result, "servo.ctrlpow.ref." + i, config.ControlPowerNets[i],
+                                    new PointD(rx, ctrlPts[i].Y), cDir);
+                            }
+                            else
+                            {
+                                double ry = ctrlPts[i].Y + 6 * grid;
+                                AddWireNumber(page, config.ControlPowerNets[i], new PointD(ctrlPts[i].X, (ctrlPts[i].Y + ry) / 2.0));
+                                PlaceReference(page, result, "servo.ctrlpow.ref." + i, config.ControlPowerNets[i],
+                                    new PointD(ctrlPts[i].X, ry), PinBase.Directions.Up);
+                            }
                         }
                     }
                 }
@@ -4425,6 +5017,7 @@ namespace EplanEngineering.Runtime
                     for (int i = 0; i < stoPins.Length; i++)
                     {
                         PointD pinPos;
+                        PinBase.Directions stoDir = topSto ? PinBase.Directions.Up : PinBase.Directions.Down;
                         if (placedMacro == null)
                         {
                             var p = PlaceBoxPin(page, result, config.DriveTag, stoPins[i],
@@ -4433,13 +5026,25 @@ namespace EplanEngineering.Runtime
                         }
                         else
                         {
-                            pinPos = placedMacro.Resolved[(topSto ? "top.sto:" : "bot.sto:") + i];
+                            string key = (topSto ? "top.sto:" : "bot.sto:") + i;
+                            pinPos = placedMacro.Resolved[key];
+                            stoDir = GetMacroPinDirection(placedMacro, key, stoDir);
                             result.Ports["servo.sto:" + stoPins[i]] = pinPos;
                         }
-                        double ry = topSto ? pinPos.Y + 6 * grid : pinPos.Y - 6 * grid;
-                        AddWireNumber(page, stoNets[i], new PointD(pinPos.X, (pinPos.Y + ry) / 2.0));
-                        PlaceReference(page, result, "servo.sto.ref:" + stoPins[i], stoNets[i], new PointD(pinPos.X, ry),
-                            topSto ? PinBase.Directions.Up : PinBase.Directions.Down);
+                        if (stoDir == PinBase.Directions.Left || stoDir == PinBase.Directions.Right)
+                        {
+                            double rx = stoDir == PinBase.Directions.Left ? pinPos.X - 6 * grid : pinPos.X + 6 * grid;
+                            PlaceHorizontalWireLabel(page, stoNets[i], new PointD((pinPos.X + rx) / 2.0, pinPos.Y),
+                                StandardWireColor(stoNets[i]));
+                            PlaceReference(page, result, "servo.sto.ref:" + stoPins[i], stoNets[i], new PointD(rx, pinPos.Y), stoDir);
+                        }
+                        else
+                        {
+                            bool goUp = stoDir == PinBase.Directions.Up;
+                            double ry = goUp ? pinPos.Y + 6 * grid : pinPos.Y - 6 * grid;
+                            AddWireNumber(page, stoNets[i], new PointD(pinPos.X, (pinPos.Y + ry) / 2.0));
+                            PlaceReference(page, result, "servo.sto.ref:" + stoPins[i], stoNets[i], new PointD(pinPos.X, ry), stoDir);
+                        }
                     }
                 }
 
@@ -4454,9 +5059,11 @@ namespace EplanEngineering.Runtime
                 else
                 {
                     for (int i = 0; i < topAux.Length; i++)
-                        WireControlPinFromPoint(page, result, topAux[i], placedMacro.Resolved["top.ctrl:" + i], true, 6 * grid, config.ControlPinPitchMm);
+                        WireControlPinFromPoint(page, result, topAux[i], placedMacro.Resolved["top.ctrl:" + i], true, 6 * grid, config.ControlPinPitchMm,
+                            GetMacroPinDirection(placedMacro, "top.ctrl:" + i, PinBase.Directions.Up));
                     for (int i = 0; i < botAux.Length; i++)
-                        WireControlPinFromPoint(page, result, botAux[i], placedMacro.Resolved["bot.ctrl:" + i], false, 6 * grid, config.ControlPinPitchMm);
+                        WireControlPinFromPoint(page, result, botAux[i], placedMacro.Resolved["bot.ctrl:" + i], false, 6 * grid, config.ControlPinPitchMm,
+                            GetMacroPinDirection(placedMacro, "bot.ctrl:" + i, PinBase.Directions.Down));
                 }
 
                 for (int i = 0; i < topNets.Length; i++)
@@ -4466,7 +5073,8 @@ namespace EplanEngineering.Runtime
                             new PointD(topNetXs[i], drawTop), 6 * grid, "servo.net.top:" + topNets[i].PortPin);
                     else
                         WireNetworkPortFromPoint(page, result, topNets[i], placedMacro.Resolved["top.net:" + i],
-                            6 * grid, "servo.net.top:" + topNets[i].PortPin);
+                            6 * grid, "servo.net.top:" + topNets[i].PortPin,
+                            GetMacroPinDirection(placedMacro, "top.net:" + i, PinBase.Directions.Up));
                 }
                 for (int i = 0; i < botNets.Length; i++)
                 {
@@ -4475,7 +5083,8 @@ namespace EplanEngineering.Runtime
                             new PointD(botNetXs[i], drawBottom), 6 * grid, "servo.net.bot:" + botNets[i].PortPin);
                     else
                         WireNetworkPortFromPoint(page, result, botNets[i], placedMacro.Resolved["bot.net:" + i],
-                            6 * grid, "servo.net.bot:" + botNets[i].PortPin);
+                            6 * grid, "servo.net.bot:" + botNets[i].PortPin,
+                            GetMacroPinDirection(placedMacro, "bot.net:" + i, PinBase.Directions.Down));
                 }
 
                 // Bottom motor output pins (U/V/W/PE)
@@ -4489,8 +5098,10 @@ namespace EplanEngineering.Runtime
                     else
                     {
                         var pt = placedMacro.Resolved["bot.out:" + i];
+                        var dir = GetMacroPinDirection(placedMacro, "bot.out:" + i, PinBase.Directions.Down);
                         result.Ports["servo.out:" + config.MotorOutputPins[i]] = pt;
-                        botPowerXs[i] = pt.X;
+                        var routed = RouteMacroPowerLeadToVertical(page, pt, dir, false, i, 4, grid);
+                        botPowerXs[i] = routed.X;
                     }
                 }
 
@@ -4538,7 +5149,11 @@ namespace EplanEngineering.Runtime
                 {
                     var brk = config.Brake;
                     bool coilOnRight = config.TopRight.X - drawRight >= 7 * grid;
+                    double contactRowY = drawBottom + 3 * grid;
+                    double brakeSupplyRefY = contactRowY + 5 * grid;
+                    double brakeReturnRefY = brakeSupplyRefY - 2 * grid;
                     double coilX;
+                    double relayRowY;
                     if (coilOnRight)
                     {
                         double rightGap = config.TopRight.X - drawRight;
@@ -4548,13 +5163,29 @@ namespace EplanEngineering.Runtime
                         coilX = SnapNearest(prefCoilX, grid);
                         if (coilX > config.TopRight.X - 2 * grid)
                             coilX = SnapDown(config.TopRight.X - 2 * grid, grid);
+                        relayRowY = SnapNearest((drawBottom + drawTop) / 2.0, grid);
                     }
                     else
                     {
-                        coilX = Math.Max(SnapUp(config.BottomLeft.X + 7 * grid, grid), drawLeft - 11 * grid);
+                        double minLeftCoilX = SnapUp(config.BottomLeft.X + 4 * grid, grid);
+                        double desiredLeftCoilX = SnapDown(brakePosX - 6 * grid, grid);
+                        if (desiredLeftCoilX >= minLeftCoilX)
+                        {
+                            coilX = desiredLeftCoilX;
+                            relayRowY = contactRowY;
+                        }
+                        else
+                        {
+                            // Insufficient horizontal clearance left of brakePosX: lift coil onto a separate upper Y tier
+                            // well above brakeSupplyRefY so coil + lower return IP never collide with contact / supply IP.
+                            coilX = minLeftCoilX;
+                            double upperTierY = SnapUp(brakeSupplyRefY + 8 * grid, grid);
+                            double maxCoilY = SnapDown(top - 6 * grid, grid);
+                            relayRowY = Math.Min(maxCoilY, upperTierY);
+                            if (relayRowY < brakeSupplyRefY + 6 * grid)
+                                relayRowY = SnapUp(brakeSupplyRefY + 6 * grid, grid);
+                        }
                     }
-                    double relayRowY = SnapNearest(coilOnRight ? (drawBottom + drawTop) / 2.0 : (drawBottom + 3 * grid), grid);
-                    double contactRowY = drawBottom + 3 * grid;
 
                     // Holding brake relay coil
                     var coil = AddCoil(page, brk.RelayTag, new PointD(coilX, relayRowY),
@@ -4629,8 +5260,6 @@ namespace EplanEngineering.Runtime
                             new PointD(2.8, 4.2), 1.65, G.TextBase.JustificationType.TopLeft);
                     }
                     result.Functions.Add(contact);
-                    double brakeSupplyRefY = contactRowY + 5 * grid;
-                    double brakeReturnRefY = brakeSupplyRefY - 2 * grid;
                     PlaceReference(page, result, "brake.supply", brk.BrakeSupplyNet,
                         new PointD(brakePosX, brakeSupplyRefY), PinBase.Directions.Up);
                     PlaceReference(page, result, "brake.return", brk.BrakeReturnNet,
@@ -4768,14 +5397,25 @@ namespace EplanEngineering.Runtime
                     }
                     else
                     {
-                        double encCableY = (strandTop + strandBottom) / 2.0;
-                        var encCable = AddCableDefinition(page, enc.CableTag,
-                            new PointD(effectiveEncXs.Min() - grid, encCableY),
-                            new PointD(effectiveEncXs.Max() + grid, encCableY),
-                            true, enc.CableType, enc.CableLength, encWireCount, enc.EncoderDescription, enc.CablePart);
+                        double encCableY = SnapNearest((strandTop + strandBottom) / 2.0, grid);
+                        var encCrossings = new List<CableCoreCrossing>();
+                        for (int i = 0; i < encCount; i++)
+                            encCrossings.Add(new CableCoreCrossing(new PointD(effectiveEncXs[i], encCableY), enc.CoreIds[i]));
+                        var encCable = AddCableWithCores(page, new CableCrossingSpec
+                        {
+                            FullTag = enc.CableTag,
+                            Start = new PointD(effectiveEncXs.Min() - grid, encCableY),
+                            End = new PointD(effectiveEncXs.Max() + grid, encCableY),
+                            IsMain = true,
+                            CableType = enc.CableType,
+                            Length = enc.CableLength,
+                            WireCount = encWireCount,
+                            Description = enc.EncoderDescription,
+                            PartNumber = enc.CablePart,
+                            Crossings = encCrossings,
+                            CoreMap = config.CoreMap
+                        });
                         result.Cables.Add(encCable);
-                        PlaceCableCoreMarkers(page, encCable, effectiveEncXs, encCableY - grid * 0.5,
-                            enc.CoreIds, config.CoreMap);
                     }
                 }
 
@@ -4795,17 +5435,16 @@ namespace EplanEngineering.Runtime
                     captionAtBottomRight: true);
 
                 // Bottom-right bordered engineering note card (HarnessCheckNotes or auto-populated summary)
-                string[] noteLines = (config.HarnessCheckNotes != null && config.HarnessCheckNotes.Any(l => !String.IsNullOrWhiteSpace(l)))
-                    ? config.HarnessCheckNotes
-                    : BuildDefaultServoHarnessNotes(config);
                 double noteLeft = fieldRight + 6.0;
-                double noteRight = config.TopRight.X - 4.0;
+                double noteRight = isCollapsedMinimal && collapsedNoteW > 0.0
+                    ? Math.Min(config.TopRight.X - 4.0, noteLeft + collapsedNoteW)
+                    : (config.TopRight.X - 4.0);
                 double noteBottom = fieldBottom;
                 double noteTop = Math.Min(fieldTop, drawBottom - 8 * grid);
                 if (noteRight - noteLeft >= 56.0 && noteTop - noteBottom >= 18.0)
                 {
                     DrawBorderedNoteCard(page, new PointD(noteLeft, noteBottom), new PointD(noteRight, noteTop),
-                        "伺服线束与接线核对说明", noteLines);
+                        "伺服线束与接线核对说明", resolvedNoteLines);
                 }
 
                 return result;
@@ -4921,14 +5560,18 @@ namespace EplanEngineering.Runtime
                 // Field terminals + 4-core strand cable + M3_1 motor
                 double termY = y - 92;
                 var lanes = new[] { fwdOutPts[0].X, fwdOutPts[1].X, fwdOutPts[2].X, peX };
-                result.Functions.Add(AddTerminalStrip(page, c.StripTag, new PointD(lanes[0] - 2 * grid, termY), "正反转电机端子排"));
+                var revTerms = new List<Terminal>();
                 for (int i = 0; i < 4; i++)
                 {
                     var t = PlaceAlignedTerminal(page, result, c.StripTag, c.Terminals[i],
                         new PointD(lanes[i], termY), i == 3 ? TerminalKind.ProtectiveEarth : TerminalKind.FeedThrough,
                         null, null, null, false);
+                    revTerms.Add(t);
                     result.Ports["terminal." + c.Terminals[i]] = PinPoint(t, 0);
                 }
+                var revStrip = FinalizeTerminalStrip(page, c.StripTag, revTerms, null, null, null, "正反转电机端子排");
+                if (revStrip != null && !result.Functions.Contains(revStrip))
+                    result.Functions.Add(revStrip);
 
                 double strandTop = y - 104, strandBottom = y - 120, motorY = y - 138;
                 var strands = Enumerable.Range(0, 4).Select(i => new EplanApiToolkit.Strand(
@@ -5127,14 +5770,18 @@ namespace EplanEngineering.Runtime
                     deltaOutPts[0].X, deltaOutPts[1].X, deltaOutPts[2].X,
                     peX
                 };
-                result.Functions.Add(AddTerminalStrip(page, c.StripTag, new PointD(lanes[0] - 2 * grid, termY), "星三角电机端子排"));
+                var sdTerms = new List<Terminal>();
                 for (int i = 0; i < 7; i++)
                 {
                     var t = PlaceAlignedTerminal(page, result, c.StripTag, c.Terminals[i],
                         new PointD(lanes[i], termY), i == 6 ? TerminalKind.ProtectiveEarth : TerminalKind.FeedThrough,
                         null, null, null, false);
+                    sdTerms.Add(t);
                     result.Ports["terminal." + c.Terminals[i]] = PinPoint(t, 0);
                 }
+                var sdStrip = FinalizeTerminalStrip(page, c.StripTag, sdTerms, null, null, null, "星三角电机端子排");
+                if (sdStrip != null && !result.Functions.Contains(sdStrip))
+                    result.Functions.Add(sdStrip);
 
                 // 7-core motor strand cable + 6-lead motor terminal box (U1/V1/W1/W2/U2/V2/PE)
                 var motorAllPins = c.MotorPrimaryPins.Concat(c.MotorSecondaryPins).Concat(new[] { c.MotorEarthPin }).ToArray();
@@ -5513,6 +6160,13 @@ namespace EplanEngineering.Runtime
                                     }
                                 }
                                 block = AddMotorStarterColumn(page, dolCfg);
+                                if (block.Terminals.Count > 0 && !String.IsNullOrWhiteSpace(dolCfg.StripTag))
+                                {
+                                    var dolStrip = FinalizeTerminalStrip(page, dolCfg.StripTag, block.Terminals,
+                                        null, null, null, "电机出线端子排");
+                                    if (dolStrip != null && !block.Functions.Contains(dolStrip))
+                                        block.Functions.Add(dolStrip);
+                                }
                                 if (block.Cables.Count > 0 && block.Terminals.Count >= 4)
                                 {
                                     var orderedX = block.Terminals.Select(t => t.Location.X).OrderBy(v => v).ToArray();

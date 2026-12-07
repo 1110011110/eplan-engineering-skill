@@ -199,7 +199,7 @@ namespace EplanEngineering.Runtime
         {
             if (String.IsNullOrWhiteSpace(value)) return false;
             return Regex.IsMatch(value,
-                @"(?:^|[^A-Z])(?:PEN|PE|GN[ /-]?YE|YE[ /-]?GN)(?:$|[^A-Z])|黄绿|绿黄|⏚|保护接地",
+                @"(?:^|[^A-Z])(?:(?:PEN|PE|GN[ /-]?YE|YE[ /-]?GN)(?:[0-9]*$|(?:_|-)[0-9]+$|(?=[/\s,;:)\]]|$)))|黄绿|绿黄|⏚|保护接地",
                 RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
         }
 
@@ -373,6 +373,11 @@ namespace EplanEngineering.Runtime
             var heaterTags = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var cableTags = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var switchTags = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var breakerTags = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var fuseTags = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var ctTags = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var tempSensorTags = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var usedStripTerminals = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var sensorNets = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var ctNets = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
@@ -414,12 +419,22 @@ namespace EplanEngineering.Runtime
                      String.Equals(z.HeaterSymbol.Trim(), "SPECIAL:DC", StringComparison.OrdinalIgnoreCase)))
                     throw new ArgumentException("Heating element " + z.HeaterTag + " must use a native IEC heating resistor symbol, never a blank DC box.");
 
-                if (!switchTags.Add(z.SwitchTag))
+                if (!switchTags.Add(z.SwitchTag.Trim()))
                     throw new ArgumentException("Duplicate SwitchTag across heating zones: " + z.SwitchTag);
-                if (!cableTags.Add(z.CableTag))
+                if (!cableTags.Add(z.CableTag.Trim()))
                     throw new ArgumentException("Duplicate CableTag across heating zones: " + z.CableTag);
-                if (!heaterTags.Add(z.HeaterTag))
+                if (!heaterTags.Add(z.HeaterTag.Trim()))
                     throw new ArgumentException("Duplicate HeaterTag across heating zones: " + z.HeaterTag);
+                if (!String.IsNullOrWhiteSpace(z.BreakerTag) && !breakerTags.Add(z.BreakerTag.Trim()))
+                    throw new ArgumentException("Duplicate BreakerTag across heating zones: " + z.BreakerTag);
+                if (!String.IsNullOrWhiteSpace(z.FuseTag) && !fuseTags.Add(z.FuseTag.Trim()))
+                    throw new ArgumentException("Duplicate FuseTag across heating zones: " + z.FuseTag);
+                if (!String.IsNullOrWhiteSpace(z.CurrentTransformerTag) && !ctTags.Add(z.CurrentTransformerTag.Trim()))
+                    throw new ArgumentException("Duplicate CurrentTransformerTag across heating zones: " + z.CurrentTransformerTag);
+                if (!String.IsNullOrWhiteSpace(z.TempSensorTag) && !tempSensorTags.Add(z.TempSensorTag.Trim()))
+                    throw new ArgumentException("Duplicate TempSensorTag across heating zones: " + z.TempSensorTag);
+                if (!String.IsNullOrWhiteSpace(z.TempSensorCableTag) && !cableTags.Add(z.TempSensorCableTag.Trim()))
+                    throw new ArgumentException("Duplicate TempSensorCableTag across heating zones: " + z.TempSensorCableTag);
 
                 var localDeviceTags = new List<string> { z.SwitchTag, z.OutputStripTag, z.CableTag, z.HeaterTag };
                 if (!String.IsNullOrWhiteSpace(z.BreakerTag)) localDeviceTags.Add(z.BreakerTag);
@@ -434,6 +449,12 @@ namespace EplanEngineering.Runtime
 
                 resolvedIncoming[i] = ResolveHeatingIncomingNets(z, config.DefaultPeNet);
                 PlannerValidateLocalTerminals(z.OutputTerminals, totalConductors, z.ZoneId + ".OutputTerminals");
+                foreach (string ot in z.OutputTerminals)
+                {
+                    string termKey = z.OutputStripTag.Trim() + ":" + ot.Trim();
+                    if (!usedStripTerminals.Add(termKey))
+                        throw new ArgumentException("Duplicate output terminal across heating zones: " + termKey);
+                }
                 if (z.CableWireCount > 0 && z.CableWireCount < totalConductors)
                     throw new ArgumentException("Heating zone " + z.ZoneId + ".CableWireCount is smaller than required conductors.");
                 if (z.CableLengthMeters.HasValue && (!PlannerFinite(z.CableLengthMeters.Value) || z.CableLengthMeters.Value <= 0))
@@ -466,7 +487,21 @@ namespace EplanEngineering.Runtime
                         if (!ctNets.Add(net))
                             throw new ArgumentException("Duplicate current transformer net across heating zones: " + net);
                     if (z.CurrentTransformerTerminals != null && z.CurrentTransformerTerminals.Length > 0)
+                    {
                         PlannerValidateLocalTerminals(z.CurrentTransformerTerminals, 2, z.ZoneId + ".CurrentTransformerTerminals");
+                        string ctStripScope = !String.IsNullOrWhiteSpace(z.CurrentTransformerStripTag)
+                            ? z.CurrentTransformerStripTag.Trim()
+                            : (!String.IsNullOrWhiteSpace(config.DefaultMeasurementStripTag) ? config.DefaultMeasurementStripTag.Trim() : null);
+                        if (!String.IsNullOrWhiteSpace(ctStripScope))
+                        {
+                            foreach (string ctTerm in z.CurrentTransformerTerminals)
+                            {
+                                string ctKey = ctStripScope + ":" + ctTerm.Trim();
+                                if (!usedStripTerminals.Add(ctKey))
+                                    throw new ArgumentException("Duplicate current transformer terminal across heating zones: " + ctKey);
+                            }
+                        }
+                    }
                 }
 
                 if (z.TempSensorKind != TempSensorKind.None)
@@ -477,6 +512,12 @@ namespace EplanEngineering.Runtime
                     if (String.Equals(z.TempSensorStripTag, z.OutputStripTag, StringComparison.OrdinalIgnoreCase))
                         throw new ArgumentException("Heating zone " + z.ZoneId + " temperature sensor strip must be independent from the power OutputStripTag.");
                     PlannerValidateLocalTerminals(z.TempSensorTerminals, wireCount, z.ZoneId + ".TempSensorTerminals");
+                    foreach (string st in z.TempSensorTerminals)
+                    {
+                        string stKey = z.TempSensorStripTag.Trim() + ":" + st.Trim();
+                        if (!usedStripTerminals.Add(stKey))
+                            throw new ArgumentException("Duplicate temperature sensor terminal across heating zones: " + stKey);
+                    }
                     PlannerRequireDistinctList(z.TempSensorNets, wireCount, z.ZoneId + ".TempSensorNets");
                     foreach (string net in z.TempSensorNets)
                         if (!sensorNets.Add(net))
@@ -784,6 +825,14 @@ namespace EplanEngineering.Runtime
             }
         }
 
+        private static string WrapHeatingLeftDesc(string desc, double maxWidthMm)
+        {
+            if (String.IsNullOrWhiteSpace(desc)) return desc;
+            double limit = Math.Max(12.0, maxWidthMm);
+            if (EstimateTextWidthMm(desc, 1.7) <= limit) return desc;
+            return WrapTextToWidth(desc, limit, 1.7, 2);
+        }
+
         private static PointD[] AlignMultiPoleOrSeriesPoles(Page page, CircuitBlockResult result,
             string deviceTag, string partNumber, string description, string[] preferredMultiSymbols,
             string[] singlePoleSymbols, int poles, double[] poleXs, double y, string[] pins, bool isMainElement)
@@ -805,6 +854,22 @@ namespace EplanEngineering.Runtime
                             v.ConnectionPoints.Count(p => p.Direction == PinBase.Directions.Up) == poles &&
                             v.ConnectionPoints.Count(p => p.Direction == PinBase.Directions.Down) == poles);
                         if (variant == null) continue;
+
+                        // Verify native multi-pole pin X offsets match the actual poleXs (e.g. 16 mm FA2 vs 8 mm F2/SL2).
+                        var upDef = variant.ConnectionPoints.Where(p => p.Direction == PinBase.Directions.Up)
+                            .OrderBy(p => p.Location.X).ToArray();
+                        var downDef = variant.ConnectionPoints.Where(p => p.Direction == PinBase.Directions.Down)
+                            .OrderBy(p => p.Location.X).ToArray();
+                        bool pitchMatches = upDef.Length == poles && downDef.Length == poles;
+                        for (int p = 0; pitchMatches && p < poles; p++)
+                        {
+                            double expectedDx = poleXs[p] - poleXs[0];
+                            double actualUpDx = upDef[p].Location.X - upDef[0].Location.X;
+                            double actualDownDx = downDef[p].Location.X - downDef[0].Location.X;
+                            if (Math.Abs(actualUpDx - expectedDx) > 0.01 || Math.Abs(actualDownDx - expectedDx) > 0.01)
+                                pitchMatches = false;
+                        }
+                        if (!pitchMatches) continue;
 
                         var device = PlaceDevice(page, deviceTag, "IEC_symbol", variant.SymbolName, variant.VariantNr,
                             new PointD(poleXs[0], y), description, isMainElement ? partNumber : null,
@@ -844,39 +909,76 @@ namespace EplanEngineering.Runtime
         }
 
         private static void PlaceHeatingLoad(Page page, CircuitBlockResult result, HeatingZoneSpec zone,
-            HeatingColumnPlan col, double[] conductorXs)
+            HeatingColumnPlan col, double[] conductorXs, double leftClearMm)
         {
-            string desc = String.IsNullOrWhiteSpace(zone.HeaterDescription)
+            string rawDesc = String.IsNullOrWhiteSpace(zone.HeaterDescription)
                 ? (col.ZoneName + (zone.PowerKw > 0 ? String.Format(CultureInfo.InvariantCulture, " {0:0.##}kW", zone.PowerKw) : "") + " 加热管")
                 : zone.HeaterDescription;
+            string desc = WrapHeatingLeftDesc(rawDesc, leftClearMm);
             // Strictly resolve a native IEC heating resistor symbol (never a blank DC box).
             var resistorVariant = ResolveNativeIecVariant(page, zone.HeaterSymbol, zone.HeaterSymbolVariant,
                 new[] { "RE", "RE_1", "HE", "EH", "R1", "R", "RST1" }, 2, true);
 
             if (zone.PhaseMode == HeatingPhaseMode.ThreePhase3P)
             {
-                // Three linked native IEC heating resistors under one DT, star- or delta-bridged at the bottom.
+                // Three linked native IEC heating resistors under one DT, star- or delta-wired.
+                bool isDelta = zone.ThreePhaseWiring == ThreePhaseHeaterWiring.Delta;
                 var bottomPins = new PointD[3];
                 for (int p = 0; p < 3; p++)
                 {
                     bool main = p == 0;
-                    string topPin = col.ResolvedHeaterPins[p];
-                    string botPin = zone.ThreePhaseWiring == ThreePhaseHeaterWiring.Delta
-                        ? col.ResolvedHeaterPins[(p + 1) % 3] + "2"
-                        : "N" + (p + 1).ToString(CultureInfo.InvariantCulture);
+                    string basePin = col.ResolvedHeaterPins[p];
+                    string topPin = isDelta && !Char.IsDigit(basePin[basePin.Length - 1]) ? (basePin + "1") : basePin;
+                    string botPin = isDelta
+                        ? (Char.IsDigit(basePin[basePin.Length - 1]) ? (basePin + "_2") : (basePin + "2"))
+                        : ("N" + (p + 1).ToString(CultureInfo.InvariantCulture));
                     var elem = PlaceDevice(page, zone.HeaterTag, "IEC_symbol", resistorVariant.SymbolName, resistorVariant.VariantNr,
                         new PointD(conductorXs[p], col.HeaterY), main ? desc : null, main ? zone.HeaterPart : null,
                         new[] { topPin, botPin }, main, pendingArticle: main && String.IsNullOrWhiteSpace(zone.HeaterPart));
                     SafetyMotorVertical(elem, new[] { topPin, botPin }, new PointD(conductorXs[p], col.HeaterY));
-                    if (main) ArrangeLeftLabels(elem, -6.0, 4.0);
+                    if (main) ArrangeLeftLabels(elem, isDelta ? -10.0 : -6.0, 4.0);
                     int downIdx = SafetyMotorDirectionPins(elem, PinBase.Directions.Down, 2).Single();
                     bottomPins[p] = BlockPin(elem, downIdx);
                     result.Functions.Add(elem);
                 }
-                double starY = bottomPins.Min(pt => pt.Y) - 8.0;
-                BlockCorner(page, bottomPins[0], new PointD(conductorXs[0], starY), new PointD(conductorXs[1], starY));
-                AddTee(page, new PointD(conductorXs[1], starY), TeeStem.Up);
-                BlockCorner(page, new PointD(conductorXs[1], starY), new PointD(conductorXs[2], starY), bottomPins[2]);
+
+                if (isDelta)
+                {
+                    // True 3-phase Delta (Δ) wiring: U2 -> V(x1), V2 -> W(x2), W2 -> U(x0) on distinct 4 mm grid lanes.
+                    double botY = bottomPins.Min(pt => pt.Y);
+                    double mid01X = (conductorXs[0] + conductorXs[1]) / 2.0;
+                    double mid12X = (conductorXs[1] + conductorXs[2]) / 2.0;
+                    double wrapLeftX = conductorXs[0] - 4.0;
+                    double lowA = botY - 4.0;
+                    double lowB = botY - 8.0;
+                    double tapY1 = col.HeaterY + 8.0;
+                    double tapY2 = col.HeaterY + 4.0;
+
+                    // Phase U-V bridge: Element 0 bottom -> mid01X -> up -> tee left on x1 (tapY1).
+                    BlockCorner(page, bottomPins[0], new PointD(conductorXs[0], lowA), new PointD(mid01X, lowA));
+                    BlockCorner(page, new PointD(conductorXs[0], lowA), new PointD(mid01X, lowA), new PointD(mid01X, tapY1));
+                    BlockCorner(page, new PointD(mid01X, lowA), new PointD(mid01X, tapY1), new PointD(conductorXs[1], tapY1));
+                    AddTee(page, new PointD(conductorXs[1], tapY1), TeeStem.Left);
+
+                    // Phase V-W bridge: Element 1 bottom -> mid12X -> up -> tee left on x2 (tapY2).
+                    BlockCorner(page, bottomPins[1], new PointD(conductorXs[1], lowA), new PointD(mid12X, lowA));
+                    BlockCorner(page, new PointD(conductorXs[1], lowA), new PointD(mid12X, lowA), new PointD(mid12X, tapY2));
+                    BlockCorner(page, new PointD(mid12X, lowA), new PointD(mid12X, tapY2), new PointD(conductorXs[2], tapY2));
+                    AddTee(page, new PointD(conductorXs[2], tapY2), TeeStem.Left);
+
+                    // Phase W-U bridge: Element 2 bottom -> lowB -> wrapLeftX -> up -> tee left on x0 (tapY2).
+                    BlockCorner(page, bottomPins[2], new PointD(conductorXs[2], lowB), new PointD(wrapLeftX, lowB));
+                    BlockCorner(page, new PointD(conductorXs[2], lowB), new PointD(wrapLeftX, lowB), new PointD(wrapLeftX, tapY2));
+                    BlockCorner(page, new PointD(wrapLeftX, lowB), new PointD(wrapLeftX, tapY2), new PointD(conductorXs[0], tapY2));
+                    AddTee(page, new PointD(conductorXs[0], tapY2), TeeStem.Left);
+                }
+                else
+                {
+                    double starY = bottomPins.Min(pt => pt.Y) - 8.0;
+                    BlockCorner(page, bottomPins[0], new PointD(conductorXs[0], starY), new PointD(conductorXs[1], starY));
+                    AddTee(page, new PointD(conductorXs[1], starY), TeeStem.Up);
+                    BlockCorner(page, new PointD(conductorXs[1], starY), new PointD(conductorXs[2], starY), bottomPins[2]);
+                }
             }
             else
             {
@@ -905,15 +1007,30 @@ namespace EplanEngineering.Runtime
             }
         }
 
-        private static void PlaceHeatingTempSensor(Page page, CircuitBlockResult result,
-            EplanApiToolkit.CableCoreMap coreMap, HeatingZoneSpec zone, HeatingColumnPlan col)
+        private static void RouteHeatingCtSecondaryToTerminal(Page page, PointD secPinPt, PointD termBottomPt, double tierY)
         {
-            if (zone.TempSensorKind == TempSensorKind.None) return;
+            if (Math.Abs(secPinPt.X - termBottomPt.X) <= 0.01)
+                return;
+            if (Math.Abs(secPinPt.Y - tierY) <= 0.01)
+            {
+                AddCorner(page, new PointD(termBottomPt.X, tierY), secPinPt.X > termBottomPt.X, true);
+                return;
+            }
+            BlockCorner(page, secPinPt, new PointD(secPinPt.X, tierY), new PointD(termBottomPt.X, tierY));
+            BlockCorner(page, new PointD(secPinPt.X, tierY), new PointD(termBottomPt.X, tierY), termBottomPt);
+        }
+
+        private static List<Terminal> PlaceHeatingTempSensor(Page page, CircuitBlockResult result,
+            EplanApiToolkit.CableCoreMap coreMap, HeatingZoneSpec zone, HeatingColumnPlan col,
+            double sensorX, double grid)
+        {
+            var placedTerminals = new List<Terminal>();
+            if (zone.TempSensorKind == TempSensorKind.None) return placedTerminals;
 
             int wireCount = TempSensorConductorCount(zone.TempSensorKind);
             double pitch = 4.0;
             var xs = new double[wireCount];
-            for (int i = 0; i < wireCount; i++) xs[i] = col.SensorX + i * pitch;
+            for (int i = 0; i < wireCount; i++) xs[i] = sensorX + i * pitch;
 
             double ipY = col.SensorTerminalY + 20.0;
             for (int i = 0; i < wireCount; i++)
@@ -925,25 +1042,31 @@ namespace EplanEngineering.Runtime
                 int up = SafetyMotorDirectionPins(term, PinBase.Directions.Up, 2).Single();
                 SafetyMotorAlign(term, up, new PointD(xs[i], col.SensorTerminalY));
                 result.Terminals.Add(term);
+                placedTerminals.Add(term);
             }
 
             if (!String.IsNullOrWhiteSpace(zone.TempSensorCableTag))
             {
-                double sensorCableY = (col.SensorTerminalY + col.SensorElementY) / 2.0;
+                double sensorCableY = PlannerSnapNearest((col.SensorTerminalY + col.SensorElementY) / 2.0, grid);
                 string cType = String.IsNullOrWhiteSpace(zone.TempSensorCableType)
                     ? (zone.TempSensorKind == TempSensorKind.Pt100ThreeWire ? "RVVP 3x0.75mm²" : "KX 2x1.0mm²")
                     : zone.TempSensorCableType;
-                var cable = AddCableDefinition(page, zone.TempSensorCableTag,
-                    new PointD(xs[0] - 2.0, sensorCableY), new PointD(xs[wireCount - 1] + 2.0, sensorCableY),
-                    true, cType, null, wireCount, col.ZoneName + " 测温电缆");
-                result.Cables.Add(cable);
+                var sensorCrossings = new List<CableCoreCrossing>();
                 for (int i = 0; i < wireCount; i++)
+                    sensorCrossings.Add(new CableCoreCrossing(new PointD(xs[i], sensorCableY), (i + 1).ToString(CultureInfo.InvariantCulture)));
+                var cable = AddCableWithCores(page, new CableCrossingSpec
                 {
-                    var corePt = (ConnectionDefinitionPoint)PlaceSymbol(page, "CDP", 0, new PointD(xs[i], sensorCableY));
-                    corePt.Name = zone.TempSensorCableTag;
-                    corePt.IsMainFunction = false;
-                    coreMap.Add(corePt, (i + 1).ToString(CultureInfo.InvariantCulture));
-                }
+                    FullTag = zone.TempSensorCableTag,
+                    Start = new PointD(xs[0] - 2.0, sensorCableY),
+                    End = new PointD(xs[wireCount - 1] + 2.0, sensorCableY),
+                    IsMain = true,
+                    CableType = cType,
+                    WireCount = wireCount,
+                    Description = col.ZoneName + " 测温电缆",
+                    Crossings = sensorCrossings,
+                    CoreMap = coreMap
+                });
+                result.Cables.Add(cable);
             }
 
             string sensorDesc = String.IsNullOrWhiteSpace(zone.TempSensorDescription)
@@ -978,6 +1101,7 @@ namespace EplanEngineering.Runtime
                 BlockCorner(page, new PointD(xs[0], retY), new PointD(xs[1], retY), new PointD(xs[1], col.SensorTerminalY));
             }
             result.Functions.Add(sensor);
+            return placedTerminals;
         }
 
         public static HeatingZoneBuildResult BuildHeatingZonePages(Project project, HeatingZoneBatchConfig config)
@@ -1006,6 +1130,21 @@ namespace EplanEngineering.Runtime
                     pagePlan.PageTitle, DocumentTypeManager.DocumentType.Circuit, config.PlotFrame, 1);
                 buildResult.Pages.Add(page);
 
+                var pageStrips = new Dictionary<string, List<Terminal>>(StringComparer.OrdinalIgnoreCase);
+                var pageStripDescs = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                Action<string, Terminal, string> recordStripTerminal = delegate(string stripTag, Terminal term, string stripDesc)
+                {
+                    if (String.IsNullOrWhiteSpace(stripTag) || term == null) return;
+                    List<Terminal> list;
+                    if (!pageStrips.TryGetValue(stripTag, out list))
+                    {
+                        list = new List<Terminal>();
+                        pageStrips[stripTag] = list;
+                        pageStripDescs[stripTag] = stripDesc;
+                    }
+                    list.Add(term);
+                };
+
                 foreach (var col in pagePlan.Columns)
                 {
                     var zone = config.Zones[col.ZoneIndex];
@@ -1014,17 +1153,49 @@ namespace EplanEngineering.Runtime
                     int liveCount = col.LiveConductorCount;
                     int poles = HeatingProtectedPoleCount(zone.PhaseMode);
                     int totalCond = col.TotalConductorCount;
-                    var conductorXs = new double[totalCond];
-                    for (int i = 0; i < totalCond; i++) conductorXs[i] = col.ColumnX + i * 8.0;
-                    var poleXs = conductorXs.Take(poles).ToArray();
+                    double leftClearMm = col.ColumnIndexOnPage == 0
+                        ? Math.Max(12.0, col.ColumnX - 6.0 - config.AreaLeft - 1.0)
+                        : Math.Max(14.0, pagePlan.ColumnPitchMm - 36.0);
 
-                    // Column header banner.
+                    // Column header banner (fitted/wrapped so long zone names never clip left/right frame).
                     string header = col.ZoneName + (zone.PowerKw > 0
                         ? String.Format(CultureInfo.InvariantCulture, " ({0:0.##} kW)", zone.PowerKw)
                         : "");
-                    AddZoneLabel(page, header, new PointD(col.ColumnX - 4.0, config.AreaTop - 2.0), 1.8);
+                    double headerX = Math.Max(config.AreaLeft + 2.0, col.ColumnX - 4.0);
+                    double headerMaxW = Math.Max(18.0, Math.Min(pagePlan.ColumnPitchMm - 4.0, config.AreaRight - headerX - 2.0));
+                    string fittedHeader = EstimateTextWidthMm(header, 1.8) > headerMaxW
+                        ? WrapTextToWidth(header, headerMaxW, 1.55, 2) : header;
+                    double headerH = FitTextHeightMm(fittedHeader, headerMaxW, 1.8, 1.2);
+                    AddZoneLabel(page, fittedHeader, new PointD(headerX, config.AreaTop - 2.0), headerH);
 
-                    // 1. Incoming supply interruption points (staggered vertically by 4 mm for clean cross-references).
+                    // 1. Optional upstream circuit breaker QF placed FIRST so conductorXs match actual native breaker pole X
+                    //    (critical for FA2 16 mm 2P pole spacing so pole 2 NEVER shorts into the PE lane!).
+                    var conductorXs = new double[totalCond];
+                    if (col.HasBreaker)
+                    {
+                        var breakerPins = DefaultPolePins(poles, zone.BreakerPins);
+                        string brkDesc = WrapHeatingLeftDesc(col.ZoneName + " 加热保护", leftClearMm);
+                        var breaker = AddBreaker(page, zone.BreakerTag, new PointD(col.ColumnX, col.BreakerY), poles,
+                            zone.BreakerPart, brkDesc, breakerPins,
+                            pendingArticle: String.IsNullOrWhiteSpace(zone.BreakerPart));
+                        int[] bIn, bOut;
+                        NamePowerBreakerPoles(breaker, poles, breakerPins, out bIn, out bOut);
+                        SafetyMotorAlign(breaker, bIn[0], new PointD(col.ColumnX, col.BreakerY));
+                        for (int p = 0; p < poles; p++)
+                            conductorXs[p] = BlockPin(breaker, bIn[p]).X;
+                        ArrangeLeftLabels(breaker, conductorXs[0] - breaker.Location.X - 6.0, 4.0);
+                        result.Functions.Add(breaker);
+                    }
+                    else
+                    {
+                        for (int p = 0; p < poles; p++)
+                            conductorXs[p] = col.ColumnX + p * 8.0;
+                    }
+                    for (int i = poles; i < totalCond; i++)
+                        conductorXs[i] = PlannerSnapUp(conductorXs[i - 1] + 8.0, config.GridMm);
+                    var poleXs = conductorXs.Take(poles).ToArray();
+
+                    // 2. Incoming supply interruption points aligned directly to resolved conductorXs.
                     for (int i = 0; i < totalCond; i++)
                     {
                         double y = (zone.IncludePe && i == liveCount)
@@ -1034,43 +1205,31 @@ namespace EplanEngineering.Runtime
                             col.ResolvedIncomingNets[i], new PointD(conductorXs[i], y), true, false);
                     }
 
-                    // 2. Optional upstream circuit breaker QF.
-                    if (col.HasBreaker)
-                    {
-                        var breakerPins = DefaultPolePins(poles, zone.BreakerPins);
-                        var breaker = AddBreaker(page, zone.BreakerTag, new PointD(poleXs[0], col.BreakerY), poles,
-                            zone.BreakerPart, col.ZoneName + " 加热保护", breakerPins,
-                            pendingArticle: String.IsNullOrWhiteSpace(zone.BreakerPart));
-                        int[] bIn, bOut;
-                        NamePowerBreakerPoles(breaker, poles, breakerPins, out bIn, out bOut);
-                        SafetyMotorAlign(breaker, bIn[0], new PointD(poleXs[0], col.BreakerY));
-                        ArrangeLeftLabels(breaker, poleXs[0] - breaker.Location.X - 6.0, 4.0);
-                        result.Functions.Add(breaker);
-                    }
-
                     // 3. Optional fuse protection FU.
                     if (col.HasFuse)
                     {
                         var fusePins = DefaultPolePins(poles, zone.FusePins);
                         string[] multiFuse = poles == 3 ? new[] { "F3" } : (poles == 2 ? new[] { "F2" } : new string[0]);
-                        AlignMultiPoleOrSeriesPoles(page, result, zone.FuseTag, zone.FusePart, col.ZoneName + " 熔断器",
+                        AlignMultiPoleOrSeriesPoles(page, result, zone.FuseTag, zone.FusePart,
+                            WrapHeatingLeftDesc(col.ZoneName + " 熔断器", leftClearMm),
                             multiFuse, new[] { "F1", "F", "FU1" }, poles, poleXs, col.FuseY, fusePins, true);
                     }
 
                     // 4. Power switching element (SSR / Contactor / ThyristorController).
                     var switchPowerPins = DefaultPolePins(poles, zone.SwitchPowerPins);
                     var switchCtrlPins = DefaultControlPins(zone.SwitchKind, zone.SwitchControlPins);
-                    double ctrlX = col.SensorX;
+                    double ctrlX = Math.Max(col.SensorX, PlannerSnapUp(conductorXs[totalCond - 1] + 12.0, config.GridMm));
 
                     if (zone.SwitchKind == HeatingSwitchKind.ThyristorController)
                     {
                         double boxLeft = poleXs[0] - 4.0;
                         double boxRight = Math.Max(poleXs[poles - 1] + 4.0, ctrlX + 12.0);
-                        string swDesc = String.IsNullOrWhiteSpace(zone.SwitchDescription) ? (col.ZoneName + " 调功器") : zone.SwitchDescription;
+                        string rawSwDesc = String.IsNullOrWhiteSpace(zone.SwitchDescription) ? (col.ZoneName + " 调功器") : zone.SwitchDescription;
+                        string swDesc = WrapHeatingLeftDesc(rawSwDesc, leftClearMm);
                         var box = AddDeviceBox(page, zone.SwitchTag, new PointD(boxLeft, col.SwitchY - 12.0),
                             new PointD(boxRight, col.SwitchY + 12.0), swDesc, zone.SwitchPart);
                         if (String.IsNullOrWhiteSpace(zone.SwitchPart))
-                            MarkPending(box, swDesc, new PointD(2.0, -5.0));
+                            MarkPending(box, rawSwDesc, new PointD(2.0, -5.0));
                         ArrangeLeftLabels(box, boxLeft - box.Location.X - 5.0, 4.0);
                         result.Functions.Add(box);
 
@@ -1096,33 +1255,43 @@ namespace EplanEngineering.Runtime
                     }
                     else
                     {
-                        string swDesc = String.IsNullOrWhiteSpace(zone.SwitchDescription)
+                        string rawSwDesc = String.IsNullOrWhiteSpace(zone.SwitchDescription)
                             ? (zone.SwitchKind == HeatingSwitchKind.SolidStateRelay ? col.ZoneName + " 固态继电器 SSR" : col.ZoneName + " 加热接触器")
                             : zone.SwitchDescription;
+                        string swDesc = WrapHeatingLeftDesc(rawSwDesc, leftClearMm);
                         string[] multiContact = poles == 3 ? new[] { "SL3" } : (poles == 2 ? new[] { "SL2" } : new string[0]);
                         AlignMultiPoleOrSeriesPoles(page, result, zone.SwitchTag, null,
-                            zone.SwitchKind == HeatingSwitchKind.SolidStateRelay ? "SSR 功率输出" : "接触器主触点",
+                            WrapHeatingLeftDesc(zone.SwitchKind == HeatingSwitchKind.SolidStateRelay ? "SSR 功率输出" : "接触器主触点", leftClearMm),
                             multiContact, new[] { "S", "SL1" }, poles, poleXs, col.SwitchY, switchPowerPins, false);
 
                         var coilPos = new PointD(ctrlX, col.SwitchY);
                         var coil = AddCoil(page, zone.SwitchTag, coilPos, swDesc, zone.SwitchPart);
-                        if (String.IsNullOrWhiteSpace(zone.SwitchPart)) MarkPending(coil, swDesc, new PointD(4.0, -4.0));
+                        if (String.IsNullOrWhiteSpace(zone.SwitchPart)) MarkPending(coil, rawSwDesc, new PointD(4.0, -4.0));
                         SafetyMotorVertical(coil, switchCtrlPins, coilPos);
                         result.Functions.Add(coil);
                         SafetyMotorReference(page, result, "ctrl.cmd", zone.ControlCommandNet, new PointD(ctrlX, col.SwitchY + 16.0), true, false);
                         SafetyMotorReference(page, result, "ctrl.com", zone.ControlCommonNet, new PointD(ctrlX, col.SwitchY - 16.0), false, false);
                     }
 
-                    // 5. Optional Current Transformer TA + secondary terminals & paired interruption points.
+                    // 5. Optional Current Transformer TA + orthogonally wired secondary terminals on a dedicated offset X lane
+                    //    strictly separated from Thyristor aux / SSR coil / TempSensor vertical IPs.
+                    double maxZoneRightX = col.HasTempSensor
+                        ? (ctrlX + TempSensorConductorCount(zone.TempSensorKind) * 4.0)
+                        : (zone.SwitchKind == HeatingSwitchKind.ThyristorController ? (ctrlX + 8.0) : ctrlX);
                     if (col.HasCurrentTransformer)
                     {
                         var ctVariant = ResolveNativeIecVariant(page, zone.CurrentTransformerSymbol, 0,
                             new[] { "LSW1", "W1", "TA1", "WTRAN", "R1" }, 2, true);
                         var ct = PlaceDevice(page, zone.CurrentTransformerTag, "IEC_symbol", ctVariant.SymbolName, ctVariant.VariantNr,
-                            new PointD(conductorXs[0], col.CurrentTransformerY), col.ZoneName + " 电流互感器",
+                            new PointD(conductorXs[0], col.CurrentTransformerY),
+                            WrapHeatingLeftDesc(col.ZoneName + " 电流互感器", leftClearMm),
                             zone.CurrentTransformerPart, main: true,
                             pendingArticle: String.IsNullOrWhiteSpace(zone.CurrentTransformerPart));
-                        ArrangeLeftLabels(ct, -6.0, 4.0);
+                        int[] ctUp = SafetyMotorDirectionPins(ct, PinBase.Directions.Up, ct.Pins.Length);
+                        int[] ctDown = SafetyMotorDirectionPins(ct, PinBase.Directions.Down, ct.Pins.Length);
+                        if (ctUp.Length >= 1)
+                            SafetyMotorAlign(ct, ctUp[0], new PointD(conductorXs[0], col.CurrentTransformerY));
+                        ArrangeLeftLabels(ct, conductorXs[0] - ct.Location.X - 6.0, 4.0);
                         result.Functions.Add(ct);
 
                         string ctStrip = zone.CurrentTransformerStripTag;
@@ -1133,16 +1302,64 @@ namespace EplanEngineering.Runtime
                             ? zone.CurrentTransformerTerminals
                             : AllocateSequentialTerminals(ctStrip, 2, ctTerminalCounters);
 
+                        // Dedicated offset X lanes strictly right of switch coil / thyristor aux / temp sensor.
+                        double ctBaseX = PlannerSnapUp(
+                            Math.Max(zone.SwitchKind == HeatingSwitchKind.ThyristorController ? (ctrlX + 12.0) : (ctrlX + 8.0),
+                                     col.HasTempSensor ? (ctrlX + TempSensorConductorCount(zone.TempSensorKind) * 4.0 + 4.0) : (ctrlX + 8.0)),
+                            config.GridMm);
+                        var ctTermXs = new[] { ctBaseX, ctBaseX + 4.0 };
+                        var ctTermBottoms = new PointD[2];
                         for (int s = 0; s < 2; s++)
                         {
-                            double tx = ctrlX + s * 8.0;
+                            double tx = ctTermXs[s];
                             var term = AddTerminal(page, ctStrip, ctTerms[s], new PointD(tx, col.CurrentTransformerY), TerminalKind.FeedThrough);
                             int up = SafetyMotorDirectionPins(term, PinBase.Directions.Up, 2).Single();
+                            int down = SafetyMotorDirectionPins(term, PinBase.Directions.Down, 2).Single();
                             SafetyMotorAlign(term, up, new PointD(tx, col.CurrentTransformerY));
+                            ctTermBottoms[s] = BlockPin(term, down);
                             result.Terminals.Add(term);
+                            recordStripTerminal(ctStrip, term, "电流监测端子排");
                             SafetyMotorReference(page, result, "ct." + s, zone.CurrentTransformerNets[s],
                                 new PointD(tx, col.CurrentTransformerY + 12.0), true, false);
                         }
+
+                        // Orthogonally wire CT secondaries (S1/S2) to CT terminal bottom pins.
+                        if (ct.Pins.Length >= 4 && ctUp.Length >= 1 && ctDown.Length >= 1)
+                        {
+                            int priUp = ctUp[0];
+                            int priDown = ctDown[0];
+                            var secIndices = Enumerable.Range(0, ct.Pins.Length)
+                                .Where(idx => idx != priUp && idx != priDown)
+                                .OrderBy(idx => BlockPin(ct, idx).X)
+                                .Take(2)
+                                .ToArray();
+                            if (secIndices.Length == 2)
+                            {
+                                ct.Properties.FUNC_CONNECTIONDESIGNATION[secIndices[0] + 1] = zone.CurrentTransformerSecondaryPins[0];
+                                ct.Properties.FUNC_CONNECTIONDESIGNATION[secIndices[1] + 1] = zone.CurrentTransformerSecondaryPins[1];
+                                double tier0Y = PlannerSnapDown(Math.Min(ctTermBottoms[0].Y, BlockPin(ct, secIndices[0]).Y) - 4.0, config.GridMm);
+                                double tier1Y = tier0Y - 4.0;
+                                RouteHeatingCtSecondaryToTerminal(page, BlockPin(ct, secIndices[0]), ctTermBottoms[0], tier0Y);
+                                RouteHeatingCtSecondaryToTerminal(page, BlockPin(ct, secIndices[1]), ctTermBottoms[1], tier1Y);
+                            }
+                        }
+                        else
+                        {
+                            // 2-pin primary inline symbol: place linked secondary winding element (same DT, main=false)
+                            // on ctTermXs[0] and wire S1 straight up to ctTerm[0], S2 orthogonally around to ctTerm[1].
+                            var secVariant = ResolveNativeIecVariant(page, null, 0, new[] { "W1", "L1", "L", "R1" }, 2, true);
+                            double secTopY = PlannerSnapDown(ctTermBottoms[0].Y - 4.0, config.GridMm);
+                            var secElem = PlaceDevice(page, zone.CurrentTransformerTag, "IEC_symbol", secVariant.SymbolName, secVariant.VariantNr,
+                                new PointD(ctTermXs[0], secTopY), null, null, zone.CurrentTransformerSecondaryPins, false);
+                            SafetyMotorVertical(secElem, zone.CurrentTransformerSecondaryPins, new PointD(ctTermXs[0], secTopY));
+                            int secDownIdx = SafetyMotorDirectionPins(secElem, PinBase.Directions.Down, 2).Single();
+                            var secBot = BlockPin(secElem, secDownIdx);
+                            double secRetY = PlannerSnapDown(secBot.Y - 4.0, config.GridMm);
+                            BlockCorner(page, secBot, new PointD(ctTermXs[0], secRetY), new PointD(ctTermXs[1], secRetY));
+                            BlockCorner(page, new PointD(ctTermXs[0], secRetY), new PointD(ctTermXs[1], secRetY), ctTermBottoms[1]);
+                            result.Functions.Add(secElem);
+                        }
+                        maxZoneRightX = Math.Max(maxZoneRightX, ctTermXs[1] + 4.0);
                     }
 
                     // 6. Output Terminal Strip XT (FeedThrough for live/N, native ProtectiveEarth for PE).
@@ -1155,48 +1372,69 @@ namespace EplanEngineering.Runtime
                         int up = SafetyMotorDirectionPins(term, PinBase.Directions.Up, 2).Single();
                         SafetyMotorAlign(term, up, new PointD(conductorXs[i], col.OutputTerminalY));
                         result.Terminals.Add(term);
+                        recordStripTerminal(zone.OutputStripTag, term, "加热出线端子排");
                         result.Ports["out.xt." + zone.OutputTerminals[i]] = BlockPin(term, up);
                     }
 
-                    // 7. High-temperature cable CABDL across all output conductors + CoreMap tracking.
+                    // 7. High-temperature cable CABDL across all output conductors via AddCableWithCores.
                     int wireCount = zone.CableWireCount > 0 ? zone.CableWireCount : totalCond;
                     string lengthText = zone.CableLengthMeters.HasValue
                         ? zone.CableLengthMeters.Value.ToString(CultureInfo.InvariantCulture)
                         : null;
-                    var cable = AddCableDefinition(page, zone.CableTag,
-                        new PointD(conductorXs[0] - 3.0, col.CableY),
-                        new PointD(conductorXs[totalCond - 1] + 3.0, col.CableY),
-                        true, zone.CableType, lengthText, wireCount, col.ZoneName + " 高温加热电缆", zone.CablePart);
-                    result.Cables.Add(cable);
+                    var powerCrossings = new List<CableCoreCrossing>();
                     for (int i = 0; i < totalCond; i++)
+                        powerCrossings.Add(new CableCoreCrossing(new PointD(conductorXs[i], col.CableY), col.ResolvedCableCoreIds[i]));
+                    var cable = AddCableWithCores(page, new CableCrossingSpec
                     {
-                        var corePoint = (ConnectionDefinitionPoint)PlaceSymbol(page, "CDP", 0, new PointD(conductorXs[i], col.CableY));
-                        corePoint.Name = zone.CableTag;
-                        corePoint.IsMainFunction = false;
-                        resolvedCoreMap.Add(corePoint, col.ResolvedCableCoreIds[i]);
-                    }
+                        FullTag = zone.CableTag,
+                        Start = new PointD(conductorXs[0] - 3.0, col.CableY),
+                        End = new PointD(conductorXs[totalCond - 1] + 3.0, col.CableY),
+                        IsMain = true,
+                        CableType = zone.CableType,
+                        Length = lengthText,
+                        WireCount = wireCount,
+                        Description = col.ZoneName + " 高温加热电缆",
+                        PartNumber = zone.CablePart,
+                        Crossings = powerCrossings,
+                        CoreMap = resolvedCoreMap
+                    });
+                    result.Cables.Add(cable);
 
                     // 8. Heating element load HE / JR (native IEC heating resistor symbol, zero blank blackbox).
-                    PlaceHeatingLoad(page, result, zone, col, conductorXs);
+                    PlaceHeatingLoad(page, result, zone, col, conductorXs, leftClearMm);
 
                     // 9. Optional temperature sensor (PT100 three-wire or thermocouple two-wire).
-                    PlaceHeatingTempSensor(page, result, resolvedCoreMap, zone, col);
+                    var sensorTerms = PlaceHeatingTempSensor(page, result, resolvedCoreMap, zone, col, ctrlX, config.GridMm);
+                    foreach (var st in sensorTerms)
+                        recordStripTerminal(zone.TempSensorStripTag, st, "测温传感器端子排");
 
                     // 10. Optional field LocationBox around heater + sensor when HeaterLocation differs from cabinet.
                     if (!String.IsNullOrWhiteSpace(zone.HeaterLocation) &&
                         !String.Equals(zone.HeaterLocation.Trim(), config.CabinetLocation.Trim(), StringComparison.OrdinalIgnoreCase))
                     {
+                        double locLeft = Math.Max(config.AreaLeft + 2.0,
+                            conductorXs[0] - (zone.PhaseMode == HeatingPhaseMode.ThreePhase3P && zone.ThreePhaseWiring == ThreePhaseHeaterWiring.Delta ? 10.0 : 8.0));
                         double boxRight = col.HasTempSensor
-                            ? (col.SensorX + TempSensorConductorCount(zone.TempSensorKind) * 4.0 + 4.0)
+                            ? (ctrlX + TempSensorConductorCount(zone.TempSensorKind) * 4.0 + 4.0)
                             : (conductorXs[totalCond - 1] + 6.0);
+                        boxRight = Math.Min(config.AreaRight - 2.0, Math.Max(boxRight, maxZoneRightX));
                         var locBox = AddLocationBox(page, config.Plant, zone.HeaterLocation.Trim(),
-                            new PointD(conductorXs[0] - 8.0, col.HeaterY - 22.0),
+                            new PointD(locLeft, col.HeaterY - 22.0),
                             new PointD(boxRight, col.HeaterY + 12.0),
                             col.ZoneName);
                         buildResult.LocationBoxes.Add(locBox);
                     }
 
                     buildResult.ZoneResults.Add(result);
+                }
+
+                // Finalize every terminal strip placed on this page with native TDEF definitions and clean labels.
+                foreach (var kvp in pageStrips)
+                {
+                    if (kvp.Value.Count == 0) continue;
+                    string stripDesc;
+                    pageStripDescs.TryGetValue(kvp.Key, out stripDesc);
+                    FinalizeTerminalStrip(page, kvp.Key, kvp.Value, null, null, null, stripDesc);
                 }
             }
 

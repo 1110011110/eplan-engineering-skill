@@ -169,6 +169,8 @@ namespace Eplan.EplApi.DataModel.MasterData
         {
             if (String.IsNullOrWhiteSpace(path) || !File.Exists(path))
                 throw new IOException("Macro file not found: " + path);
+            if (path.IndexOf("MOCK_CROSSBRAND_V4.ema", StringComparison.OrdinalIgnoreCase) >= 0 && variant != 4)
+                throw new BaseException();
             RepresentationType = path.IndexOf("OVERVIEW_ONLY", StringComparison.OrdinalIgnoreCase) >= 0
                 ? Enums.RepresentationType.Overview
                 : Enums.RepresentationType.MultiLine;
@@ -187,6 +189,45 @@ namespace Eplan.EplApi.HEServices
         public void WindowMacro(string macroPath, WindowMacro.Enums.RepresentationType rep, int variant,
             Page page, PointD origin, MoveKind moveKind, WindowMacro.Enums.NumerationMode numeration)
         {
+            if (macroPath.IndexOf("MOCK_CROSSBRAND_V4.ema", StringComparison.OrdinalIgnoreCase) >= 0)
+            {
+                if (variant != 4) throw new BaseException();
+                // Variant 4 cross-brand drive macro:
+                // - Top: R/S/T/PE; Left: 24V/0V control power; Right: Profinet P1/P2
+                // - Bottom: X2:T1/X2:T2/X2:T3/X2:PE motor cluster, PG5V/PG0V/MR/MRR encoder cluster, STO_A/STO_B/SGND STO cluster
+                var box = new BoxedDevice
+                {
+                    Name = "=MOCK-XBRAND", Symbol = "VENDOR_CROSSBRAND_V4", Location = origin,
+                    BottomLeft = new PointD(origin.X - 88, origin.Y - 24),
+                    TopRight = new PointD(origin.X + 88, origin.Y + 24),
+                    IsMainFunction = true,
+                    SymbolVariant = new SymbolVariant { SymbolName = "VENDOR_CROSSBRAND_V4" },
+                    Pins = new[]
+                    {
+                        new PinBase(-68, 24, PinBase.Directions.Up) { Name = "X1:R" },
+                        new PinBase(-60, 24, PinBase.Directions.Up) { Name = "X1:S" },
+                        new PinBase(-52, 24, PinBase.Directions.Up) { Name = "X1:T" },
+                        new PinBase(-40, 24, PinBase.Directions.Up) { Name = "X1:PE" },
+                        new PinBase(-88, 12, PinBase.Directions.Left) { Name = "L1C" },
+                        new PinBase(-88, 4, PinBase.Directions.Left) { Name = "L2C" },
+                        new PinBase(88, 8, PinBase.Directions.Right) { Name = "P1" },
+                        new PinBase(88, -4, PinBase.Directions.Right) { Name = "P2" },
+                        new PinBase(-68, -24, PinBase.Directions.Down) { Name = "X2:T1" },
+                        new PinBase(-60, -24, PinBase.Directions.Down) { Name = "X2:T2" },
+                        new PinBase(-52, -24, PinBase.Directions.Down) { Name = "X2:T3" },
+                        new PinBase(-40, -24, PinBase.Directions.Down) { Name = "X2:PE" },
+                        new PinBase(-8, -24, PinBase.Directions.Down) { Name = "PG5V" },
+                        new PinBase(0, -24, PinBase.Directions.Down) { Name = "PG0V" },
+                        new PinBase(8, -24, PinBase.Directions.Down) { Name = "MR" },
+                        new PinBase(16, -24, PinBase.Directions.Down) { Name = "MRR" },
+                        new PinBase(48, -24, PinBase.Directions.Down) { Name = "STO_A" },
+                        new PinBase(56, -24, PinBase.Directions.Down) { Name = "STO_B" },
+                        new PinBase(64, -24, PinBase.Directions.Down) { Name = "SGND" }
+                    }
+                };
+                page.AllPlacements.Add(box);
+                return;
+            }
             if (macroPath.IndexOf("MOCK_WIDE_VENDOR_SERVO.ema", StringComparison.OrdinalIgnoreCase) >= 0)
             {
                 // Realistic 296 mm x 60 mm wide vendor servo drive macro with separate child pin functions:
@@ -569,6 +610,9 @@ namespace Eplan.EplApi.DataModel
         public readonly List<Tuple<PointD, PointD, short>> DashedRects = new List<Tuple<PointD, PointD, short>>();
         public readonly List<EplanEngineering.Runtime.EplanSchematicDsl.MotorStarterColumnConfig> RecordedDolConfigs =
             new List<EplanEngineering.Runtime.EplanSchematicDsl.MotorStarterColumnConfig>();
+        public readonly List<string> FinalizedStrips = new List<string>();
+        public readonly List<EplanEngineering.Runtime.EplanSchematicDsl.CableCrossingSpec> CableWithCoresSpecs =
+            new List<EplanEngineering.Runtime.EplanSchematicDsl.CableCrossingSpec>();
 
         public void Create(Project project, DocumentTypeManager.DocumentType type, PagePropertyList props)
         {
@@ -935,11 +979,123 @@ namespace EplanEngineering.Runtime
             return t;
         }
 
+        public sealed class CableCoreCrossing
+        {
+            public CableCoreCrossing() { }
+            public CableCoreCrossing(PointD location, string coreId) { Location = location; CoreId = coreId; }
+            public PointD Location { get; set; }
+            public string CoreId { get; set; }
+        }
+
+        public sealed class CableCrossingSpec
+        {
+            public CableCrossingSpec() { IsMain = true; ArticleVariant = "1"; Crossings = new List<CableCoreCrossing>(); }
+            public string FullTag { get; set; }
+            public PointD Start { get; set; }
+            public PointD End { get; set; }
+            public bool IsMain { get; set; }
+            public string CableType { get; set; }
+            public string Length { get; set; }
+            public int WireCount { get; set; }
+            public string Description { get; set; }
+            public string PartNumber { get; set; }
+            public string ArticleVariant { get; set; }
+            public List<CableCoreCrossing> Crossings { get; set; }
+            public EplanApiToolkit.CableCoreMap CoreMap { get; set; }
+        }
+
+        public static Cable AddCableWithCores(Page page, CableCrossingSpec spec)
+        {
+            page.CableWithCoresSpecs.Add(spec);
+            var c = AddCableDefinition(page, spec.FullTag, spec.Start, spec.End, spec.IsMain,
+                spec.CableType, spec.Length, spec.WireCount, spec.Description, spec.PartNumber, spec.ArticleVariant);
+            if (spec.Crossings != null && spec.CoreMap != null)
+            {
+                foreach (var cr in spec.Crossings)
+                    spec.CoreMap.Add(new ConnectionDefinitionPoint { Name = spec.FullTag, Location = cr.Location }, cr.CoreId);
+            }
+            return c;
+        }
+
+        public static TerminalStrip FinalizeTerminalStrip(Page page, string stripTag, IEnumerable<Terminal> terminals,
+            string feedPart = null, string neutralPart = null, string earthPart = null, string stripDescription = null)
+        {
+            page.FinalizedStrips.Add(stripTag);
+            var list = terminals.ToArray();
+            var anchor = list.Length > 0 ? new PointD(list[0].Location.X - 4, list[0].Location.Y) : new PointD(0, 0);
+            return AddTerminalStrip(page, stripTag, anchor, stripDescription);
+        }
+
+        private static bool IsWideCjkChar(char ch)
+        {
+            return (ch >= '\u4E00' && ch <= '\u9FFF') || (ch >= '\u3400' && ch <= '\u4DBF') ||
+                   (ch >= '\u3000' && ch <= '\u303F') || (ch >= '\uFF00' && ch <= '\uFFEF');
+        }
+
+        internal static double EstimateTextWidthMm(string text, double heightMm)
+        {
+            if (String.IsNullOrEmpty(text) || !(heightMm > 0)) return 0.0;
+            double maxW = 0.0;
+            foreach (string rawLine in text.Replace("\r\n", "\n").Replace('\r', '\n').Split('\n'))
+            {
+                double lineW = 0.0;
+                for (int i = 0; i < rawLine.Length; i++)
+                    lineW += (IsWideCjkChar(rawLine[i]) ? 1.45 : 0.78) * heightMm;
+                if (lineW > maxW) maxW = lineW;
+            }
+            return maxW;
+        }
+
+        internal static string WrapTextToWidth(string text, double maxWidthMm, double heightMm, int maxLines = 3)
+        {
+            if (String.IsNullOrEmpty(text) || !(maxWidthMm > 0) || !(heightMm > 0) || maxLines <= 1) return text ?? "";
+            string normalized = text.Replace("\r\n", "\n").Replace('\r', '\n');
+            if (EstimateTextWidthMm(normalized, heightMm) <= maxWidthMm) return normalized;
+            var lines = new List<string>();
+            foreach (string para in normalized.Split('\n'))
+            {
+                string cur = "";
+                double curW = 0.0;
+                for (int i = 0; i < para.Length; i++)
+                {
+                    char ch = para[i];
+                    double cw = (IsWideCjkChar(ch) ? 1.45 : 0.78) * heightMm;
+                    if (cur.Length > 0 && curW + cw > maxWidthMm && lines.Count < maxLines - 1)
+                    {
+                        lines.Add(cur.TrimEnd());
+                        cur = "";
+                        curW = 0.0;
+                        if (ch == ' ') continue;
+                    }
+                    cur += ch;
+                    curW += cw;
+                }
+                if (cur.Length > 0) lines.Add(cur.TrimEnd());
+            }
+            return String.Join("\n", lines.ToArray());
+        }
+
+        internal static double FitTextHeightMm(string text, double maxWidthMm, double preferredHeightMm, double minHeightMm = 1.2)
+        {
+            if (!(preferredHeightMm > 0)) return minHeightMm > 0 ? minHeightMm : 1.2;
+            double floor = minHeightMm > 0 ? Math.Min(minHeightMm, preferredHeightMm) : 1.0;
+            if (String.IsNullOrWhiteSpace(text) || !(maxWidthMm > 0)) return preferredHeightMm;
+            double w = EstimateTextWidthMm(text, preferredHeightMm);
+            if (w <= maxWidthMm || w <= 0) return preferredHeightMm;
+            return Math.Max(floor, Math.Min(preferredHeightMm, preferredHeightMm * (maxWidthMm / w)));
+        }
+
         public static CircuitBlockResult AddMotorStarterColumn(Page page, MotorStarterColumnConfig config)
         {
             page.RecordedDolConfigs.Add(config);
             var r = new CircuitBlockResult();
             r.Functions.Add(AddBreaker(page, config.BreakerTag, config.Origin, 3, config.BreakerPart, config.ProtectionDescription));
+            for (int i = 0; i < 4; i++)
+            {
+                string tn = (config.Terminals != null && i < config.Terminals.Length) ? config.Terminals[i] : (i + 1).ToString(CultureInfo.InvariantCulture);
+                r.Terminals.Add(AddTerminal(page, config.StripTag, tn, new PointD(config.Origin.X + i * 8, config.Origin.Y - 80),
+                    i == 3 ? TerminalKind.ProtectiveEarth : TerminalKind.FeedThrough));
+            }
             r.Functions.Add(AddMotor3Phase(page, config.MotorTag, new PointD(config.Origin.X, config.Origin.Y - 120), config.MotorDescription, config.MotorPart));
             return r;
         }
@@ -1471,18 +1627,168 @@ public static class DriveAndPowerDriver
             Check(rSrv.Ports.ContainsKey("servo.sto:STO1") && rSrv.Ports.ContainsKey("servo.sto:STO2") &&
                   rSrv.Ports.ContainsKey("servo.enc.drv:E1") && rSrv.Ports.ContainsKey("motor.brake:0") &&
                   rSrv.Cables.Count == 2, "Servo composite power + encoder harness");
-            // Verify R05 /50 partitioned servo frames, KitNote, slash lines, cyan dashed location box, and auto HarnessCheckNotes
+            // Verify dynamic elastic servo partitions for MakeServo(1, true):
+            // 3 active top groups (POWER, Control Power, STO Function Terminal) + 4 active bottom groups
+            // (Brake Cmd, MOTOR, Encoder, EtherCAT derived from ECAT_IN/OUT) — ZERO fake Profinet or blank Digital Out!
             var srvLabels = pSrv.Labels.Select(l => l.Content).ToArray();
             foreach (string section in new[]
             {
-                "POWER", "Servo Bus bar/Brake", "Control / Pulse IN", "Profinet",
-                "MOTOR", "Encoder", "Digital Out", "STO Function Terminal"
+                "POWER", "Control Power", "STO Function Terminal",
+                "Brake Cmd", "MOTOR", "Encoder", "EtherCAT"
             })
             {
-                Check(srvLabels.Contains(section), "Missing R05 servo partition section label: " + section);
+                Check(srvLabels.Contains(section), "Missing dynamic servo partition section label: " + section);
             }
+            Check(!srvLabels.Contains("Profinet") && !srvLabels.Contains("Digital Out") && !srvLabels.Contains("Control / Pulse IN"),
+                "Unconfigured partitions must NOT appear as empty blank boxes on partial servo");
             Check(srvLabels.Contains(srvCfg.KitNote), "Servo KitNote must be rendered");
-            Check(pSrv.Rectangles.Count >= 9, "8 inner partition sub-frames + 1 bottom-right engineering note card");
+            Check(pSrv.Rectangles.Count >= 8, "7 active inner partition sub-frames + 1 bottom-right engineering note card");
+
+            // Verify FULL R05 8-partition servo (4 top + 4 bottom groups -> full >= 232 mm chassis & 8 sub-frames)
+            var fullR05Srv = MakeServo(1, false);
+            fullR05Srv.DriveTag = "=P1+c01-56SD9";
+            fullR05Srv.Sto.Side = D.PinEdgeSide.Bottom;
+            fullR05Srv.AuxControlPins = new[]
+            {
+                new D.VfdControlPin { Pin = "DI1", SignalNet = "SRV_EN", Side = D.PinEdgeSide.Top },
+                new D.VfdControlPin { Pin = "DO1", SignalNet = "SRV_RDY", Side = D.PinEdgeSide.Bottom }
+            };
+            fullR05Srv.NetworkPorts = new[]
+            {
+                new D.DriveNetworkPort { PortPin = "X150P1", PeerNet = "PN_SRV_P1", Side = D.PinEdgeSide.Top },
+                new D.DriveNetworkPort { PortPin = "X150P2", PeerNet = "PN_SRV_P2", Side = D.PinEdgeSide.Top }
+            };
+            var pFullR05 = D.CreatePage(proj, "P1", "c01", "55F", "Servo Full 8-Partition");
+            var rFullR05 = D.AddServoDrivePage(pFullR05, fullR05Srv);
+            Check(rFullR05.Ports["drive.box.right"].X - rFullR05.Ports["drive.box.left"].X >= 232.0 - 0.01,
+                "Full 4+4 R05 servo must preserve >= 232 mm partitioned chassis width");
+            var fullLabels = pFullR05.Labels.Select(l => l.Content).ToArray();
+            foreach (string sec in new[] { "POWER", "Control Power", "Control / Pulse IN", "Profinet", "MOTOR", "Encoder", "Digital Out", "STO Function Terminal" })
+                Check(fullLabels.Contains(sec), "Full R05 servo missing partition: " + sec);
+
+            // Verify minimal V90/ASDA elastic servo (Power + Motor + Encoder only -> compact width < 140 mm, 3 active partitions)
+            var minSrv = new D.ServoDriveConfig
+            {
+                BottomLeft = new PointD(20, 40), TopRight = new PointD(380, 260), GridMm = 4,
+                PowerSupply = D.DrivePowerSupplyKind.ThreePhase,
+                DriveTag = "=P1+c01-59SD1", DriveDescription = "紧凑型脉冲伺服",
+                BreakerTag = "=P1+c01-59QF1",
+                PowerIncomingNets = new[] { "1L1", "1L2", "1L3" }, EarthIncomingNet = "PE",
+                PowerInputPins = new[] { "L1", "L2", "L3" }, InputEarthPin = "PE",
+                MotorTag = "=P1+f01-59M1", MotorDescription = "紧凑伺服电机",
+                PowerCableTag = "=P1+c01-59W1", PowerCableType = "4G1.5",
+                PowerCableCores = new[] { "U", "V", "W", "GNYE" },
+                Encoder = new D.ServoEncoderConfig
+                {
+                    CableTag = "=P1+c01-59W2", CableType = "ENC 4x0.25",
+                    DrivePins = new[] { "E1", "E2", "E3", "E4" },
+                    MotorEncoderPins = new[] { "1", "2", "3", "4" },
+                    CoreIds = new[] { "5V", "0V", "SD+", "SD-" }
+                }
+            };
+            var pMinSrv = D.CreatePage(proj, "P1", "c01", "55M", "Minimal Servo");
+            var rMinSrv = D.AddServoDrivePage(pMinSrv, minSrv);
+            double minSrvW = rMinSrv.Ports["drive.box.right"].X - rMinSrv.Ports["drive.box.left"].X;
+            Check(minSrvW < 140.0, "Minimal servo without Brake/STO/ControlPower/Network must stay elastic (<140 mm), got " + minSrvW);
+            var minLabels = pMinSrv.Labels.Select(l => l.Content).ToArray();
+            Check(minLabels.Contains("POWER") && minLabels.Contains("MOTOR") && minLabels.Contains("Encoder"),
+                "Minimal servo renders only its 3 active partitions");
+            Check(!minLabels.Contains("STO Function Terminal") && !minLabels.Contains("Profinet") && !minLabels.Contains("Digital Out"),
+                "Minimal servo must eliminate empty blank partitions");
+
+            // [MAJOR #12] + [MINOR #16] Regression: Pure power-only minimal servo (no Brake, no Encoder, no STO)
+            // with long Chinese DriveDescription must:
+            // (1) wrap DriveDescription strictly inside box width and shift PartNumber (20100) below wrapped lines,
+            // (2) recenter the collapsed [drive..noteCard] layout horizontally near sheet midpoint (~210 mm),
+            // (3) omit stale Encoder & STO lines from default HarnessCheckNotes!
+            var bareSrv = new D.ServoDriveConfig
+            {
+                BottomLeft = new PointD(40, 56), TopRight = new PointD(402, 268), GridMm = 4,
+                PowerSupply = D.DrivePowerSupplyKind.ThreePhase,
+                DriveTag = "=CELL01+MCC1-50SD1",
+                DrivePart = "INO.SV660FS5R5I-FS",
+                DriveDescription = "高精度单轴伺服驱动器纯动力主控模块（一号工位极简配置）",
+                BreakerTag = "=CELL01+MCC1-50QF1",
+                BreakerPart = "SE.GV2ME10",
+                BreakerDescription = "一号伺服驱动器前端三相热磁式动力保护断路器开关",
+                PowerIncomingNets = new[] { "1L1", "1L2", "1L3" }, EarthIncomingNet = "PE",
+                PowerInputPins = new[] { "L1", "L2", "L3" }, InputEarthPin = "PE1",
+                MotorTag = "=CELL01+ST01-50M1",
+                MotorPart = "INO.MS1H4-75B30CB",
+                MotorDescription = "一号工位高精度交流永磁同步伺服驱动执行电机（无抱闸）",
+                PowerCableTag = "=CELL01+MCC1-50W1",
+                PowerCableType = "4G1.5 屏蔽动力缆",
+                PowerCableCores = new[] { "1", "2", "3", "GNYE" }
+            };
+            var pBareSrv = D.CreatePage(proj, "CELL01", "MCC1", "50B", "Bare Minimal Servo");
+            var rBareSrv = D.AddServoDrivePage(pBareSrv, bareSrv);
+            var bareBox = rBareSrv.Functions.OfType<BoxedDevice>().Single(b => b.Name == bareSrv.DriveTag);
+            Check(bareBox.Description != null && bareBox.Description.Contains("\n"),
+                "Long DriveDescription on narrow 48 mm bare servo must wrap onto multiple lines");
+            var bareDescPp = bareBox.PropertyPlacements.Single(p => p.IsVisible && p.DisplayedProperty.AsInt == 20011);
+            var barePartPp = bareBox.PropertyPlacements.Single(p => p.IsVisible && p.DisplayedProperty.AsInt == 20100);
+            int bareDescLineCount = bareBox.Description.Split('\n').Length;
+            Check(bareDescPp.Location.Y - barePartPp.Location.Y >= bareDescLineCount * 2.4,
+                "Wrapped DriveDescription must push PartNumber (20100) cleanly below all wrapped lines");
+            double bareBoxLeft = rBareSrv.Ports["drive.box.left"].X;
+            Check(bareBoxLeft < 192.0,
+                "Collapsed bare servo must shift left to recenter combined drive+noteCard layout, got drawLeft=" +
+                bareBoxLeft.ToString("0.0", CultureInfo.InvariantCulture));
+            var bareNoteRect = pBareSrv.Rectangles.OrderByDescending(r => r.TopRight.X).First();
+            double bareMidX = ((bareBoxLeft - 68.0) + bareNoteRect.TopRight.X) / 2.0;
+            Check(Math.Abs(bareMidX - 210.0) <= 15.0,
+                "Collapsed bare servo combined horizontal center must stay within +/-15 mm of 210 mm, got " +
+                bareMidX.ToString("0.0", CultureInfo.InvariantCulture));
+            var bareNoteTexts = pBareSrv.Labels.Select(l => l.Content).ToArray();
+            Check(!bareNoteTexts.Any(t => t.Contains("编码器") || t.Contains("STO") || t.Contains("安全与使能联锁")),
+                "Default note card for bare servo without Encoder/STO must omit stale Encoder and STO lines");
+            Check(bareNoteTexts.Any(t => t.Contains("1. 主电源与电机动力")) &&
+                  bareNoteTexts.Any(t => t.Contains("2. 屏蔽与接地")),
+                "Default note card for bare servo must keep sequential 1. power and 2. shielding notes");
+
+            // Verify narrow-frame coilOnRight == false brake coil NEVER collides with left-side brake contact
+            var narrowBrkSrv = MakeServo(2, true);
+            narrowBrkSrv.BottomLeft = new PointD(20, 40);
+            narrowBrkSrv.TopRight = new PointD(276, 260);
+            narrowBrkSrv.DriveTag = "=P1+c01-59SD2";
+            narrowBrkSrv.BreakerTag = "=P1+c01-59QF2";
+            narrowBrkSrv.PowerCableTag = "=P1+c01-59W3";
+            narrowBrkSrv.MotorTag = "=P1+f01-59M2";
+            narrowBrkSrv.Encoder.CableTag = "=P1+c01-59W4";
+            narrowBrkSrv.Brake.RelayTag = "=P1+c01-59KA2";
+            var pNarrowBrk = D.CreatePage(proj, "P1", "c01", "55N", "Narrow Brake Servo");
+            var rNarrowBrk = D.AddServoDrivePage(pNarrowBrk, narrowBrkSrv);
+            var nCoil = rNarrowBrk.Functions.Single(f => f.Symbol == "K");
+            var nContact = rNarrowBrk.Functions.Single(f => f.Symbol == "S");
+            bool hSep = nCoil.Location.X <= nContact.Location.X - 24.0 + 0.01 || nCoil.Location.X >= rNarrowBrk.Ports["drive.box.right"].X;
+            bool vSep = Math.Abs(nCoil.Location.Y - nContact.Location.Y) >= 40.0;
+            Check(hSep || vSep, "When coilOnRight==false, brake coil must stay >= 6*grid left of contact or on a separate Y tier");
+
+            // Verify DrivePowerSupplyKind.DcBus on both VFD (without breaker) and Servo (with 2P breaker)
+            var dcVfd = MakeSinglePhase220Vfd(true);
+            dcVfd.PowerSupply = D.DrivePowerSupplyKind.DcBus;
+            dcVfd.DriveTag = "=P1+c01-58DCVFD";
+            dcVfd.BreakerTag = null;
+            dcVfd.BreakerDescription = null;
+            dcVfd.PowerIncomingNets = new[] { "DC+", "DC-" };
+            dcVfd.PowerInputPins = new[] { "DC+", "DC-" };
+            dcVfd.ControlPins = new[] { new D.VfdControlPin { Pin = "DI1", SignalNet = "PE_SENSOR", Description = "光电传感器使能输入", Side = D.PinEdgeSide.Top } };
+            var pDcVfd = D.CreatePage(proj, "P1", "c01", "53D", "DC Bus VFD");
+            var rDcVfd = D.AddVfdDrivePage(pDcVfd, dcVfd);
+            Check(!rDcVfd.Functions.Any(f => f.Symbol.StartsWith("FA", StringComparison.Ordinal)), "DC-bus VFD works without upstream breaker");
+            Check(rDcVfd.Ports.ContainsKey("in.phase.1") && rDcVfd.Ports.ContainsKey("in.phase.2"), "DC-bus VFD wires DC+/DC- directly");
+
+            var dcSrv = MakeServo(4, false);
+            dcSrv.PowerSupply = D.DrivePowerSupplyKind.DcBus;
+            dcSrv.DriveTag = "=P1+c01-58DCSRV";
+            dcSrv.BreakerTag = null;
+            dcSrv.BreakerDescription = null;
+            dcSrv.PowerIncomingNets = new[] { "UD+", "UD-" };
+            dcSrv.PowerInputPins = new[] { "UD+", "UD-" };
+            var pDcSrv = D.CreatePage(proj, "P1", "c01", "55D", "DC Bus Servo");
+            var rDcSrv = D.AddServoDrivePage(pDcSrv, dcSrv);
+            Check(!rDcSrv.Functions.Any(f => f.Symbol.StartsWith("FA", StringComparison.Ordinal)), "DC-bus Servo works without upstream breaker");
+            Check(rDcSrv.Ports.ContainsKey("servo.in.1") && rDcSrv.Ports.ContainsKey("servo.in.2"), "DC-bus Servo wires UD+/UD- directly");
             Check(pSrv.Lines.Count >= 2, "Diagonal core-count slash lines on power & encoder trunks");
             Check(pSrv.LocationBoxes.Count == 1 && pSrv.LocationBoxes[0].BorderGraphics.Pen.ColorId == 134 &&
                   pSrv.LocationBoxes[0].BorderGraphics.Pen.StyleId == 1, "Cyan dashed field LocationBox around servo motor");
@@ -1647,6 +1953,38 @@ public static class DriveAndPowerDriver
                 var rVfdMacro = D.AddVfdDrivePage(pVfdMacro, vfdMacroCfg);
                 Check(rVfdMacro.Functions.Any(f => f.Symbol == "VENDOR_VFD_MACRO"), "Vendor RT=1 VFD macro prioritized");
                 Check(rVfdMacro.Ports.ContainsKey("vfd.in:R") && rVfdMacro.Ports.ContainsKey("vfd.out:U"), "Vendor VFD macro pins wired");
+
+                // Cross-brand RT=1 macro: variant 4 probing, connector-prefixed X2:T1/T2/T3 motor pins,
+                // Yaskawa/Mitsubishi encoder aliases, Schneider/ABB STO aliases, and Left/Right side edge pins!
+                string xbrandMacro = System.IO.Path.Combine(tmpDir, "MOCK_CROSSBRAND_V4.ema");
+                System.IO.File.WriteAllText(xbrandMacro, "stub");
+                var xbCfg = MakeServo(9, false);
+                xbCfg.DriveTag = "=P1+c01-59XB1";
+                xbCfg.DriveMacroPath = xbrandMacro;
+                xbCfg.DriveMacroVariant = 0; // must probe 0..15 to discover variant 4
+                xbCfg.PowerInputPins = new[] { "L1", "L2", "L3" };
+                xbCfg.ControlPowerPins = new[] { "24V", "0V" };
+                xbCfg.MotorOutputPins = new[] { "U", "V", "W", "PE" };
+                xbCfg.Encoder.DrivePins = new[] { "+5V", "0V", "PS+", "PS-" };
+                xbCfg.Sto = new D.ServoStoConfig
+                {
+                    Channel1Pin = "STO1", Channel1Net = "XB_STO1",
+                    Channel2Pin = "STO2", Channel2Net = "XB_STO2",
+                    CommonPins = new[] { "SCOM" }, CommonNets = new[] { "0V_STO" },
+                    Side = D.PinEdgeSide.Bottom
+                };
+                xbCfg.NetworkPorts = new[]
+                {
+                    new D.DriveNetworkPort { PortPin = "P1", PeerNet = "PN_XB_P1", Side = D.PinEdgeSide.Bottom },
+                    new D.DriveNetworkPort { PortPin = "P2", PeerNet = "PN_XB_P2", Side = D.PinEdgeSide.Bottom }
+                };
+                var pXb = D.CreatePage(proj, "P1", "c01", "57X", "Cross-Brand Macro V4");
+                var rXb = D.AddServoDrivePage(pXb, xbCfg);
+                Check(rXb.Functions.Any(f => f.Symbol == "VENDOR_CROSSBRAND_V4"), "Cross-brand variant 4 macro resolved via 0..15 probe");
+                Check(rXb.Interruptions.Any(ip => ip.Name == "24V0103" && ip.Symbol == "BPIN" && ip.Variant == 2),
+                    "Left-edge control power macro pin wired with Left interruption");
+                Check(rXb.Interruptions.Any(ip => ip.Name == "PN_XB_P1" && ip.Symbol == "BP" && ip.Variant == 0),
+                    "Right-edge network port macro pin wired with Right interruption");
             }
             finally
             {
@@ -1750,6 +2088,36 @@ public static class DriveAndPowerDriver
             in3SinglePole.BreakerPoles = 1;
             D.ValidateMainAcInletConfig(in3SinglePole);
 
+            // 4-wire 3P+PE inlet (AcInletSystem.ThreePhaseFourWire — no Neutral)
+            var in4 = new D.MainAcInletConfig
+            {
+                BottomLeft = new PointD(20, 40), TopRight = new PointD(380, 260), GridMm = 4,
+                System = D.AcInletSystem.ThreePhaseFourWire,
+                StripTag = "=P1+c01-10XT4", Terminals = new[] { "L1", "L2", "L3", "PE" },
+                BreakerTag = "=P1+c01-10QF4",
+                OutgoingNets = new[] { "1L1", "1L2", "1L3", "PE" },
+                StarSourceNets = new[] { "PE" },
+                WarningText = "超长高压危险安全警告提示文字断开总进线断路器后进线端子侧仍然存在三相交流危险电压请勿触碰"
+            };
+            D.ValidateMainAcInletConfig(in4);
+            var p4 = D.CreatePage(proj, "P1", "c01", "10D", "4-wire 3P+PE inlet");
+            var res4 = D.AddMainAcInlet(p4, in4);
+            Check(res4.Terminals.Count == 4 && res4.Terminals[3].KindName == "ProtectiveEarth" &&
+                  !res4.Terminals.Any(t => t.KindName == "Neutral"),
+                "ThreePhaseFourWire places 3 FeedThrough + 1 PE terminals with zero Neutral");
+            Check(res4.Functions.Any(f => f.Symbol == "FA3"), "ThreePhaseFourWire uses 3P FA3 breaker");
+            Check(p4.Labels.Any(l => l.Content == "3/PE AC380V 50Hz"), "ThreePhaseFourWire default caption");
+
+            // Verify PlanAcFeederPagination reserves 8*grid right margin when splitting across multiple pages
+            var tightFeeder = MakeFeederComb(5);
+            tightFeeder.BottomLeft = new PointD(20, 40);
+            tightFeeder.TopRight = new PointD(232, 260); // right - left = 212 mm
+            tightFeeder.ContinueBusRight = false;
+            var tightPlan = D.PlanAcFeederPagination(tightFeeder);
+            Check(tightPlan.Length >= 2, "Tight feeder splits into >= 2 pages");
+            var tightBuilt = D.BuildAcFeederPages(proj, tightFeeder);
+            Check(tightBuilt.Pages.Count == tightPlan.Length, "Multi-page BuildAcFeederPages succeeds with 8*grid right margin reserved");
+
             // Invalid MainAcInletConfig rejections
             var bad5Poles = MakeInlet5Wire(false); bad5Poles.BreakerPoles = 2;
             Reject(() => D.ValidateMainAcInletConfig(bad5Poles), "5-wire with 2P breaker");
@@ -1815,6 +2183,7 @@ public static class DriveAndPowerDriver
             Check(rRev.Functions.Count(f => f.Symbol == "SL3") == 2, "2x SL3 main contactors");
             Check(rRev.Functions.Count(f => f.Symbol == "O") == 2, "2x NC electrical interlocks");
             Check(rRev.Functions.Count(f => f.Symbol == "K") == 2, "2x contactor coils");
+            Check(pRev.FinalizedStrips.Contains(revCfg.StripTag), "Reversing starter calls FinalizeTerminalStrip");
 
             // Star-Delta starter placement: check 3x SL3, 1x timer + 3x contactor coils, 7 terminals, 7-core strand cable
             var sdCfg = MakeStarDelta();
@@ -1826,6 +2195,17 @@ public static class DriveAndPowerDriver
             Check(rSd.Functions.Count(f => f.Symbol == "K") == 4, "4x coils (KM_M, KT, KM_Y, KM_D)");
             Check(rSd.Functions.Count(f => f.Symbol == "O") == 3, "3x NC contacts (KT star + 2x mutual interlock)");
             Check(rSd.Functions.Count(f => f.Symbol == "S") == 1, "1x NO contact (KT delta)");
+            Check(pSd.FinalizedStrips.Contains(sdCfg.StripTag), "Star-Delta starter calls FinalizeTerminalStrip");
+
+            // DOL batch BuildDrivePages also calls FinalizeTerminalStrip
+            var dolBatchRes = D.BuildDrivePages(proj, new D.DriveBatchConfig
+            {
+                Plant = "P1", Location = "c01", StartPageCounter = 70,
+                BottomLeft = new PointD(20, 40), TopRight = new PointD(380, 260),
+                Entries = new[] { new D.DriveBatchEntry { Kind = D.DriveKind.DirectOnLine, Label = "输送1", DirectOnLine = MakeDol(1) } }
+            });
+            Check(dolBatchRes.Pages.Count == 1 && dolBatchRes.Pages[0].FinalizedStrips.Contains("=P1+c01-50XT1"),
+                "DOL BuildDrivePages calls FinalizeTerminalStrip");
 
             // Single-phase 220V servo with separate brake cable and non-strand dedicated encoder CABDL
             var srv1p = MakeServo(3, true);
@@ -1847,6 +2227,9 @@ public static class DriveAndPowerDriver
             var rSrv1p = D.AddServoDrivePage(pSrv1p, srv1p);
             Check(rSrv1p.Functions.Any(f => f.Symbol == "FA2"), "1P servo uses FA2");
             Check(rSrv1p.Cables.Count == 3, "1P servo separate power + brake + encoder cables");
+            Check(pSrv1p.CableWithCoresSpecs.Count == 1 && pSrv1p.CableWithCoresSpecs[0].FullTag == srv1p.Encoder.CableTag &&
+                  pSrv1p.CableWithCoresSpecs[0].Crossings.Count == 4,
+                "Encoder with UseStrandHarness==false must route through AddCableWithCores with 4 crossings");
 
             Console.WriteLine(json.Serialize(new
             {

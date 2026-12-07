@@ -168,7 +168,7 @@ class LayoutGeometryTests(unittest.TestCase):
                 "BlockNames", "BlockDistinct", "BlockPin", "BlockProtectiveMarker", "BlockCorner", "CheckPowerComb",
                 "FormatPowerWireCrossSection", "ResolvePowerMacroFilePath", "CollectPowerSupplyMacroCandidates",
                 "CleanPowerMultiLangText", "ReadPowerPinDescription", "ReadPowerPinName",
-                "PowerPinAliasMatches", "MapPowerMacroPins",
+                "PowerPinAliasMatches", "TryMapPowerPinPools", "MapPowerMacroPins",
                 "TryPlacePowerSupplyVendorMacro", "PlacePowerSupplyModuleBox", "SupplyConnection",
                 "PowerPolePins", "CheckPowerBreakerPins", "NamePowerBreakerPoles", "PhaseInfeedAnchor",
                 "DrawPowerHorizontalWire", "DrawPowerSlashMarker", "DrawPowerFeedElbow",
@@ -176,7 +176,10 @@ class LayoutGeometryTests(unittest.TestCase):
                 "AddPower24VCombClassic", "DrawCombOutlet",
                 "DrawMotorFieldLocationBox", "DrawMotorSpecNoteBox",
             ),
-            "EplanSchematicDsl.cs": ("RequireArea", "StandardWireColor", "AddCorner", "AddTee"),
+            "EplanSchematicDsl.cs": (
+                "IsWideCjkChar", "EstimateTextWidthMm", "WrapTextToWidth", "FitTextHeightMm",
+                "RequireArea", "StandardWireColor", "AddCorner", "AddTee",
+            ),
         }
         members = []
         for source, names in groups.items():
@@ -286,6 +289,8 @@ namespace Eplan.EplApi.DataModel.MasterData
         public void Open(string path, Project project, Enums.RepresentationType rep, int variant, bool readOnly)
         {
             if (String.IsNullOrWhiteSpace(path) || !File.Exists(path)) throw new IOException("missing");
+            if (path.IndexOf("MOCK_VARIANT3_PSU.ema", StringComparison.OrdinalIgnoreCase) >= 0 && variant != 3)
+                throw new BaseException();
             RepresentationType = Enums.RepresentationType.MultiLine;
         }
         public void Dispose() { }
@@ -354,6 +359,85 @@ namespace Eplan.EplApi.HEServices
                     }
                 };
                 page.Placed.Add(box);
+            }
+            else if (path.IndexOf("MOCK_VARIANT3_PSU.ema", StringComparison.OrdinalIgnoreCase) >= 0)
+            {
+                if (variant != 3) throw new BaseException();
+                page.Placed.Add(new BoxedDevice
+                {
+                    Name = "=MOCK-V3", Symbol = "VENDOR_V3_PSU", Location = origin,
+                    BottomLeft = new PointD(origin.X - 24, origin.Y - 12),
+                    TopRight = new PointD(origin.X + 24, origin.Y + 12),
+                    IsMainFunction = true,
+                    Pins = new[]
+                    {
+                        new PinBase(-16, 12, PinBase.Directions.Up) { Name = "L" },
+                        new PinBase(0, 12, PinBase.Directions.Up) { Name = "N" },
+                        new PinBase(16, 12, PinBase.Directions.Up) { Name = "PE" },
+                        new PinBase(-12, -12, PinBase.Directions.Down) { Name = "M" },
+                        new PinBase(12, -12, PinBase.Directions.Down) { Name = "L+" }
+                    }
+                });
+            }
+            else if (path.IndexOf("MOCK_SITOP_NUMERIC_PSU.ema", StringComparison.OrdinalIgnoreCase) >= 0)
+            {
+                // 4 unlabeled numeric DC pins (1,2,3,4): must NOT fall back to MeanWell 1/2=-V, 3/4=+V!
+                page.Placed.Add(new BoxedDevice
+                {
+                    Name = "=MOCK-SITOP-NUM", Symbol = "VENDOR_SITOP_NUM", Location = origin,
+                    BottomLeft = new PointD(origin.X - 24, origin.Y - 12),
+                    TopRight = new PointD(origin.X + 24, origin.Y + 12),
+                    IsMainFunction = true,
+                    Pins = new[]
+                    {
+                        new PinBase(-16, 12, PinBase.Directions.Up) { Name = "L" },
+                        new PinBase(0, 12, PinBase.Directions.Up) { Name = "N" },
+                        new PinBase(16, 12, PinBase.Directions.Up) { Name = "PE" },
+                        new PinBase(-12, -12, PinBase.Directions.Down) { Name = "1" },
+                        new PinBase(-4, -12, PinBase.Directions.Down) { Name = "2" },
+                        new PinBase(4, -12, PinBase.Directions.Down) { Name = "3" },
+                        new PinBase(12, -12, PinBase.Directions.Down) { Name = "4" }
+                    }
+                });
+            }
+            else if (path.IndexOf("MOCK_AC_BOTTOM_PSU.ema", StringComparison.OrdinalIgnoreCase) >= 0)
+            {
+                // Inverted AC-bottom / DC-top tall SITOP-style PSU macro (52 mm height).
+                page.Placed.Add(new BoxedDevice
+                {
+                    Name = "=MOCK-INV", Symbol = "VENDOR_AC_BOTTOM_PSU", Location = origin,
+                    BottomLeft = new PointD(origin.X - 24, origin.Y - 26),
+                    TopRight = new PointD(origin.X + 24, origin.Y + 26),
+                    IsMainFunction = true,
+                    Pins = new[]
+                    {
+                        new PinBase(-12, 26, PinBase.Directions.Up) { Name = "L+" },
+                        new PinBase(12, 26, PinBase.Directions.Up) { Name = "M" },
+                        new PinBase(-16, -26, PinBase.Directions.Down) { Name = "L" },
+                        new PinBase(0, -26, PinBase.Directions.Down) { Name = "N" },
+                        new PinBase(16, -26, PinBase.Directions.Down) { Name = "PE" }
+                    }
+                });
+            }
+            else if (path.IndexOf("MOCK_3P_PSU.ema", StringComparison.OrdinalIgnoreCase) >= 0)
+            {
+                // 3-phase PSU where L2 must stay distinct from N.
+                page.Placed.Add(new BoxedDevice
+                {
+                    Name = "=MOCK-3P", Symbol = "VENDOR_3P_PSU", Location = origin,
+                    BottomLeft = new PointD(origin.X - 28, origin.Y - 12),
+                    TopRight = new PointD(origin.X + 28, origin.Y + 12),
+                    IsMainFunction = true,
+                    Pins = new[]
+                    {
+                        new PinBase(-20, 12, PinBase.Directions.Up) { Name = "L1" },
+                        new PinBase(-8, 12, PinBase.Directions.Up) { Name = "L2" },
+                        new PinBase(4, 12, PinBase.Directions.Up) { Name = "L3" },
+                        new PinBase(16, 12, PinBase.Directions.Up) { Name = "PE" },
+                        new PinBase(-12, -12, PinBase.Directions.Down) { Name = "-" },
+                        new PinBase(12, -12, PinBase.Directions.Down) { Name = "+" }
+                    }
+                });
             }
             else if (path.IndexOf("MOCK_BAD_PSU.ema", StringComparison.OrdinalIgnoreCase) >= 0)
             {
@@ -761,11 +845,81 @@ public static class R05PowerCombSmoke
             var rFallback = D.AddPower24VComb(pFallback, fallbackCfg);
             Check(!rFallback.Functions.Any(f => f.Symbol == "VENDOR_BAD_PSU"), "Invalid article-bound macro rolled back");
             Check(rFallback.Functions.Any(f => f.Symbol == "DC"), "Article-bound macro failure fell back cleanly to R05 PSU module box");
+
+            // 3d. Variant probing 0..15 finds variant 3 even when SupplyMacroVariant = 0
+            string var3Psu = Path.Combine(tmpDir, "MOCK_VARIANT3_PSU.ema");
+            string sitopNumPsu = Path.Combine(tmpDir, "MOCK_SITOP_NUMERIC_PSU.ema");
+            string acBotPsu = Path.Combine(tmpDir, "MOCK_AC_BOTTOM_PSU.ema");
+            string psu3p = Path.Combine(tmpDir, "MOCK_3P_PSU.ema");
+            File.WriteAllText(var3Psu, "stub");
+            File.WriteAllText(sitopNumPsu, "stub");
+            File.WriteAllText(acBotPsu, "stub");
+            File.WriteAllText(psu3p, "stub");
+
+            var var3Cfg = MakeR05Config(2, null);
+            var3Cfg.SupplyMacroPath = var3Psu;
+            var3Cfg.SupplyMacroVariant = 0;
+            var rVar3 = D.AddPower24VComb(new Page(), var3Cfg);
+            Check(rVar3.Functions.Any(f => f.Symbol == "VENDOR_V3_PSU"), "Variant probing 0..15 must find variant 3 SITOP macro");
+
+            // 3e. Unlabeled 4-pin numeric DC bottom pins MUST NOT blindly reverse polarity
+            var numCfg = MakeR05Config(2, null);
+            numCfg.SupplyMacroPath = sitopNumPsu;
+            bool numRejected = false;
+            try { D.AddPower24VComb(new Page(), numCfg); }
+            catch (InvalidOperationException) { numRejected = true; }
+            Check(numRejected, "Unlabeled 1/2/3/4 numeric PSU output pins must be rejected rather than blindly assuming MeanWell polarity");
+
+            // 3f. AC-bottom / DC-top tall SITOP-style PSU macro maps and adapts vertical bands
+            var invCfg = MakeR05Config(2, null);
+            invCfg.SupplyMacroPath = acBotPsu;
+            var rInv = D.AddPower24VComb(new Page(), invCfg);
+            Check(rInv.Functions.Any(f => f.Symbol == "VENDOR_AC_BOTTOM_PSU"), "AC-bottom / DC-top tall PSU macro must map cleanly");
+            Check(rInv.Ports["supply:V+"].Y > rInv.Ports["supply:L"].Y, "DC-top pins sit above AC-bottom pins");
+
+            // 3g. 3-phase PSU macro separates L2 from N cleanly
+            var cfg3p = MakeR05Config(3, null);
+            cfg3p.SupplyMacroPath = psu3p;
+            var r3p = D.AddPower24VComb(new Page(), cfg3p);
+            Check(r3p.Functions.Any(f => f.Symbol == "VENDOR_3P_PSU"), "3-phase PSU macro must resolve L1/L2/L3/PE and +/-");
+            Check(r3p.Ports["supply:L1"].X < r3p.Ports["supply:L2"].X && r3p.Ports["supply:L2"].X < r3p.Ports["supply:L3"].X,
+                "3-phase AC pins ordered L1 < L2 < L3");
         }
         finally
         {
             try { Directory.Delete(tmpDir, true); } catch (IOException) { }
         }
+
+        // 3h. AllowZeroSpareBranches, optional InputBlockLabel/OutputBlockLabel, NetPrefix, and CJK text fit
+        var noSpareReject = MakeR05Config(2, null);
+        noSpareReject.Branches = new[]
+        {
+            new D.PowerCombBranch { Number = 1, ReturnTerminal = "1", PositiveTerminal = "3", Destination = "PLC主站" },
+            new D.PowerCombBranch { Number = 2, ReturnTerminal = "2", PositiveTerminal = "4", Destination = "HMI触摸屏" }
+        };
+        bool spareThrew = false;
+        try { D.AddPower24VComb(new Page(), noSpareReject); }
+        catch (ArgumentException) { spareThrew = true; }
+        Check(spareThrew, "AllowZeroSpareBranches=false default must still reject zero spare branches");
+
+        var noSpareOk = MakeR05Config(2, null);
+        noSpareOk.AllowZeroSpareBranches = true;
+        noSpareOk.InputBlockLabel = null;
+        noSpareOk.OutputBlockLabel = "";
+        noSpareOk.NetPrefix = "=P1+c02-";
+        noSpareOk.NoteLines = new[] { "超长中文工程技术说明测试用于验证自动换行不会超出右侧图框边界并且保持清晰可读的工业电气配电回路设计规范文档与现场接线工艺要求完整描述信息补充段落内容测试" };
+        noSpareOk.Branches = new[]
+        {
+            new D.PowerCombBranch { Number = 1, ReturnTerminal = "1", PositiveTerminal = "3", Destination = "主控系统超长中文支路名称测试" },
+            new D.PowerCombBranch { Number = 2, ReturnTerminal = "2", PositiveTerminal = "4", Destination = "安全回路支路" }
+        };
+        var pNoSpare = new Page();
+        var rNoSpare = D.AddPower24VComb(pNoSpare, noSpareOk);
+        Check(!pNoSpare.Labels.Any(l => l.Content == "TB1" || l.Content == "TB2"), "Null/empty block labels omit TB1/TB2");
+        Check(rNoSpare.Interruptions.Any(ip => ip.Name == "=P1+c02-24V0101") &&
+              rNoSpare.Interruptions.Any(ip => ip.Name == "=P1+c02-0V0101"),
+            "NetPrefix qualifies outgoing 24V/0V branch interruption names");
+        Check(pNoSpare.Labels.Count(l => l.Pen.ColorId == 5) >= 2, "Long CJK NoteLines wrapped into multiple fitted lines");
 
         // 4. DOL FieldLocationBox & SpecNoteBox helper check
         D.RunMotorDecorationsTest();
@@ -898,8 +1052,15 @@ class CircuitPrimitiveTests(unittest.TestCase):
             "      var d = AddInterruption(p, \"=LINE01+c01-1L1\", o, \"BPIN\", 1, false);\n"
             "      var e = AddInterruption(p, \"+c01-N\", o, \"BPIN\", 1, false);\n"
             "      var f = AddInterruption(p, \"-PE\", o, \"BPIN\", 1, true);\n"
+            "      var g = AddInterruption(p, \"+24V\", o, \"BPIN\", 1, false);\n"
+            "      var h = AddInterruption(p, \"DC+\", o, \"BPIN\", 1, false);\n"
+            "      var i = AddInterruption(p, \"US+\", o, \"BPIN\", 1, false);\n"
+            "      var j = AddInterruption(p, \"PS+\", o, \"BPIN\", 1, false);\n"
+            "      var k = AddInterruption(p, \"BRK+\", o, \"BPIN\", 1, false);\n"
             "      if (a.Name != \"=+-1L1\" || b.Name != \"=+-N\" || c.Name != \"=+-1L1\" ||\n"
-            "          d.Name != \"=LINE01+c01-1L1\" || e.Name != \"+c01-N\" || f.Name != \"-PE\" || !f.IsStarSource)\n"
+            "          d.Name != \"=LINE01+c01-1L1\" || e.Name != \"+c01-N\" || f.Name != \"-PE\" || !f.IsStarSource ||\n"
+            "          g.Name != \"=+-+24V\" || h.Name != \"=+-DC+\" || i.Name != \"=+-US+\" ||\n"
+            "          j.Name != \"=+-PS+\" || k.Name != \"=+-BRK+\")\n"
             "          throw new Exception(\"Unexpected normalized interruption name\");\n"
             "      return 0;\n"
             "    }\n"
@@ -909,6 +1070,105 @@ class CircuitPrimitiveTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             src = Path(tmp) / "IpTest.cs"
             exe = Path(tmp) / "IpTest.exe"
+            src.write_text(harness, encoding="utf-8")
+            subprocess.run(
+                [str(CSC), "/nologo", "/langversion:5", "/warnaserror+", "/codepage:65001", f"/out:{exe}", str(src)],
+                check=True, timeout=60,
+            )
+            subprocess.run([str(exe)], check=True, cwd=tmp, timeout=30)
+
+    @unittest.skipUnless(CSC.is_file(), "Windows .NET Framework C# compiler required")
+    def test_v27_core_primitives_text_metrics_and_regex_generality(self):
+        dsl_code = (KIT / "EplanSchematicDsl.cs").read_text(encoding="utf-8-sig")
+        cb_code = (KIT / "EplanSchematicDsl.CircuitBlocks.cs").read_text(encoding="utf-8-sig")
+
+        # Verify AddBreaker supports poles = 4 (FA4), AddLocationBox normalizes '='/'+',
+        # AddSensor3Wire avoids duplicate (PNP)/(NPN), and AddDeviceBox/AddCableDefinition use BindArticleReferenceSafe.
+        self.assertIn("poles > 4", dsl_code)
+        self.assertIn("TrimStart('=')", dsl_code)
+        self.assertIn("TrimStart('+')", dsl_code)
+        self.assertIn("BindArticleReferenceSafe(box, partNumber, articleVariant)", dsl_code)
+        self.assertIn("BindArticleReferenceSafe(cable, partNumber, articleVariant)", dsl_code)
+        self.assertIn("Regex.IsMatch(trimmedDesc", dsl_code)
+
+        # Extract and compile real CJK text helpers + motor/protective regex validators.
+        def extract(code, names):
+            out = []
+            for name in names:
+                m = re.search(
+                    r"^        (?:public|internal|private) (?:sealed class|static [^\n]+?) " + name + r"\b",
+                    code,
+                    re.M,
+                )
+                self.assertIsNotNone(m, name)
+                end = code.index("\n        }", m.end()) + len("\n        }")
+                out.append(code[m.start():end])
+            return "\n".join(out)
+
+        text_members = extract(dsl_code, ("IsWideCjkChar", "EstimateTextWidthMm", "WrapTextToWidth", "FitTextHeightMm"))
+        cb_members = extract(cb_code, (
+            "BlockNames", "BlockDistinct", "BlockProtectiveMarker", "SafetyMotorOrigin", "SafetyMotorList",
+            "MotorStarterColumnConfig", "MotorProtectiveDesignation", "MotorPhaseOrNeutralLabel",
+            "CheckMotorStarter",
+        ))
+        harness = (
+            "using System;\n"
+            "using System.Collections.Generic;\n"
+            "using System.Linq;\n"
+            "using System.Text.RegularExpressions;\n"
+            "namespace EplanEngineering.Runtime {\n"
+            "  public struct PointD { public double X, Y; public PointD(double x, double y) { X = x; Y = y; } }\n"
+            "  public static class EplanApiToolkit { public class CableCoreMap { } }\n"
+            "  public static class EplanSchematicDsl {\n"
+            + text_members + "\n"
+            + cb_members + "\n"
+            "    static void Check(bool cond, string msg) { if (!cond) throw new Exception(msg); }\n"
+            "    public static int Main() {\n"
+            "      // 1. CJK-aware text metrics\n"
+            "      double cjkW = EstimateTextWidthMm(\"中文测试\", 2.0);\n"
+            "      double ascW = EstimateTextWidthMm(\"ABCD\", 2.0);\n"
+            "      Check(Math.Abs(cjkW - 11.6) < 0.05, \"CJK width ~1.45*h: \" + cjkW);\n"
+            "      Check(Math.Abs(ascW - 6.24) < 0.05, \"ASCII width ~0.78*h: \" + ascW);\n"
+            "      Check(EstimateTextWidthMm(\"AB\\n中文测试\", 2.0) == cjkW, \"Multi-line takes max line width\");\n"
+            "      Check(WrapTextToWidth(\"短文本\", 40.0, 2.0) == \"短文本\", \"WrapTextToWidth must be no-op when fitting\");\n"
+            "      string wrapped = WrapTextToWidth(\"超长中文电气回路说明需要自动折行处理\", 24.0, 2.0, 3);\n"
+            "      Check(wrapped.Contains(\"\\n\"), \"Long CJK string must wrap\");\n"
+            "      Check(wrapped.Split('\\n').Length <= 3, \"Wrapped lines bounded by maxLines\");\n"
+            "      double fitH = FitTextHeightMm(\"超长文本需要缩放\", 12.0, 2.0, 1.2);\n"
+            "      Check(fitH >= 1.2 && fitH < 2.0, \"FitTextHeightMm shrinks down to minHeightMm\");\n"
+            "      Check(FitTextHeightMm(\"OK\", 20.0, 2.0, 1.2) == 2.0, \"FitTextHeightMm preserves preferredHeight when fitting\");\n"
+            "      // 2. Tightened PE regex: PE_SENSOR / PEN_UP NOT falsely treated as PE\n"
+            "      Check(!BlockProtectiveMarker(\"PE_SENSOR\"), \"PE_SENSOR must not match PE\");\n"
+            "      Check(!BlockProtectiveMarker(\"PEN_UP\"), \"PEN_UP must not match PE\");\n"
+            "      Check(BlockProtectiveMarker(\"PE\") && BlockProtectiveMarker(\"PE1\") && BlockProtectiveMarker(\"GNYE\"), \"Real PE markers match\");\n"
+            "      Check(!MotorProtectiveDesignation(\"PE_SENSOR\") && !MotorProtectiveDesignation(\"PEN_UP\"), \"Motor PE regex skips PE_SENSOR/PEN_UP\");\n"
+            "      // 3. Voltage-prefixed AC phase nets (380V_L1, 400V_L1, 480V-L1) NOT falsely rejected as motor outputs\n"
+            "      var cfg = new MotorStarterColumnConfig {\n"
+            "        Origin = new PointD(80, 220),\n"
+            "        BreakerTag = \"=P1+c01-50QF1\", ContactorTag = \"=P1+c01-50KM1\", StripTag = \"=P1+c01-50XT1\",\n"
+            "        CableTag = \"=P1+c01-50W1\", MotorTag = \"=P1+f01-50M1\", CableType = \"4G1.5\",\n"
+            "        PinEvidence = \"IEC\", ProtectionDescription = \"保护\", MotorDescription = \"输送电机\",\n"
+            "        Incoming = new[] { \"380V_L1\", \"400V_L2\", \"480V-L3\", \"PE\" },\n"
+            "        BreakerPins = new[] { \"1\", \"2\", \"3\", \"4\", \"5\", \"6\" },\n"
+            "        MainContactPins = new[] { \"1\", \"2\", \"3\", \"4\", \"5\", \"6\" },\n"
+            "        Terminals = new[] { \"1\", \"2\", \"3\", \"PE\" },\n"
+            "        Cores = new[] { \"1\", \"2\", \"3\", \"GNYE\" },\n"
+            "        CoilCommand = \"PE_SENSOR\", CoilReturn = \"PEN_UP\"\n"
+            "      };\n"
+            "      CheckMotorStarter(cfg);\n"
+            "      // Real U/V/W incoming must still be rejected\n"
+            "      bool rejected = false;\n"
+            "      try { cfg.Incoming = new[] { \"U1\", \"V1\", \"W1\", \"PE\" }; CheckMotorStarter(cfg); }\n"
+            "      catch (ArgumentException) { rejected = true; }\n"
+            "      Check(rejected, \"Motor outputs U1/V1/W1 as incoming must still be rejected\");\n"
+            "      return 0;\n"
+            "    }\n"
+            "  }\n"
+            "}\n"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            src = Path(tmp) / "V27CoreTest.cs"
+            exe = Path(tmp) / "V27CoreTest.exe"
             src.write_text(harness, encoding="utf-8")
             subprocess.run(
                 [str(CSC), "/nologo", "/langversion:5", "/warnaserror+", "/codepage:65001", f"/out:{exe}", str(src)],

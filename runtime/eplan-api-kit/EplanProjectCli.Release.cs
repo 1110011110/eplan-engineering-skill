@@ -383,7 +383,7 @@ namespace EplanEngineering.Runtime
                         form = candidates[0];
                     }
                     double scale = (double)page.Properties.PAGE_SCALE;
-                    EplanApiToolkit.EmbedPanelLegend(project, page, panel, form, new PointD(right + 8 * scale, top - 5 * scale));
+                    EplanApiToolkit.EmbedPanelLegend(project, page, panel, form, new PointD(right + 8 * scale, top - 12.0 * scale));
                     if (!PanelLegendReferences(page).Any(reference => String.Equals(
                         reference.ReportBlock.FormName, Path.GetFileNameWithoutExtension(form), StringComparison.OrdinalIgnoreCase) &&
                         reference.ReportBlock.Functions.Any(function => Id(function) == Id(panel))))
